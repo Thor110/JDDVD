@@ -5,6 +5,10 @@
 #include "core/FileSystem.hpp"
 #include "formats/DataSurvey.hpp"
 #include "formats/asura/AsuraArchive.hpp"
+#include "formats/asura/Chunks.hpp"
+#include "formats/asura/Cmp.hpp"
+#include "formats/asura/Mesh.hpp"
+#include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
 #include "formats/image/Image.hpp"
 #include "install/Installer.hpp"
@@ -17,6 +21,7 @@
 #include <vector>
 
 #include <zlib.h>
+#include <utility>
 
 using namespace jddvd;
 
@@ -266,6 +271,186 @@ void testInstaller() {
     stdfs::remove_all(root);
 }
 
+asura::Chunk chunkOf(std::vector<std::byte>& storage, std::string_view tag, std::uint32_t version, const Builder& payload) {
+    Builder c;
+    c.raw("Asura   ");
+    c.chunk(tag, version, std::string(reinterpret_cast<const char*>(payload.out.data()), payload.out.size()));
+    storage = c.out;
+    return asura::load(storage).chunks.at(0);
+}
+
+void testChunkDecoders() {
+    std::vector<std::byte> store;
+    {   // TEXT: count + padded names (pad bytes need not be zero)
+        Builder p; p.u32(2); p.raw(std::string("\\a.tga\0", 7)); p.raw("x"); p.raw(std::string("\\hud\\b.tga\0\0", 12));
+        auto t = asura::decodeTEXT(chunkOf(store, "TEXT", 3, p));
+        CHECK(t.names.size() == 2 && t.names[0] == "\\a.tga" && t.names[1] == "\\hud\\b.tga");
+    }
+    {   // TXFL
+        Builder p; p.u32(4); p.u32(0); p.u32(0); p.u32(8); p.u32(0x10020);
+        auto t = asura::decodeTXFL(chunkOf(store, "TXFL", 1, p));
+        CHECK(t.flags.size() == 4 && t.flags[3] == 0x10020);
+    }
+    {   // MTRL
+        Builder p; p.u32(2); p.u32(0); p.u32(0); p.u32(0); p.u32(1); p.u32(0x80); p.u32(0);
+        auto m = asura::decodeMTRL(chunkOf(store, "MTRL", 1, p));
+        CHECK(m.entries.size() == 2 && m.entries[1].slot == 1 && m.entries[1].flags == 0x80);
+    }
+    {   // HSBB: 8 + 4 + 1*28 = 40 bytes, like the real "credit" sample
+        Builder p; p.raw(std::string("credit\0\0", 8)); p.u32(1);
+        for (float f : {-0.4f, 0.4f, -0.3f, 0.3f, -0.02f, 0.0f}) { std::uint32_t v; std::memcpy(&v, &f, 4); p.u32(v); }
+        p.u32(1);
+        CHECK(p.out.size() == 40);
+        auto h = asura::decodeHSBB(chunkOf(store, "HSBB", 1, p));
+        CHECK(h.name == "credit" && h.bones.size() == 1 && h.bones[0].maxX > 0.39f && !h.bones[0].empty());
+    }
+    {   // RSFL
+        Builder p; p.u32(1); p.raw(std::string("a\\b.asr\0", 8)); p.u32(1); p.u32(2); p.u32(3);
+        auto l = asura::decodeRSFL(chunkOf(store, "RSFL", 1, p));
+        CHECK(l.entries.size() == 1 && l.entries[0].name == "a\\b.asr" && l.entries[0].c == 3);
+    }
+    {   // trailing bytes must be rejected
+        Builder p; p.u32(1); p.u32(7); p.u32(99);
+        bool threw = false;
+        try { (void)asura::decodeTXFL(chunkOf(store, "TXFL", 1, p)); } catch (const ParseError&) { threw = true; }
+        CHECK(threw);
+    }
+}
+
+void testResourceIndex() {
+    namespace stdfs = std::filesystem;
+    auto root = stdfs::temp_directory_path() / "jddvd_test_index";
+    stdfs::remove_all(root);
+    auto rscf = [](std::uint32_t type, std::string_view name, std::string_view data) {
+        Builder p;
+        p.u32(type); p.u32(7); p.u32(static_cast<std::uint32_t>(data.size()));
+        std::string n(name); n.push_back('\0');
+        while (n.size() % 4) n.push_back('z'); // non-zero padding, as seen in real data
+        p.raw(n); p.raw(data);
+        return std::string(reinterpret_cast<const char*>(p.out.data()), p.out.size());
+    };
+    Builder a;
+    a.raw("Asura   ");
+    a.chunk("RSCF", 0, rscf(2, "\\graphics\\Chars\\Dredd.tga", "DDS payload"));
+    a.chunk("TEXT", 3, "skip");
+    a.chunk("RSCF", 1, rscf(3, "\\sounds\\x.wav", "RIFF....WAVE"));
+    a.out.insert(a.out.end(), 16, std::byte{0});
+    CHECK(fs::writeFile(root / "envs" / "l1.pc", a.out));
+    CHECK(fs::writeFile(root / "envs" / "l2.pc", a.out)); // duplicates
+
+    asura::ResourceIndex index;
+    index.build(root);
+    CHECK(index.containersScanned() == 2);
+    CHECK(index.entries().size() == 2);
+    CHECK(index.duplicates() == 2);
+    CHECK(index.errors().empty());
+    const auto* tex = index.find("/chars/dredd.TGA"); // TEXT-style name, no \graphics prefix
+    CHECK(tex != nullptr);
+    if (tex) {
+        CHECK(tex->type == 2 && tex->id == 7);
+        auto data = asura::ResourceIndex::readData(*tex);
+        CHECK(data && std::string(reinterpret_cast<const char*>(data->data()), data->size()) == "DDS payload");
+    }
+    CHECK(index.find("\\sounds\\X.WAV") != nullptr);
+    CHECK(index.find("\\nope") == nullptr);
+    stdfs::remove_all(root);
+}
+
+void putF(Builder& b, float f) { std::uint32_t v; std::memcpy(&v, &f, 4); b.u32(v); }
+void putU16(Builder& b, std::uint16_t v) { b.out.push_back(std::byte(v & 0xFF)); b.out.push_back(std::byte(v >> 8)); }
+
+void testFont() {
+    Builder p;
+    std::string name = "Test.asr"; name.resize(100, '\0'); p.raw(name);
+    putF(p, 36.0f); p.u32(1);
+    std::string tex = "\\fonts\\test_0.tga"; tex.resize(108, '\0'); p.raw(tex);
+    putU16(p, 32); putU16(p, 33); p.u32(512); p.u32(512);
+    for (float f : {0.01f, 0.02f, 11.0f, 0.04f, 0.02f, 10.0f}) putF(p, f);
+    CHECK(p.out.size() == 228 + 24);
+    std::vector<std::byte> store;
+    auto f = asura::decodeFONT(chunkOf(store, "FONT", 2, p));
+    CHECK(f.name == "Test.asr" && f.lineHeight == 36.0f && f.texture == "\\fonts\\test_0.tga");
+    CHECK(f.firstChar == 32 && f.lastChar == 33 && f.glyphs.size() == 2 && f.glyphs[1].width == 10.0f);
+}
+
+void testMeshes() {
+    // Skinned: name, tri 1, vert 3, idx 3, flags 0, 3 x 64-byte vertices, 3 x u16.
+    Builder s;
+    s.raw(std::string("tri\0", 4)); s.u32(1); s.u32(3); s.u32(3); s.u32(0);
+    for (int v = 0; v < 3; ++v) {
+        putF(s, static_cast<float>(v)); putF(s, 0); putF(s, 0);  // pos
+        putF(s, 0); putF(s, 0); putF(s, 1);                       // normal
+        putF(s, 0.5f); putF(s, 0.25f);                            // uv
+        putF(s, 30); putF(s, 27); putF(s, 0); putF(s, 0);         // bones
+        putF(s, 0.75f); putF(s, 0.25f); putF(s, 0); putF(s, 0);   // weights
+    }
+    putU16(s, 0); putU16(s, 1); putU16(s, 2);
+    auto m = asura::decodeMesh(asura::kMeshIdSkinned, s.out);
+    CHECK(m.kind == asura::Mesh::Kind::Skinned && m.name == "tri");
+    CHECK(m.vertices.size() == 3 && m.vertices[2].pos[0] == 2.0f && m.vertices[0].bones[1] == 27.0f);
+    CHECK(m.triangles().size() == 1 && m.trailingBytes == 0);
+
+    // Rigid with 8 trailing bytes, strip of 4 indices with one degenerate.
+    Builder r;
+    r.u32(0xAA0F1E73u); r.u32(2); r.u32(3); r.u32(4); r.u32(0);
+    for (int v = 0; v < 3; ++v) for (int k = 0; k < 8; ++k) putF(r, static_cast<float>(v));
+    putU16(r, 0); putU16(r, 1); putU16(r, 2); putU16(r, 2);
+    r.u32(0); r.u32(0);
+    auto rm = asura::decodeMesh(asura::kMeshIdRigid, r.out);
+    CHECK(rm.kind == asura::Mesh::Kind::Rigid && rm.nameHash == 0xAA0F1E73u);
+    CHECK(rm.triangles().size() == 1 && rm.trailingBytes == 8);
+
+    // Inconsistent counts are rejected.
+    Builder bad; bad.raw(std::string("x\0", 2)); bad.u32(5); bad.u32(1); bad.u32(3); bad.u32(0);
+    bool threw = false;
+    try { (void)asura::decodeMesh(asura::kMeshIdSkinned, bad.out); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+}
+
+void testCmpRoundTrip() {
+    // Same code-length table as the real envs/Epilogue.pc header.
+    const std::uint32_t counts[11] = {0, 1, 0, 0, 2, 3, 19, 54, 111, 65, 2};
+    std::vector<unsigned> order;
+    for (unsigned i = 0; i < 256; ++i) order.push_back((i * 167 + 13) & 0xFF); // a permutation
+    order.push_back(256); // end symbol last
+    std::uint32_t codeOf[257], lenOf[257];
+    {
+        std::uint32_t code = 0, k = 0;
+        for (int len = 1; len <= 11; ++len) {
+            for (std::uint32_t c = 0; c < counts[len - 1]; ++c) { codeOf[order[k]] = code; lenOf[order[k]] = static_cast<std::uint32_t>(len); ++code; ++k; }
+            code <<= 1;
+        }
+    }
+    std::vector<std::byte> plain = samplePlain();
+    std::vector<std::byte> bits;
+    unsigned acc = 0, nbits = 0;
+    auto emit = [&](unsigned sym) {
+        for (int b = static_cast<int>(lenOf[sym]) - 1; b >= 0; --b) {
+            acc = (acc << 1) | ((codeOf[sym] >> b) & 1u);
+            if (++nbits == 8) { bits.push_back(std::byte(acc & 0xFF)); acc = 0; nbits = 0; }
+        }
+    };
+    for (auto b : plain) emit(std::to_integer<unsigned>(b));
+    emit(256);
+    if (nbits) bits.push_back(std::byte((acc << (8 - nbits)) & 0xFF));
+
+    Builder f;
+    f.raw("AsuraCmp");
+    f.u32(static_cast<std::uint32_t>(bits.size()));
+    f.u32(static_cast<std::uint32_t>(plain.size()));
+    for (auto c : counts) f.u32(c);
+    for (unsigned i = 0; i < 256; ++i) f.out.push_back(std::byte(order[i]));
+    CHECK(f.out.size() == 0x13C);
+    f.out.insert(f.out.end(), bits.begin(), bits.end());
+
+    asura::CmpVariant used;
+    auto out = asura::decompressCmp(f.out, &used);
+    CHECK(out == plain);
+    CHECK(used.bitOrder == 0 && !used.extraFirst);
+    auto a = asura::load(f.out); // load() handles AsuraCmp transparently
+    CHECK(a.kind == asura::ContainerKind::Cmp && a.chunks.size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -283,6 +468,11 @@ int main() {
         {"TgaRoundTripAndRle", testTgaRoundTripAndRle},
         {"ResourceParse", testResourceParse},
         {"Installer", testInstaller},
+        {"ChunkDecoders", testChunkDecoders},
+        {"ResourceIndex", testResourceIndex},
+        {"Font", testFont},
+        {"Meshes", testMeshes},
+        {"CmpRoundTrip", testCmpRoundTrip},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <format>
+#include <algorithm>
 
 namespace jddvd::image {
 

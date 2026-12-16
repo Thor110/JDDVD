@@ -40,6 +40,10 @@ add_library(jddvd_core STATIC
     src/core/Log.cpp
     src/formats/asura/AsuraArchive.cpp
     src/formats/asura/Resources.cpp
+    src/formats/asura/Chunks.cpp
+    src/formats/asura/Cmp.cpp
+    src/formats/asura/Mesh.cpp
+    src/formats/asura/ResourceIndex.cpp
     src/formats/image/Dds.cpp
     src/formats/image/Tga.cpp
     src/install/Installer.cpp
@@ -54,6 +58,7 @@ target_link_libraries(jddvd_core PUBLIC ZLIB::ZLIB PRIVATE jddvd_warnings)
 if(JDDVD_BUILD_GAME)
     add_executable(jddvd
         src/main.cpp
+        src/engine/AssetBrowser.cpp
         src/engine/Engine.cpp
         src/engine/GameData.cpp
         src/engine/Input.cpp

@@ -11,6 +11,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -20,6 +21,7 @@ void usage() {
               "  --data <dir>       use game data from this folder\n"
               "  --install <dir>    import game data from a game folder or disc you own, then exit\n"
               "  --view <file>      show a .dds/.tga image (texture viewer)\n"
+              "  --browse           browse every texture and sound in the game data\n"
               "  --no-vsync         uncap the render rate (simulation stays at 60 Hz)\n"
               "  --verbose          debug logging\n"
               "\n"
@@ -50,6 +52,7 @@ int runInstall(const std::filesystem::path& source) {
 
 int main(int argc, char* argv[]) {
     std::optional<std::filesystem::path> dataPath, installPath, viewPath;
+    bool browse = false;
     jddvd::EngineConfig config;
 
     for (int i = 1; i < argc; ++i) {
@@ -57,6 +60,7 @@ int main(int argc, char* argv[]) {
         if (arg == "--data" && i + 1 < argc) dataPath = argv[++i];
         else if (arg == "--install" && i + 1 < argc) installPath = argv[++i];
         else if (arg == "--view" && i + 1 < argc) viewPath = argv[++i];
+        else if (arg == "--browse") browse = true;
         else if (arg == "--no-vsync") config.vsync = false;
         else if (arg == "--verbose") jddvd::log::setMinLevel(jddvd::log::Level::Debug);
         else if (arg == "--help" || arg == "-h") { usage(); return 0; }
@@ -86,6 +90,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
     }
+    if (browse) engine.enableAssetBrowser();
     if (!engine.init()) return 1;
     return engine.run();
 }

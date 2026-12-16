@@ -4,6 +4,7 @@
 .idea/
 *.swp
 .DS_Store
+.vs
 
 # Original game data is copyrighted and must never be committed.
 /gamedata/

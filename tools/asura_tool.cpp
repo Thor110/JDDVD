@@ -12,11 +12,18 @@
 //   asura-tool texture    <in.dds|tga> [out.tga] decode an image, print its format, optionally export
 //   asura-tool install    <source> <dest>       import game data from a game folder or disc you own
 //   asura-tool report     <game dir> <out.txt>  run everything above, write one text file to share
+//   asura-tool list       <game dir>            every RSCF resource (type, size, name)
+//   asura-tool export     <game dir> <out> [textures|sounds|models|all]  TGA / WAV / OBJ
+//   asura-tool validate   <game dir>            run every chunk decoder over all data
 
 #include "core/BinaryReader.hpp"
 #include "core/FileSystem.hpp"
 #include "formats/DataSurvey.hpp"
 #include "formats/asura/AsuraArchive.hpp"
+#include "formats/asura/Chunks.hpp"
+#include "formats/asura/Cmp.hpp"
+#include "formats/asura/Mesh.hpp"
+#include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
 #include "formats/image/Image.hpp"
 #include "install/Installer.hpp"
@@ -34,6 +41,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <utility>
 
 using namespace jddvd;
 namespace stdfs = std::filesystem;
@@ -77,18 +85,6 @@ int cmdSurvey(const stdfs::path& root) {
 int cmdInfo(const stdfs::path& file) {
     auto raw = fs::readFile(file);
     if (!raw) throw std::runtime_error("cannot read " + file.string());
-    if (asura::detect(*raw) == asura::ContainerKind::Cmp) {
-        // Unknown compressor: show the header so it can be identified.
-        print(std::format("kind:        {}\nstored size: {}\nheader:\n", asura::toString(asura::ContainerKind::Cmp), raw->size()));
-        for (std::size_t off = 0; off < 64 && off < raw->size(); off += 16)
-            print(std::format("  {:04X}  {}\n", off, asura::hexPreview(std::span<const std::byte>(*raw).subspan(off), 16)));
-        BinaryReader r(*raw);
-        r.seek(8);
-        print("  dwords after magic:");
-        for (int i = 0; i < 6 && r.remaining() >= 4; ++i) print(std::format(" {}", r.u32()));
-        print("\n");
-        return 0;
-    }
     auto a = asura::load(*raw);
     print(std::format("kind:          {}\nstored size:   {}\ninflated size: {}\nchunks:        {}\n",
                       asura::toString(a.kind), a.storedSize, a.data.size(), a.chunks.size()));
@@ -169,7 +165,7 @@ template <class Fn> void forEachContainer(const stdfs::path& root, Fn&& fn) {
         if (ec || !it->is_regular_file(ec)) continue;
         auto prefix = fs::readFilePrefix(it->path(), 8).value_or(std::vector<std::byte>{});
         const auto kind = asura::detect(prefix);
-        if (kind == asura::ContainerKind::Unknown || kind == asura::ContainerKind::Cmp) continue;
+        if (kind == asura::ContainerKind::Unknown) continue;
         try {
             fn(it->path(), loadFile(it->path()));
         } catch (const std::exception&) {
@@ -312,6 +308,13 @@ int cmdResources(const stdfs::path& file, std::size_t maxLines = SIZE_MAX) {
     return bad ? 1 : 0;
 }
 
+std::string stemFromName(const std::string& name) {
+    auto slash = name.find_last_of("\\/");
+    std::string stem = slash == std::string::npos ? name : name.substr(slash + 1);
+    if (auto dot = stem.find_last_of('.'); dot != std::string::npos) stem.resize(dot);
+    return stem.empty() ? "mesh" : stem;
+}
+
 std::string safeRelativePath(std::string name) {
     std::replace(name.begin(), name.end(), '\\', '/');
     std::string out;
@@ -371,6 +374,251 @@ int cmdInstall(const stdfs::path& source, const stdfs::path& dest) {
     return r.errors.empty() ? 0 : 1;
 }
 
+void hexBlock(std::span<const std::byte> data, std::size_t maxBytes, const std::string& indent = "  ") {
+    for (std::size_t off = 0; off < std::min(maxBytes, data.size()); off += 16) {
+        auto line = data.subspan(off, std::min<std::size_t>(16, data.size() - off));
+        std::string ascii;
+        for (auto b : line) {
+            auto c = std::to_integer<unsigned char>(b);
+            ascii += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '.';
+        }
+        print(std::format("{}{:04X}  {:<47}  {}\n", indent, off, asura::hexPreview(line, 16), ascii));
+    }
+}
+
+const char* typeName(std::uint32_t t) {
+    switch (t) {
+        case 2: return "texture";
+        case 3: return "sound";
+        default: return "unknown";
+    }
+}
+
+int cmdList(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    for (const auto& e : index.entries())
+        print(std::format("{:<8} {:>9}  {}\n", typeName(e.type) == std::string("unknown") ? std::format("type{}", e.type) : typeName(e.type),
+                          e.dataSize, e.name));
+    print(std::format("\n{} unique resources in {} containers ({} duplicates, {} errors)\n", index.entries().size(),
+                      index.containersScanned(), index.duplicates(), index.errors().size()));
+    for (const auto& err : index.errors()) print("  " + err + "\n");
+    return index.errors().empty() ? 0 : 1;
+}
+
+std::string meshToObj(const asura::Mesh& m, const std::string& name) {
+    std::string out = std::format("# {} ({} mesh) exported by asura-tool\no {}\n", name,
+                                  m.kind == asura::Mesh::Kind::Skinned ? "skinned" : "rigid", stemFromName(name));
+    for (const auto& v : m.vertices) out += std::format("v {} {} {}\n", v.pos[0], v.pos[1], v.pos[2]);
+    for (const auto& v : m.vertices) out += std::format("vt {} {}\n", v.uv[0], 1.0f - v.uv[1]);
+    for (const auto& v : m.vertices) out += std::format("vn {} {} {}\n", v.normal[0], v.normal[1], v.normal[2]);
+    for (const auto& t : m.triangles())
+        out += std::format("f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\n", t[0] + 1, t[1] + 1, t[2] + 1);
+    return out;
+}
+
+int cmdExport(const stdfs::path& root, const stdfs::path& outDir, const std::string& what) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::size_t textures = 0, sounds = 0, models = 0, raw = 0, failed = 0;
+    for (const auto& e : index.entries()) {
+        const bool isTex = e.isTexture(), isSnd = e.isSound(), isMesh = e.isMesh();
+        if (what == "textures" && !isTex) continue;
+        if (what == "sounds" && !isSnd) continue;
+        if (what == "models" && !isMesh) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        if (!data) { ++failed; continue; }
+        stdfs::path rel = safeRelativePath(e.name);
+        try {
+            if (isTex) {
+                rel.replace_extension(".tga");
+                if (!fs::writeFile(outDir / rel, image::encodeTga(image::decodeAuto(*data)))) throw std::runtime_error("write failed");
+                ++textures;
+            } else if (isSnd) {
+                rel.replace_extension(".wav");
+                if (!fs::writeFile(outDir / rel, *data)) throw std::runtime_error("write failed");
+                ++sounds;
+            } else if (isMesh) {
+                rel = stdfs::path("models") / rel;
+                rel += ".obj";
+                const auto obj = meshToObj(asura::decodeMesh(e.id, *data), e.name);
+                if (!fs::writeFile(outDir / rel, asBytes(obj))) throw std::runtime_error("write failed");
+                ++models;
+            } else {
+                rel = stdfs::path(std::format("type{}_id{}", e.type, e.id)) / rel;
+                rel += ".bin";
+                if (!fs::writeFile(outDir / rel, *data)) throw std::runtime_error("write failed");
+                ++raw;
+            }
+        } catch (const std::exception& ex) {
+            ++failed;
+            print(std::format("  FAIL {}: {}\n", e.name, ex.what()));
+        }
+    }
+    print(std::format("exported {} textures (TGA), {} sounds (WAV), {} models (OBJ), {} other (raw) to {}; {} failed\n",
+                      textures, sounds, models, raw, outDir.string(), failed));
+    return failed ? 1 : 0;
+}
+
+// Runs every chunk decoder over every chunk in the install and reports how
+// many fit exactly - this is what turns a layout hypothesis into a fact.
+int cmdValidate(const stdfs::path& root) {
+    struct Result { std::uint64_t ok = 0, fail = 0; std::vector<std::string> examples; };
+    std::map<std::string, Result> results; // "TAG vN"
+    std::uint64_t texOk = 0, texFail = 0, sndOk = 0, sndFail = 0;
+    std::vector<std::string> texErrors;
+    struct MeshResult { std::uint64_t ok = 0, fail = 0; std::map<std::size_t, std::uint64_t> trailing; std::vector<std::string> examples; };
+    std::map<std::uint32_t, MeshResult> meshResults;
+    std::map<std::string, std::uint64_t> otherKinds;
+
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            std::string err;
+            bool known = true;
+            try {
+                if (tag == "TEXT") (void)asura::decodeTEXT(c);
+                else if (tag == "TXFL") (void)asura::decodeTXFL(c);
+                else if (tag == "MTRL") (void)asura::decodeMTRL(c);
+                else if (tag == "HSBB") (void)asura::decodeHSBB(c);
+                else if (tag == "RSFL") (void)asura::decodeRSFL(c);
+                else if (tag == "FONT") (void)asura::decodeFONT(c);
+                else if (tag == "RSCF") {
+                    auto res = asura::parseResource(c);
+                    if (!res.resource) throw ParseError(res.error);
+                    const auto& r = *res.resource;
+                    if (r.type == 2) {
+                        try { (void)image::decodeAuto(r.data); ++texOk; }
+                        catch (const std::exception& ex) {
+                            ++texFail;
+                            if (texErrors.size() < 10) texErrors.push_back(r.name + ": " + ex.what());
+                        }
+                    } else if (r.type == 3 || (r.type == 0 && r.unknown == asura::kResourceIdWav)) {
+                        (asura::sniffMagic(r.data) == "WAV" ? sndOk : sndFail)++;
+                    } else if (r.type == 0 && (r.unknown == asura::kMeshIdSkinned || r.unknown == asura::kMeshIdRigid)) {
+                        auto& mr = meshResults[r.unknown];
+                        try {
+                            auto m = asura::decodeMesh(r.unknown, r.data);
+                            ++mr.ok;
+                            ++mr.trailing[m.trailingBytes];
+                        } catch (const std::exception& ex) {
+                            ++mr.fail;
+                            if (mr.examples.size() < 4)
+                                mr.examples.push_back(std::format("{} [{}]: {}\n      {}", r.name, r.data.size(), ex.what(),
+                                                                  asura::hexPreview(r.data, 48)));
+                        }
+                    } else {
+                        ++otherKinds[std::format("type {} id {}", r.type, r.unknown)];
+                    }
+                } else known = false;
+            } catch (const std::exception& ex) {
+                err = ex.what();
+            }
+            if (!known) continue;
+            auto& res = results[std::format("{} v{}", tag, c.version)];
+            if (err.empty()) { ++res.ok; continue; }
+            ++res.fail;
+            if (res.examples.size() < 3)
+                res.examples.push_back(std::format("{} @0x{:X} [{}]: {}\n      {}", path.filename().string(), c.offset,
+                                                   c.payload.size(), err, asura::hexPreview(c.payload, 64)));
+        }
+    });
+    for (const auto& [key, r] : results) {
+        print(std::format("{:<10} {:>6} ok {:>6} fail{}\n", key, r.ok, r.fail, r.fail ? "  <-- layout wrong for some" : ""));
+        for (const auto& ex : r.examples) print("    " + ex + "\n");
+    }
+    print(std::format("\ntexture resources decoded: {} ok, {} failed\n", texOk, texFail));
+    for (const auto& e : texErrors) print("    " + e + "\n");
+    print(std::format("sound resources (type 3, and type 0 id 4) with RIFF/WAVE header: {} ok, {} not\n", sndOk, sndFail));
+    for (const auto& [id, mr] : meshResults) {
+        print(std::format("mesh resources id {} ({}): {} ok, {} fail; trailing bytes:", id, id == 1 ? "skinned" : "rigid", mr.ok, mr.fail));
+        for (const auto& [t, n] : mr.trailing) print(std::format(" {}x{}", t, n));
+        print("\n");
+        for (const auto& ex : mr.examples) print("    " + ex + "\n");
+    }
+    print("other resource kinds:");
+    for (const auto& [k, n] : otherKinds) print(std::format("  [{}] x{}", k, n));
+    print("\n");
+
+    // Compressed containers.
+    std::error_code ec;
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec)) continue;
+        auto prefix = fs::readFilePrefix(it->path(), 8).value_or(std::vector<std::byte>{});
+        if (asura::detect(prefix) != asura::ContainerKind::Cmp) continue;
+        print(std::format("\nAsuraCmp {}:\n", stdfs::relative(it->path(), root, ec).generic_string()));
+        auto raw = fs::readFile(it->path());
+        if (!raw) continue;
+        try {
+            for (const auto& p : asura::probeCmp(*raw))
+                print(std::format("  variant [{}]: {}{}\n", p.variant.describe(), p.looksRight ? "MATCH " : "",
+                                  p.error.empty() ? asura::hexPreview(p.head, 16) : "error: " + p.error));
+            asura::CmpVariant used;
+            auto data = asura::decompressCmp(*raw, &used);
+            auto a = asura::load(data);
+            print(std::format("  decompressed {} bytes with [{}]: {} chunks{}\n", data.size(), used.describe(), a.chunks.size(),
+                              a.warning.empty() ? "" : ", warning: " + a.warning));
+        } catch (const std::exception& e) {
+            print(std::format("  FAILED: {}\n", e.what()));
+        }
+    }
+    return 0;
+}
+
+// Bigger hex samples of the chunk types that are not decoded yet.
+void deepSamples(const stdfs::path& root, const std::vector<std::string>& tagsWanted, std::size_t perTag, std::size_t bytes) {
+    std::map<std::string, std::map<std::uint32_t, int>> taken; // tag -> version -> count
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            if (std::find(tagsWanted.begin(), tagsWanted.end(), tag) == tagsWanted.end()) continue;
+            auto& n = taken[tag][c.version];
+            if (static_cast<std::size_t>(n) >= perTag) continue;
+            ++n;
+            print(std::format("--- {} v{} [{} bytes] {} @0x{:X}\n", tag, c.version, c.payload.size(), path.filename().string(), c.offset));
+            hexBlock(c.payload, bytes);
+        }
+    });
+}
+
+void resourceSamples(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::map<std::uint32_t, std::uint64_t> counts, bytes;
+    std::map<std::uint32_t, std::map<std::string, std::uint64_t>> exts;
+    for (const auto& e : index.entries()) {
+        ++counts[e.type];
+        bytes[e.type] += e.dataSize;
+        auto dot = e.name.find_last_of('.');
+        ++exts[e.type][dot == std::string::npos ? "(none)" : fs::toLower(e.name.substr(dot))];
+    }
+    print(std::format("{} unique resources, {} duplicates, {} index errors\n", index.entries().size(), index.duplicates(), index.errors().size()));
+    for (const auto& err : index.errors()) print("  " + err + "\n");
+    for (const auto& [t, n] : counts) {
+        print(std::format("type {}: {} resources, {} bytes; extensions:", t, n, bytes[t]));
+        for (const auto& [x, k] : exts[t]) print(std::format(" {}x{}", x, k));
+        print("\n");
+    }
+    // Data samples for resource kinds we cannot decode yet.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> shown;
+    for (const auto& e : index.entries()) {
+        if (e.isTexture() || e.isSound() || e.isMesh() || e.type == 6) continue;
+        auto& n = shown[{e.type, e.id}];
+        if (n++ >= 4) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        print(std::format("--- type {} id {} [{} bytes] {}\n", e.type, e.id, e.dataSize, e.name));
+        if (data) hexBlock(*data, 512);
+    }
+    // One rigid mesh in full, to explain the trailing bytes.
+    for (const auto& e : index.entries()) {
+        if (!(e.type == 0 && e.id == asura::kMeshIdRigid) || e.dataSize > 2048) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        print(std::format("--- rigid mesh, whole [{} bytes] {}\n", e.dataSize, e.name));
+        if (data) hexBlock(*data, 2048);
+        break;
+    }
+}
+
 // Runs every analysis in one pass and writes a single text file to share.
 // It holds structure only (file names, sizes, tags, short hex samples of
 // headers), never whole game files.
@@ -387,30 +635,30 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
 
     guarded("survey", [&] { cmdSurvey(root); });
     guarded("scan", [&] { cmdScan(root); });
-    guarded("tags (field analysis, 8 samples, 96 bytes each)", [&] { cmdTags(root, "", 8, 96, true); });
+    guarded("tags (field analysis, 3 samples, 64 bytes each)", [&] { cmdTags(root, "", 3, 64, true); });
 
-    std::vector<stdfs::path> containers, images, others;
+    guarded("validate: every decoder against every chunk", [&] { cmdValidate(root); });
+    guarded("resources: types, extensions, samples of unknown types", [&] { resourceSamples(root); });
+    guarded("level geometry: first EMOD, 16 KiB", [&] { deepSamples(root, {"EMOD"}, 1, 16384); });
+    guarded("skeletons: HSKN, one per version, 2 KiB", [&] { deepSamples(root, {"HSKN"}, 1, 2048); });
+    guarded("entities and navigation: ENTI, NAV1, 2 KiB", [&] { deepSamples(root, {"ENTI", "NAV1"}, 2, 2048); });
+    guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
+        deepSamples(root, {"HCAN", "HMPT", "SHAP", "SHPD", "LITE", "SKYB",
+                           "WTHR", "CUTS", "ATBL", "PTXT", "TTXT", "SMSG", "SNDN", "MTNM", "FRAG", "STPS", "FNFO",
+                           "PHON", "MLIN", "MRVB", "esfx", "plrd", "hobo", "objs", "npct", "PCLT", "SHSN", "CRNA",
+                           "CTAC", "CTAT", "CTEV", "CTTR", "HTXT", "LTXT"},
+                     2, 384);
+    });
+
+    std::vector<stdfs::path> cmp, images, saves;
     std::error_code ec;
     for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec || !it->is_regular_file(ec)) continue;
         const auto ext = fs::toLower(it->path().extension().string());
         auto prefix = fs::readFilePrefix(it->path(), 8).value_or(std::vector<std::byte>{});
-        if (asura::detect(prefix) != asura::ContainerKind::Unknown) containers.push_back(it->path());
+        if (asura::detect(prefix) == asura::ContainerKind::Cmp) cmp.push_back(it->path());
         else if (ext == ".dds" || ext == ".tga") images.push_back(it->path());
-        else if (ext == ".dsg") others.push_back(it->path());
-    }
-    std::sort(containers.begin(), containers.end());
-    std::sort(images.begin(), images.end());
-
-    for (const auto& c : containers) {
-        const auto rel = stdfs::relative(c, root, ec).generic_string();
-        auto prefix = fs::readFilePrefix(c, 8).value_or(std::vector<std::byte>{});
-        if (asura::detect(prefix) == asura::ContainerKind::Cmp) {
-            guarded("AsuraCmp header: " + rel, [&] { cmdInfo(c); });
-            continue;
-        }
-        guarded("info: " + rel, [&] { cmdInfo(c); });
-        guarded("resources (first 40): " + rel, [&] { cmdResources(c, 40); });
+        else if (ext == ".dsg") saves.push_back(it->path());
     }
     guarded("images", [&] {
         for (const auto& img : images) {
@@ -418,12 +666,10 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
             catch (const std::exception& e) { print(std::format("{}: ERROR {}\n", img.filename().string(), e.what())); }
         }
     });
-    guarded("save games (first 128 bytes)", [&] {
-        for (const auto& o : others) {
-            auto bytes = fs::readFilePrefix(o, 128).value_or(std::vector<std::byte>{});
+    guarded("save games (whole file)", [&] {
+        for (const auto& o : saves) {
             print(std::format("{} ({} bytes)\n", stdfs::relative(o, root, ec).generic_string(), stdfs::file_size(o, ec)));
-            for (std::size_t off = 0; off < bytes.size(); off += 16)
-                print(std::format("  {:04X}  {}\n", off, asura::hexPreview(std::span<const std::byte>(bytes).subspan(off), 16)));
+            hexBlock(fs::readFilePrefix(o, 4096).value_or(std::vector<std::byte>{}), 4096);
         }
     });
 
@@ -446,7 +692,10 @@ int usage() {
                "  asura-tool extract-resources <file> <out dir>\n"
                "  asura-tool texture    <in.dds|in.tga> [out.tga]\n"
                "  asura-tool install    <source dir> <dest dir>\n"
-               "  asura-tool report     <game dir> <out.txt>   run everything, write one shareable text file\n", stderr);
+               "  asura-tool report     <game dir> <out.txt>   run everything, write one shareable text file\n"
+               "  asura-tool list       <game dir>             every resource in the install\n"
+               "  asura-tool export     <game dir> <out dir> [textures|sounds|models|all]\n"
+               "  asura-tool validate   <game dir>             check every chunk decoder against all data\n", stderr);
     return 2;
 }
 
@@ -469,6 +718,9 @@ int main(int argc, char** argv) {
             stdfs::path out = argc >= 4 ? stdfs::path(argv[3]) : stdfs::path();
             return cmdTexture(argv[2], argc >= 4 ? &out : nullptr);
         }
+        if (cmd == "list") return cmdList(argv[2]);
+        if (cmd == "validate") return cmdValidate(argv[2]);
+        if (cmd == "export" && argc >= 4) return cmdExport(argv[2], argv[3], argc >= 5 ? argv[4] : "all");
         if (cmd == "report" && argc >= 4) return cmdReport(argv[2], argv[3]);
         if (cmd == "install" && argc >= 4) return cmdInstall(argv[2], argv[3]);
     } catch (const std::exception& e) {

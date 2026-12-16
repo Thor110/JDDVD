@@ -1,0 +1,70 @@
+#pragma once
+// Index of every RSCF resource in a game install, built by walking chunk
+// headers on disk (no container is held in memory). Data is read on demand.
+//
+// RSCF layout CONFIRMED on GOG 2.0.0.11 (8805/8805 chunks):
+//   u32 type, u32 id, u32 dataSize, cstring name (pad 4), data
+// Resource types (GOG 2.0.0.11):
+//   2 = texture (always DDS data, even when the name ends .tga/.bmp)
+//   3 = sound (RIFF WAVE)
+//   0 = generic, kind given by `id`: 1 skinned mesh, 2 rigid mesh, 4 WAV speech
+//   5 = "Sound Mappings" (one 24-byte table)
+//   6 = zero-byte reference to another container, e.g. "PCChars\x.asr"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace jddvd::asura {
+
+enum class ResourceType : std::uint32_t { Type0 = 0, Texture = 2, Sound = 3, Type5 = 5, Type6 = 6 };
+
+struct ResourceEntry {
+    std::string name;              // as stored, e.g. "\graphics\fonts\dredd1_28_0.dds"
+    std::uint32_t type = 0;
+    std::uint32_t id = 0;
+    std::filesystem::path container;
+    std::uint64_t dataOffset = 0;  // absolute file offset, or offset into `memory`
+    std::uint32_t dataSize = 0;
+    // Set for resources inside compressed (AsuraCmp) containers, which are
+    // decompressed into memory once while indexing.
+    std::shared_ptr<const std::vector<std::byte>> memory;
+
+    [[nodiscard]] bool isSound() const { return type == 3 || (type == 0 && id == 4); }
+    [[nodiscard]] bool isTexture() const { return type == 2; }
+    [[nodiscard]] bool isMesh() const { return type == 0 && (id == 1 || id == 2); }
+};
+
+class ResourceIndex {
+public:
+    // Scans every plain Asura container below `root`. Duplicate names (the
+    // same texture shipped in several levels) keep the first occurrence but
+    // are all counted.
+    void build(const std::filesystem::path& root);
+
+    [[nodiscard]] const std::vector<ResourceEntry>& entries() const { return entries_; }
+    [[nodiscard]] std::size_t containersScanned() const { return containers_; }
+    [[nodiscard]] std::size_t duplicates() const { return duplicates_; }
+    [[nodiscard]] const std::vector<std::string>& errors() const { return errors_; }
+
+    // Case-insensitive, slash-agnostic lookup. Texture names referenced by
+    // TEXT chunks omit the leading "\graphics", so that prefix is tried too.
+    [[nodiscard]] const ResourceEntry* find(std::string_view name) const;
+
+    static std::optional<std::vector<std::byte>> readData(const ResourceEntry& entry);
+    static std::string normalize(std::string_view name);
+
+private:
+    std::vector<ResourceEntry> entries_;
+    std::unordered_map<std::string, std::size_t> byName_;
+    std::size_t containers_ = 0, duplicates_ = 0;
+    std::vector<std::string> errors_;
+};
+
+} // namespace jddvd::asura

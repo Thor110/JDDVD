@@ -18,7 +18,12 @@ Early groundwork. What works today:
 | Finding the game data (`--data`, `$JDDVD_DATA`, `./gamedata`, common install paths) | done |
 | `asura-tool`: survey, scan, tags, resources, textures, install | done. Asura containers confirmed on GOG 2.0.0.11. |
 | Importing game data from a GOG, Steam or retail folder, or an unpacked disc (`jddvd --install`) | done |
-| DDS (DXT1/3/5, RGB) and TGA decoding, texture viewer (`jddvd --view`) | done |
+| DDS (DXT1/3/5, RGB) and TGA decoding, texture viewer (`jddvd --view`) | done, confirmed on game data |
+| Resource index for every embedded resource (textures, sounds, speech, meshes) | done, confirmed on game data |
+| In-engine browser for your textures, sounds and models (`jddvd --browse`) | done |
+| Decoders for texture lists, materials, bone bounds and fonts (TEXT, TXFL, MTRL, HSBB, FONT) | done, confirmed on game data |
+| Mesh decoding (skinned and rigid), with OBJ export | done, full-data check pending |
+| AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, bit order to be confirmed |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
 | Textures, models, levels, audio, scripting, gameplay | not started |
 
@@ -87,8 +92,14 @@ installs should use the same Asura data, but a disc is never required.
 ```
 
 For now this opens a placeholder test scene that exercises the input and
-timing code (A/D move, Space jump). `--view <file.dds|file.tga>` opens the
-texture viewer.
+timing code (A/D move, Space jump). Other modes:
+
+- `--browse` steps through every texture, sound and model in your game data.
+  Left/Right step, Up/Down move by 10, PgUp/PgDn by 100, and Tab cycles
+  between textures, sounds and models. Space plays a sound. In model mode, T
+  toggles the texture, V flips texture V, Y switches the up axis and R toggles
+  spinning. Esc quits.
+- `--view <file.dds|file.tga>` shows a single image.
 
 ## Reverse-engineering workflow
 
@@ -121,6 +132,11 @@ individual commands below are for digging into one thing.
 ```bash
 ./build/release/bin/asura-tool resources /path/to/game/envs/ar_01.pc
 ```
+
+Other useful commands: `asura-tool list <game dir>` lists every resource,
+`asura-tool export <game dir> <out dir>` writes every texture as TGA, every
+sound as WAV and every model as OBJ, and `asura-tool validate <game dir>` checks every decoder against
+all of the data.
 
 `survey` lists every file extension and leading magic in the install. `scan`
 parses every Asura container and counts the chunk tags it finds. `tags` shows

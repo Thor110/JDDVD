@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdlib>
+#include <utility>
 
 namespace jddvd {
 namespace {

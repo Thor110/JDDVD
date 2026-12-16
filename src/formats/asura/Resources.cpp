@@ -4,6 +4,8 @@
 
 #include <cstring>
 #include <format>
+#include <algorithm>
+#include <utility>
 
 namespace jddvd::asura {
 

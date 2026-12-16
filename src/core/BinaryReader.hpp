@@ -4,8 +4,10 @@
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <string>
 #include <string_view>
+#include <algorithm>
 
 namespace jddvd {
 

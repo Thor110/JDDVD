@@ -4,6 +4,7 @@
 #include "formats/asura/AsuraArchive.hpp"
 
 #include <format>
+#include <algorithm>
 
 namespace jddvd::survey {
 

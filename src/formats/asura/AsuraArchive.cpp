@@ -1,6 +1,7 @@
 #include "formats/asura/AsuraArchive.hpp"
 
 #include "core/BinaryReader.hpp"
+#include "formats/asura/Cmp.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <optional>
 
 #include <zlib.h>
+#include <utility>
 
 namespace jddvd::asura {
 namespace {
@@ -53,7 +55,7 @@ const char* toString(ContainerKind kind) {
     switch (kind) {
         case ContainerKind::Plain: return "Asura (plain)";
         case ContainerKind::Zlib:  return "AsuraZlb (zlib)";
-        case ContainerKind::Cmp:   return "AsuraCmp (unsupported compression)";
+        case ContainerKind::Cmp:   return "AsuraCmp (Huffman)";
         case ContainerKind::Unknown: break;
     }
     return "unknown";
@@ -125,7 +127,8 @@ Archive load(std::span<const std::byte> fileData) {
             }
             break;
         case ContainerKind::Cmp:
-            throw ParseError("AsuraCmp compression is not supported yet");
+            archive.data = decompressCmp(fileData);
+            break;
         case ContainerKind::Unknown:
             throw ParseError("not an Asura container (bad magic)");
     }

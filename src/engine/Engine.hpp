@@ -1,10 +1,12 @@
 #pragma once
+#include "engine/AssetBrowser.hpp"
 #include "engine/GameData.hpp"
 #include "engine/Input.hpp"
 #include "formats/image/Image.hpp"
 
 #include <SDL3/SDL.h>
 
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -27,6 +29,8 @@ public:
     bool init();
     // Show a decoded image instead of the test scene (texture viewer mode).
     void setViewImage(image::Image img, std::string label);
+    // Browse every texture and sound in the game data (needs data_).
+    void enableAssetBrowser() { browserRequested_ = true; }
     int run();
 
 private:
@@ -50,6 +54,10 @@ private:
     std::optional<image::Image> viewImage_;
     std::string viewLabel_;
     SDL_Texture* viewTexture_ = nullptr;
+
+    bool browserRequested_ = false;
+    asura::ResourceIndex index_;
+    std::unique_ptr<AssetBrowser> browser_;
 };
 
 } // namespace jddvd

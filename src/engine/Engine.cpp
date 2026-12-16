@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <format>
 #include <string>
+#include <utility>
 
 namespace jddvd {
 namespace {
@@ -21,6 +22,7 @@ Engine::Engine(EngineConfig config, std::optional<GameDataLocation> data)
 }
 
 Engine::~Engine() {
+    browser_.reset();
     if (viewTexture_) SDL_DestroyTexture(viewTexture_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
@@ -29,7 +31,7 @@ Engine::~Engine() {
 
 bool Engine::init() {
     SDL_SetAppMetadata("JDDVD", "0.1.0", "org.jddvd.engine");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
         log::error("SDL_Init failed: {}", SDL_GetError());
         return false;
     }
@@ -53,6 +55,19 @@ bool Engine::init() {
         SDL_SetTextureBlendMode(viewTexture_, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(viewTexture_, SDL_SCALEMODE_NEAREST);
     }
+    if (browserRequested_) {
+        if (!data_) {
+            log::error("--browse needs game data (use --data or --install)");
+            return false;
+        }
+        const Uint64 t0 = SDL_GetTicks();
+        index_.build(data_->root);
+        log::info("indexed {} resources from {} containers in {} ms ({} duplicates, {} errors)",
+                  index_.entries().size(), index_.containersScanned(), SDL_GetTicks() - t0, index_.duplicates(),
+                  index_.errors().size());
+        for (const auto& e : index_.errors()) log::warn("{}", e);
+        browser_ = std::make_unique<AssetBrowser>(renderer_, index_);
+    }
     return true;
 }
 
@@ -70,7 +85,10 @@ int Engine::run() {
 
     while (!input_.quitRequested()) {
         SDL_Event e;
-        while (SDL_PollEvent(&e)) input_.handleEvent(e);
+        while (SDL_PollEvent(&e)) {
+            if (browser_ && e.type == SDL_EVENT_KEY_DOWN) browser_->handleKey(e.key.key);
+            input_.handleEvent(e);
+        }
 
         const Uint64 now = SDL_GetPerformanceCounter();
         double frameTime = static_cast<double>(now - last) / freq;
@@ -99,6 +117,11 @@ int Engine::run() {
 void Engine::tick(double dtD) {
     const float dt = static_cast<float>(dtD);
     const auto actions = input_.consumeTick();
+    if ((browser_ || viewTexture_) && actions[static_cast<std::size_t>(Action::Pause)].pressed) {
+        SDL_Event quit{};
+        quit.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&quit);
+    }
     auto act = [&](Action a) -> const ActionState& { return actions[static_cast<std::size_t>(a)]; };
 
     float move = input_.moveAxisX();
@@ -148,6 +171,11 @@ void Engine::renderViewer() {
 }
 
 void Engine::render(double alpha) {
+    if (browser_) {
+        browser_->render(kLogicalW, kLogicalH);
+        SDL_RenderPresent(renderer_);
+        return;
+    }
     if (viewTexture_) {
         renderViewer();
         return;
