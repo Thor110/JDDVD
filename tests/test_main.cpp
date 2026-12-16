@@ -7,6 +7,7 @@
 #include "formats/asura/AsuraArchive.hpp"
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/Cmp.hpp"
+#include "formats/asura/Collision.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -376,7 +377,8 @@ void testFont() {
 void testMeshes() {
     // Skinned: name, tri 1, vert 3, idx 3, flags 0, 3 x 64-byte vertices, 3 x u16.
     Builder s;
-    s.raw(std::string("tri\0", 4)); s.u32(1); s.u32(3); s.u32(3); s.u32(0);
+    s.raw(std::string("body\0\xCD\xCD\xCD", 8)); // name padded to 4 with junk bytes
+    s.u32(1); s.u32(3); s.u32(3); s.u32(0);
     for (int v = 0; v < 3; ++v) {
         putF(s, static_cast<float>(v)); putF(s, 0); putF(s, 0);  // pos
         putF(s, 0); putF(s, 0); putF(s, 1);                       // normal
@@ -386,7 +388,7 @@ void testMeshes() {
     }
     putU16(s, 0); putU16(s, 1); putU16(s, 2);
     auto m = asura::decodeMesh(asura::kMeshIdSkinned, s.out);
-    CHECK(m.kind == asura::Mesh::Kind::Skinned && m.name == "tri");
+    CHECK(m.kind == asura::Mesh::Kind::Skinned && m.name == "body");
     CHECK(m.vertices.size() == 3 && m.vertices[2].pos[0] == 2.0f && m.vertices[0].bones[1] == 27.0f);
     CHECK(m.triangles().size() == 1 && m.trailingBytes == 0);
 
@@ -401,9 +403,87 @@ void testMeshes() {
     CHECK(rm.triangles().size() == 1 && rm.trailingBytes == 8);
 
     // Inconsistent counts are rejected.
-    Builder bad; bad.raw(std::string("x\0", 2)); bad.u32(5); bad.u32(1); bad.u32(3); bad.u32(0);
+    Builder bad; bad.raw(std::string("x\0\0\0", 4)); bad.u32(5); bad.u32(1); bad.u32(3); bad.u32(0);
     bool threw = false;
     try { (void)asura::decodeMesh(asura::kMeshIdSkinned, bad.out); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+}
+
+void testMultiMesh() {
+    // Two parts laid end to end (2 joining indices), absolute indices.
+    Builder m;
+    m.raw(std::string("Gun\0", 4));
+    m.u32(2); m.u32(6); m.u32(8);
+    m.u32(3); m.u32(0); m.u32(0); m.u32(0); m.u32(3);   // part 0: 3 indices at 0, vertices 0..2
+    m.u32(3); m.u32(5); m.u32(1); m.u32(3); m.u32(3);   // part 1: 3 indices at 5, vertices 3..5
+    for (int v = 0; v < 6; ++v) for (int k = 0; k < 8; ++k) putF(m, static_cast<float>(v + k));
+    for (int i : {0, 1, 2, 2, 3, 3, 4, 5}) putU16(m, static_cast<std::uint16_t>(i));
+    auto mesh = asura::decodeMesh(asura::kMeshIdMulti, m.out);
+    CHECK(mesh.kind == asura::Mesh::Kind::Multi && mesh.name == "Gun" && mesh.parts.size() == 2);
+    CHECK(!mesh.partIndicesRelative && mesh.trailingBytes == 0);
+    auto tris = mesh.triangles();
+    CHECK(tris.size() == 2 && tris[1][2] == 5);
+
+    // Same, with part-relative indices.
+    Builder rel = m;
+    rel.out.resize(rel.out.size() - 16);
+    for (int i : {0, 1, 2, 2, 0, 0, 1, 2}) putU16(rel, static_cast<std::uint16_t>(i));
+    auto meshRel = asura::decodeMesh(asura::kMeshIdMulti, rel.out);
+    CHECK(meshRel.partIndicesRelative);
+    auto trisRel = meshRel.triangles();
+    CHECK(trisRel.size() == 2 && trisRel[1][2] == 5);
+}
+
+void putCollisionBody(Builder& b, bool extra) {
+    // 4 vertices, a quad and a triangle, one bounds record.
+    const std::uint32_t nv = 4, np = 2;
+    b.u32(20 + 32 + 12 * nv + 10 * np + (extra ? 2 * np : 0));
+    b.u32(3); b.u32(nv); b.u32(np); b.u32(extra ? 1 : 0); b.u32(1);
+    putU16(b, 0); putU16(b, 0xFFFF);
+    for (float f : {0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.71f}) putF(b, f);
+    for (float f : {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f}) putF(b, f);
+    for (int i : {0, 1, 2, 3}) putU16(b, static_cast<std::uint16_t>(i));
+    for (int i : {0, 1, 2, 0xFFFF}) putU16(b, static_cast<std::uint16_t>(i));
+    putU16(b, 0); putU16(b, 1);
+    if (extra) { putU16(b, 7); putU16(b, 8); }
+}
+
+void testEmod() {
+    Builder e;
+    e.u32(2);
+    e.raw(std::string("Lead\0\0\0\0", 8));          // first object carries a second name
+    e.raw(std::string("Cylinder18\0\0", 12));
+    putF(e, 1); putF(e, 2); putF(e, 3); e.u32(0); e.u32(1); e.u32(0);
+    putCollisionBody(e, false);
+    e.raw(std::string("fallB_04\0\xAB\xCD\xEF", 12)); // junk padding
+    putF(e, 4); putF(e, 5); putF(e, 6); e.u32(0); e.u32(1); e.u32(0);
+    putCollisionBody(e, true);
+    auto emod = asura::decodeEMOD(e.out);
+    CHECK(emod.objects.size() == 2);
+    CHECK(emod.objects[0].name == "Lead" && emod.objects[0].extraName == "Cylinder18");
+    CHECK(emod.objects[1].name == "fallB_04" && emod.objects[1].extraName.empty() && emod.objects[1].pivot[2] == 6.0f);
+    CHECK(emod.objects[1].mesh.extra.size() == 2 && emod.objects[1].mesh.extra[1] == 8);
+    CHECK(emod.objects[0].mesh.triangles().size() == 3); // quad -> 2, triangle -> 1
+    CHECK(emod.objects[0].mesh.bounds.size() == 1 && emod.objects[0].mesh.bounds[0].b == 0xFFFF);
+
+    // SHAP: hash, 3, 3, 3 vertices, 1 triangle, 0, 0, bounds, verts, poly, path[260].
+    Builder sh;
+    sh.u32(0x00E9B1B5u); sh.u32(3); sh.u32(3); sh.u32(3); sh.u32(1); sh.u32(0); sh.u32(0);
+    putU16(sh, 0); putU16(sh, 0x046E);
+    for (int k = 0; k < 7; ++k) putF(sh, 1.0f);
+    for (int k = 0; k < 9; ++k) putF(sh, static_cast<float>(k));
+    for (int i : {0, 1, 2, 0xFFFF}) putU16(sh, static_cast<std::uint16_t>(i));
+    std::string path = "objects/weapons/lawgiver_shell.asr";
+    path.resize(260, '\0');
+    sh.raw(path);
+    auto shape = asura::decodeSHAP(sh.out);
+    CHECK(shape.meshHash == 0x00E9B1B5u && shape.sourcePath == "objects/weapons/lawgiver_shell.asr");
+    CHECK(shape.mesh.vertices.size() == 3 && shape.mesh.triangles().size() == 1);
+
+    Builder bad = e;
+    bad.out.push_back(std::byte{0});
+    bool threw = false;
+    try { (void)asura::decodeEMOD(bad.out); } catch (const ParseError&) { threw = true; }
     CHECK(threw);
 }
 
@@ -426,27 +506,27 @@ void testCmpRoundTrip() {
     unsigned acc = 0, nbits = 0;
     auto emit = [&](unsigned sym) {
         for (int b = static_cast<int>(lenOf[sym]) - 1; b >= 0; --b) {
-            acc = (acc << 1) | ((codeOf[sym] >> b) & 1u);
+            acc |= ((codeOf[sym] >> b) & 1u) << nbits; // LSB-first within each byte
             if (++nbits == 8) { bits.push_back(std::byte(acc & 0xFF)); acc = 0; nbits = 0; }
         }
     };
     for (auto b : plain) emit(std::to_integer<unsigned>(b));
     emit(256);
-    if (nbits) bits.push_back(std::byte((acc << (8 - nbits)) & 0xFF));
+    if (nbits) bits.push_back(std::byte(acc & 0xFF));
 
     Builder f;
     f.raw("AsuraCmp");
     f.u32(static_cast<std::uint32_t>(bits.size()));
     f.u32(static_cast<std::uint32_t>(plain.size()));
     for (auto c : counts) f.u32(c);
-    for (unsigned i = 0; i < 256; ++i) f.out.push_back(std::byte(order[i]));
+    for (unsigned i = 0; i < 256; ++i) f.out.push_back(std::byte(order[255 - i])); // the file stores the table backwards
     CHECK(f.out.size() == 0x13C);
     f.out.insert(f.out.end(), bits.begin(), bits.end());
 
     asura::CmpVariant used;
     auto out = asura::decompressCmp(f.out, &used);
     CHECK(out == plain);
-    CHECK(used.bitOrder == 0 && !used.extraFirst);
+    CHECK(used.bitOrder == 2 && !used.extraFirst && used.reversed);
     auto a = asura::load(f.out); // load() handles AsuraCmp transparently
     CHECK(a.kind == asura::ContainerKind::Cmp && a.chunks.size() == 2);
 }
@@ -473,6 +553,8 @@ int main() {
         {"Font", testFont},
         {"Meshes", testMeshes},
         {"CmpRoundTrip", testCmpRoundTrip},
+        {"MultiMesh", testMultiMesh},
+        {"Emod", testEmod},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

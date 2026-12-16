@@ -2,6 +2,8 @@
 
 #include "core/Log.hpp"
 
+#include <cstddef>
+
 namespace jddvd {
 
 const char* toString(Action action) {

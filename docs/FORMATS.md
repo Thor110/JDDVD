@@ -26,7 +26,7 @@ Asura containers.
 |---|---|---|
 | `Asura   ` | Plain chunk container | **confirmed**: all 154 parse cleanly |
 | `AsuraZlb` | Header + zlib stream | Supported, but the game has none |
-| `AsuraCmp` | Custom compression, only `envs/Epilogue.pc` | **unknown**: `asura-tool info` dumps the header |
+| `AsuraCmp` | Canonical Huffman, only `envs/Epilogue.pc` | **decoded** on the first 708 bytes of the real file (layout below); full-file check in the next report |
 
 Chunk header, 16 bytes, little-endian. **Confirmed.**
 
@@ -53,9 +53,9 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `MTRL` | 837 | 125 | **Confirmed v1 805/805**: u32 count, then count × {u32 slot (= index), u32 flags, u32 0}. v0 (32 chunks, all 12 bytes): count × {slot, flags}. |
 | `HSKN` / `HCAN` / `HMPT` | 453 / 1781 / 287 | | Skeleton (v4: u32 ?, u32 bone count, name, then bone data; the bone count matches HSBB), animation(?), mount points. The exporter left stray memory in some records (text fragments with a 2003 timestamp), so a decoder must not rely on padding. |
 | `HSBB` | 453 | 131 | **Confirmed 453/453**: name (pad 4), u32 bone count, then per bone {minX, maxX, minY, maxY, minZ, maxZ (f32), u32 flag}. Unused bones store ±1e30. |
-| `SHAP` / `SHPD` / `SHSN` | 806 / 921 / 19 | | Shapes and shape data |
+| `SHAP` / `SHPD` / `SHSN` | 806 / 921 / 19 | | `SHAP` v0: collision hull for a rigid mesh, keyed by the mesh's hash, ending in the source path. **Exact size on both samples.** Layout below. `SHPD`: u32 mesh hash, u32 0. |
 | `ENTI` | 10059 | 37 | Entities placed in a level |
-| `EMOD` | 37 | 37 | Level geometry. v6: u32 object count, level name (pad 4), then per object a name (pad 4) and a vec3 position; the rest is being decoded. |
+| `EMOD` | 37 | 37 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **Exact on all 23 complete objects in the sample.** Layout below. |
 | `NAV1` | 37 | 37 | Navigation mesh |
 | `LITE`, `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR`, `CRNA` | | 28–30 | Cutscenes: actors, attachments, events, tracks |
@@ -86,7 +86,9 @@ u8   data[dataSize]
 | 0 | 4 | Speech | RIFF WAVE (16-bit mono 16 kHz in the samples). Names end `.wav`. |
 | 0 | 1 | Skinned mesh | See *Meshes* below |
 | 0 | 2 | Rigid mesh | See *Meshes* below |
-| 0 | 5 | ? | Sampled in the next report |
+| 0 | 5 | Multi-part mesh | HUD weapons and props. See *Meshes* below (exact size on both samples) |
+| 0 | 3 | Speech index | "replaceable sounds from ...en_sound_list_speech.ini": u32 0, u32 count, then count × {u32 sound id, u32 offset, u32 size}. Exact size (16700 = 8 + 1391 × 12). The file the offsets point into is not identified yet. |
+| 0 | 0 | Level data ("Env", one per level) | 545,850 bytes in ar_01. Starts u32 93, u32 560, u32 93, then 93 × {u32 count, u32 start, u32 index} (the starts are running sums of the counts). Probably the textured level mesh; the next report dumps 64 KiB. |
 | 5 | 0 | "Sound Mappings" | One 24-byte table: u32 0, u32 count 2, then pairs of sound ids |
 | 6 | 0 | Container reference | Zero bytes; the name is another container, e.g. `PCChars\x.asr`. Levels list the character packs they need this way. |
 
@@ -98,7 +100,7 @@ Skinned (id 1). The exact size matches on the sample (vertex and index data
 account for every byte):
 
 ```
-cstring name                // not padded
+cstring name                // padded to 4 (report 3: 20/141 fit unpadded, the rest need padding)
 u32 triangleCount           // = indexCount - 2 (triangle strip)
 u32 vertexCount
 u32 indexCount
@@ -108,10 +110,59 @@ vertex[vertexCount]         // 64 bytes: pos f32x3, normal f32x3, uv f32x2,
 u16 indices[indexCount]     // one triangle strip; repeated indices = restart
 ```
 
-Rigid (id 2): the same, but a u32 (name hash?) replaces the name and vertices
-are 32 bytes (pos, normal, uv). The one sample has 8 trailing bytes; the next
-report dumps a whole rigid mesh and counts the trailing bytes across all of
-them.
+Rigid (id 2): the same, but a u32 hash replaces the name and vertices are 32
+bytes (pos, normal, uv). **806/806 decode**; 243 end exactly, 563 have 8
+trailing bytes (the next report dumps one whole). The hash matches a `SHAP`
+chunk, which gives the source path, e.g. `objects/weapons/lawgiver_shell.asr`.
+
+Multi-part (id 5). Exact size match on both samples (78,266 and 17,348 bytes):
+
+```
+cstring name                // padded to 4
+u32 partCount, vertexCount, indexCount
+part[partCount]             // {u32 indexCount, indexStart, material, vertexStart, vertexCount}
+vertex[vertexCount]         // 32 bytes, as rigid
+u16 indices[indexCount]     // the parts' strips end to end, 2 joining indices between parts
+```
+
+Each part's indexStart = the previous start + count + 2, and vertexStart is
+the running sum of vertexCount. Whether indices are relative to vertexStart
+is decided per mesh (the next report counts both cases).
+
+### Collision bodies: EMOD, HSKN v5, SHAP — `src/formats/asura/Collision.cpp`
+
+The shared body (EMOD and HSKN v5):
+
+```
+u32 size                    // bytes that follow
+u32 unknown                 // 3 in every sample
+u32 vertexCount, polyCount
+u32 hasExtra                // 0/1
+u32 boundsCount             // 1 in every sample
+bounds[boundsCount]         // {u16 0, u16 0xFFFF, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}
+vec3 vertices[vertexCount]
+u16 polygons[polyCount][4]  // winding (fan) order; [3] = 0xFFFF for a triangle
+u16 material[polyCount]
+u16 extra[polyCount]        // only when hasExtra
+// size == 20 + 32*boundsCount + 12*vertexCount + 10*polyCount (+ 2*polyCount)
+```
+
+EMOD v6: u32 objectCount, then per object: cstring name (pad 4), f32 pivot[3],
+u32 0, u32 1, u32 0, body. The first object in ar_01 has a second name
+("DM_Wall" then "Cylinder18"); the decoder accepts that and the report lists
+every case.
+
+SHAP v0: u32 meshHash, u32 3, u32 3, u32 vertexCount, u32 polyCount, u32 0,
+u32 0, bounds (as above), vertices, polygons (no materials), char path[260].
+
+### Skeletons (HSKN)
+
+v2/v3: u32 0, u32 boneCount, cstring name (pad 4), u32 parent[boneCount]
+(Walter: 31 bones; Lawmaster: 17), then per-bone transforms (layout still
+open). v5 (816 bytes, 1 bone "credit"): the same header, 7 floats (position and
+quaternion?), then the bone name again and a collision body. v4 is different
+(it starts with u32 678, u32 27 and a name). The next report dumps 8 KiB of
+two per version.
 
 ### FONT (v2, 2916 bytes)
 
@@ -145,13 +196,18 @@ u32 uncompressedSize        // 44159695
 u32 counts[11]              // 0,1,0,0,2,3,19,54,111,65,2: Huffman code-length counts
                             // for lengths 1..11. They total 257 symbols, and the
                             // Kraft sum is exactly 1 (a complete code).
-u8  symbols[256]            // symbol order; the 257th symbol is the end marker
+u8  symbols[256]            // symbol table, read BACKWARDS
 bitstream                   // starts at 0x13C
 ```
 
-The compression ratio (0.84) suggests plain order-0 Huffman with no LZ stage.
-The bit order is unconfirmed: the decoder tries 8 variants and keeps the one
-whose output starts with `Asura   `. The next report shows which variant matches.
+Plain order-0 canonical Huffman, no LZ stage (ratio 0.84). **Decoded on the
+real header from report 2:** assign codes shortest-first, ascending, to the
+symbol table read from its last byte to its first, with the end symbol (256)
+last. Read bits LSB-first from each byte and shift them into the code
+MSB-first. The first 708 bytes decode to `Asura   ` + `FNFO` (20 bytes) +
+`RSFL` (2652 bytes), with no end symbol mid-stream. The decoder tries this
+variant first and keeps the other 15 as a fallback; `asura-tool validate`
+reports which one matched.
 
 ## Images — `src/formats/image/`
 
@@ -162,6 +218,7 @@ whose output starts with `Asura   `. The next report shows which variant matches
 
 ## Bink (`.bik`)
 
-Bink 1, the `BIKi` revision. This needs a decoder; the plan is optional FFmpeg
+Bink 1, the `BIKi` revision. Used for the music (`Sounds/Music/...`) and the
+cutscene speech (`Sounds/Spch_En/Cutscene/...`). This needs a decoder; the plan is optional FFmpeg
 (libavcodec has Bink video and audio) behind a CMake option. The music is Bink
 too, so audio playback depends on this.

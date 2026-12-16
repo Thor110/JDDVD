@@ -35,10 +35,14 @@ struct ResourceEntry {
     // Set for resources inside compressed (AsuraCmp) containers, which are
     // decompressed into memory once while indexing.
     std::shared_ptr<const std::vector<std::byte>> memory;
+    // Set for whole chunks indexed by tag (see ResourceIndex::chunks): the
+    // tag and version; the data is the chunk payload.
+    std::string chunkTag;
+    std::uint32_t chunkVersion = 0;
 
     [[nodiscard]] bool isSound() const { return type == 3 || (type == 0 && id == 4); }
     [[nodiscard]] bool isTexture() const { return type == 2; }
-    [[nodiscard]] bool isMesh() const { return type == 0 && (id == 1 || id == 2); }
+    [[nodiscard]] bool isMesh() const { return type == 0 && (id == 1 || id == 2 || id == 5); }
 };
 
 class ResourceIndex {
@@ -52,6 +56,10 @@ public:
     [[nodiscard]] std::size_t containersScanned() const { return containers_; }
     [[nodiscard]] std::size_t duplicates() const { return duplicates_; }
     [[nodiscard]] const std::vector<std::string>& errors() const { return errors_; }
+    // Chunks of the tags in kIndexedChunkTags (level structure: EMOD), one per
+    // occurrence, named after their container.
+    [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
+    static constexpr const char* kIndexedChunkTags[] = {"EMOD"};
 
     // Case-insensitive, slash-agnostic lookup. Texture names referenced by
     // TEXT chunks omit the leading "\graphics", so that prefix is tried too.
@@ -61,7 +69,7 @@ public:
     static std::string normalize(std::string_view name);
 
 private:
-    std::vector<ResourceEntry> entries_;
+    std::vector<ResourceEntry> entries_, chunks_;
     std::unordered_map<std::string, std::size_t> byName_;
     std::size_t containers_ = 0, duplicates_ = 0;
     std::vector<std::string> errors_;

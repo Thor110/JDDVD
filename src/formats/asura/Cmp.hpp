@@ -7,11 +7,13 @@
 //   u32 uncompressedSize
 //   u32 counts[11]         canonical Huffman code-length counts for lengths
 //                          1..11; Kraft sum is exactly 1 and they total 257
-//   u8  symbols[256]       symbol order (0x3C..0x13B)
+//   u8  symbols[256]       symbol table (0x3C..0x13B)
 //   bitstream
-// The bit order and the place of the 257th symbol are not known, so the
-// decoder tries every combination and accepts the one whose output starts
-// with "Asura   ". `asura-tool report` prints which variant won.
+// Confirmed on the start of Epilogue.pc: codes are assigned canonically
+// (shortest first, ascending) to the symbol table read BACKWARDS, with the
+// end symbol (256) last; bits are read LSB-first from each byte and shifted
+// into the code MSB-first. The other variants are still probed as a
+// fallback, and `asura-tool report` prints which one won.
 
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +25,8 @@ namespace jddvd::asura {
 
 struct CmpVariant {
     int bitOrder = 0;      // 0 MSB-first bytes, 1 MSB-first u32 LE words, 2 LSB-first bytes, 3 LSB-first u32 LE words
-    bool extraFirst = false; // the 257th symbol (end marker?) sits before the 256 listed ones
+    bool extraFirst = false; // the 257th symbol (end marker) sits before the 256 listed ones
+    bool reversed = true;    // the symbol table is read from its last byte to its first
     [[nodiscard]] std::string describe() const;
 };
 

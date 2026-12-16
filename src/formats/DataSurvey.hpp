@@ -3,6 +3,7 @@
 // and leading magic bytes. This is the first step of reverse engineering any
 // format - it tells us which containers exist before we try to parse them.
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>

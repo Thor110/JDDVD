@@ -68,7 +68,10 @@ std::vector<std::byte> decode(const Header& h, std::span<const std::byte> bits, 
     std::array<unsigned, 257> order{};
     std::size_t k = 0;
     if (v.extraFirst) order[k++] = kEndSymbol;
-    for (auto s : h.symbols) order[k++] = s;
+    if (v.reversed)
+        for (auto it = h.symbols.rbegin(); it != h.symbols.rend(); ++it) order[k++] = *it;
+    else
+        for (auto s : h.symbols) order[k++] = s;
     if (!v.extraFirst) order[k++] = kEndSymbol;
 
     BitReader br(bits, v.bitOrder);
@@ -96,16 +99,23 @@ std::vector<std::byte> decode(const Header& h, std::span<const std::byte> bits, 
 
 std::string CmpVariant::describe() const {
     static const char* orders[] = {"MSB-first bytes", "MSB-first u32 words", "LSB-first bytes", "LSB-first u32 words"};
-    return std::format("{}, end symbol {}", orders[bitOrder], extraFirst ? "first" : "last");
+    return std::format("{}, end symbol {}, table {}", orders[bitOrder], extraFirst ? "first" : "last",
+                       reversed ? "reversed" : "in order");
 }
 
 std::vector<CmpProbe> probeCmp(std::span<const std::byte> file) {
     const Header h = readHeader(file);
     std::vector<CmpProbe> out;
-    for (int order = 0; order < 4; ++order) {
-        for (bool extraFirst : {false, true}) {
+    // The confirmed variant (LSB-first bytes, end last, table reversed) first.
+    std::vector<CmpVariant> variants{{2, false, true}};
+    for (bool reversed : {true, false})
+        for (int order = 0; order < 4; ++order)
+            for (bool extraFirst : {false, true})
+                if (!(order == 2 && !extraFirst && reversed)) variants.push_back({order, extraFirst, reversed});
+    for (const auto& variant : variants) {
+        {
             CmpProbe p;
-            p.variant = {order, extraFirst};
+            p.variant = variant;
             try {
                 p.head = decode(h, file.subspan(kDataOffset), p.variant, 64);
                 p.looksRight = p.head.size() >= 8 && std::memcmp(p.head.data(), "Asura   ", 8) == 0;

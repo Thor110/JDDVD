@@ -17,6 +17,7 @@ struct EngineConfig {
     int windowHeight = 720;
     bool vsync = true;
     double tickRate = 60.0; // simulation rate, independent of render rate
+    std::string screenshot; // when set: save the 10th frame to this .bmp, then quit
 };
 
 class Engine {
@@ -30,7 +31,10 @@ public:
     // Show a decoded image instead of the test scene (texture viewer mode).
     void setViewImage(image::Image img, std::string label);
     // Browse every texture and sound in the game data (needs data_).
-    void enableAssetBrowser() { browserRequested_ = true; }
+    void enableAssetBrowser(AssetBrowser::Mode startMode = AssetBrowser::Mode::Textures) {
+        browserRequested_ = true;
+        browserStartMode_ = startMode;
+    }
     int run();
 
 private:
@@ -56,6 +60,9 @@ private:
     SDL_Texture* viewTexture_ = nullptr;
 
     bool browserRequested_ = false;
+    AssetBrowser::Mode browserStartMode_ = AssetBrowser::Mode::Textures;
+    int framesRendered_ = 0;
+    void present();
     asura::ResourceIndex index_;
     std::unique_ptr<AssetBrowser> browser_;
 };

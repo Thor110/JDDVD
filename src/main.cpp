@@ -21,8 +21,11 @@ void usage() {
               "  --data <dir>       use game data from this folder\n"
               "  --install <dir>    import game data from a game folder or disc you own, then exit\n"
               "  --view <file>      show a .dds/.tga image (texture viewer)\n"
-              "  --browse           browse every texture and sound in the game data\n"
+              "  --browse [textures|sounds|models|levels]\n"
+              "                     browse the textures, sounds, models and level structure in the game data\n"
+              "                     (Tab or 1-4 switch between them)\n"
               "  --no-vsync         uncap the render rate (simulation stays at 60 Hz)\n"
+              "  --screenshot <f>   save the 10th frame as a .bmp and quit (for bug reports)\n"
               "  --verbose          debug logging\n"
               "\n"
               "Requires the data files from your own copy of Judge Dredd: Dredd vs Death.\n"
@@ -53,6 +56,7 @@ int runInstall(const std::filesystem::path& source) {
 int main(int argc, char* argv[]) {
     std::optional<std::filesystem::path> dataPath, installPath, viewPath;
     bool browse = false;
+    auto browseMode = jddvd::AssetBrowser::Mode::Textures;
     jddvd::EngineConfig config;
 
     for (int i = 1; i < argc; ++i) {
@@ -60,8 +64,18 @@ int main(int argc, char* argv[]) {
         if (arg == "--data" && i + 1 < argc) dataPath = argv[++i];
         else if (arg == "--install" && i + 1 < argc) installPath = argv[++i];
         else if (arg == "--view" && i + 1 < argc) viewPath = argv[++i];
-        else if (arg == "--browse") browse = true;
+        else if (arg == "--browse") {
+            browse = true;
+            if (i + 1 < argc) {
+                const std::string next = argv[i + 1];
+                if (next == "textures") { browseMode = jddvd::AssetBrowser::Mode::Textures; ++i; }
+                else if (next == "sounds") { browseMode = jddvd::AssetBrowser::Mode::Sounds; ++i; }
+                else if (next == "models") { browseMode = jddvd::AssetBrowser::Mode::Models; ++i; }
+                else if (next == "levels") { browseMode = jddvd::AssetBrowser::Mode::Levels; ++i; }
+            }
+        }
         else if (arg == "--no-vsync") config.vsync = false;
+        else if (arg == "--screenshot" && i + 1 < argc) config.screenshot = argv[++i];
         else if (arg == "--verbose") jddvd::log::setMinLevel(jddvd::log::Level::Debug);
         else if (arg == "--help" || arg == "-h") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown argument: %s\n", arg.c_str()); usage(); return 2; }
@@ -90,7 +104,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
     }
-    if (browse) engine.enableAssetBrowser();
+    if (browse) engine.enableAssetBrowser(browseMode);
     if (!engine.init()) return 1;
     return engine.run();
 }

@@ -67,6 +67,7 @@ bool Engine::init() {
                   index_.errors().size());
         for (const auto& e : index_.errors()) log::warn("{}", e);
         browser_ = std::make_unique<AssetBrowser>(renderer_, index_);
+        if (browserStartMode_ != AssetBrowser::Mode::Textures) browser_->setMode(browserStartMode_);
     }
     return true;
 }
@@ -167,13 +168,27 @@ void Engine::renderViewer() {
     SDL_RenderDebugText(renderer_, 8, 20, std::format("{}x{} {} ({} mips)  scale {:.2f}", viewImage_->width,
                                                       viewImage_->height, viewImage_->sourceFormat,
                                                       viewImage_->mipLevels, scale).c_str());
+    present();
+}
+
+void Engine::present() {
+    if (!config_.screenshot.empty() && ++framesRendered_ == 10) {
+        if (SDL_Surface* shot = SDL_RenderReadPixels(renderer_, nullptr)) {
+            if (SDL_SaveBMP(shot, config_.screenshot.c_str())) log::info("saved screenshot {}", config_.screenshot);
+            else log::error("screenshot failed: {}", SDL_GetError());
+            SDL_DestroySurface(shot);
+        }
+        SDL_Event quit{};
+        quit.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&quit);
+    }
     SDL_RenderPresent(renderer_);
 }
 
 void Engine::render(double alpha) {
     if (browser_) {
         browser_->render(kLogicalW, kLogicalH);
-        SDL_RenderPresent(renderer_);
+        present();
         return;
     }
     if (viewTexture_) {
@@ -203,7 +218,7 @@ void Engine::render(double alpha) {
     SDL_RenderDebugText(renderer_, 8, 20, std::format("render {:.0f} fps / sim {:.0f} Hz", fps_, config_.tickRate).c_str());
     SDL_RenderDebugText(renderer_, 8, 32, std::format("A/D move, SPACE jump - jumps: {}", jumps_).c_str());
 
-    SDL_RenderPresent(renderer_);
+    present();
 }
 
 } // namespace jddvd

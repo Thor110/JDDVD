@@ -1,8 +1,9 @@
 #pragma once
 // In-engine browser for the resources in the user's game data: textures,
-// sounds and meshes. It exercises the resource index, DDS decoding, audio
+// sounds, meshes and level structure (EMOD). It exercises the resource index, DDS decoding, audio
 // output and mesh decoding against the real data.
 
+#include "formats/asura/Collision.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/image/Image.hpp"
@@ -19,16 +20,18 @@ namespace jddvd {
 
 class AssetBrowser {
 public:
+    enum class Mode { Textures, Sounds, Models, Levels };
+
     AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& index);
     ~AssetBrowser();
     AssetBrowser(const AssetBrowser&) = delete;
     AssetBrowser& operator=(const AssetBrowser&) = delete;
 
     void handleKey(SDL_Keycode key);
+    void setMode(Mode mode);
     void render(float width, float height);
 
 private:
-    enum class Mode { Textures, Sounds, Models };
     [[nodiscard]] const std::vector<const asura::ResourceEntry*>& list() const;
     void select(long long index);
     void loadCurrent();
@@ -37,10 +40,11 @@ private:
     SDL_Texture* uploadTexture(const image::Image& img);
     void renderTexture(float w, float h, float top);
     void renderModel(float w, float h, float top);
+    void frameGeometry();
 
     SDL_Renderer* renderer_;
     const asura::ResourceIndex& index_;
-    std::vector<const asura::ResourceEntry*> textures_, sounds_, models_;
+    std::vector<const asura::ResourceEntry*> textures_, sounds_, models_, levels_;
     std::unordered_map<std::string, const asura::ResourceEntry*> textureByStem_;
     Mode mode_ = Mode::Textures;
     long long cursor_ = 0;
@@ -50,9 +54,14 @@ private:
     SDL_Texture* texture_ = nullptr;
     image::Image info_;
 
-    // model mode
+    // model and level modes: what is drawn
     std::optional<asura::Mesh> mesh_;
-    std::vector<std::array<std::uint16_t, 3>> triangles_;
+    std::optional<asura::Emod> level_;
+    std::vector<std::array<float, 3>> positions_;
+    std::vector<std::array<float, 2>> uvs_;
+    std::vector<std::array<std::uint32_t, 3>> triangles_;
+    std::vector<SDL_FColor> triangleColors_; // per triangle when set (levels)
+    float zoom_ = 1.0f, pitch_ = -0.35f;
     std::array<float, 3> center_{};
     float radius_ = 1.0f;
     SDL_Texture* modelTexture_ = nullptr;

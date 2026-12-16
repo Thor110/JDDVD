@@ -39,6 +39,23 @@ void ResourceIndex::build(const std::filesystem::path& root) {
         }
     };
 
+    auto wantChunk = [](std::string_view tag) {
+        for (const char* t : kIndexedChunkTags) if (tag == t) return true;
+        return false;
+    };
+    auto addChunk = [&](const std::filesystem::path& path, std::string tag, std::uint32_t version, std::uint64_t offset,
+                        std::uint32_t size, std::shared_ptr<const std::vector<std::byte>> memory) {
+        ResourceEntry e;
+        e.name = path.filename().string() + " " + tag;
+        e.chunkTag = std::move(tag);
+        e.chunkVersion = version;
+        e.container = path;
+        e.dataOffset = offset;
+        e.dataSize = size;
+        e.memory = std::move(memory);
+        chunks_.push_back(std::move(e));
+    };
+
     for (const auto& path : files) {
         std::ifstream in(path, std::ios::binary);
         char magic[8] = {};
@@ -52,6 +69,10 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                 auto memory = std::shared_ptr<const std::vector<std::byte>>(archive, &archive->data);
                 ++containers_;
                 for (const auto& c : archive->chunks) {
+                    if (wantChunk(c.tagString()))
+                        addChunk(path, c.tagString(), c.version,
+                                 static_cast<std::uint64_t>(c.payload.data() - archive->data.data()),
+                                 static_cast<std::uint32_t>(c.payload.size()), memory);
                     if (c.tagString() != "RSCF") continue;
                     auto res = parseResource(c);
                     if (!res.resource) continue;
@@ -81,11 +102,13 @@ void ResourceIndex::build(const std::filesystem::path& root) {
             BinaryReader h(header);
             const auto tag = h.fixedString(4);
             const auto size = h.u32();
+            const auto version = h.u32();
             if (tag.empty() || size == 0) break;
             if (size < kChunkHeaderSize || pos + size > fileSize) {
                 errors_.push_back(std::format("{}: bad chunk at 0x{:X}", path.filename().string(), pos));
                 break;
             }
+            if (wantChunk(tag)) addChunk(path, tag, version, pos + kChunkHeaderSize, size - static_cast<std::uint32_t>(kChunkHeaderSize), nullptr);
             if (tag == "RSCF") {
                 // type, id, dataSize, then the name: read enough to cover it.
                 const std::size_t peek = std::min<std::size_t>(size - kChunkHeaderSize, 1024);

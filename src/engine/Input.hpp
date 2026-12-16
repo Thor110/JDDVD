@@ -10,6 +10,7 @@
 // jump" bug. Here a press is never dropped: if no tick runs during the frame
 // it arrives in, the next tick still sees it.
 
+#include <cstddef>
 #include <SDL3/SDL.h>
 
 #include <array>

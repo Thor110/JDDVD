@@ -2,9 +2,11 @@
 
 #include "core/FileSystem.hpp"
 
+#include <utility>
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <numeric>
 
 namespace jddvd {
@@ -38,6 +40,9 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
     std::sort(textures_.begin(), textures_.end(), byName);
     std::sort(sounds_.begin(), sounds_.end(), byName);
     std::sort(models_.begin(), models_.end(), byName);
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "EMOD") levels_.push_back(&c);
+    std::sort(levels_.begin(), levels_.end(), byName);
     loadCurrent();
 }
 
@@ -50,16 +55,21 @@ const std::vector<const asura::ResourceEntry*>& AssetBrowser::list() const {
     switch (mode_) {
         case Mode::Textures: return textures_;
         case Mode::Sounds: return sounds_;
-        case Mode::Models: break;
+        case Mode::Models: return models_;
+        case Mode::Levels: break;
     }
-    return models_;
+    return levels_;
 }
 
 void AssetBrowser::clearLoaded() {
     if (texture_) { SDL_DestroyTexture(texture_); texture_ = nullptr; }
     if (modelTexture_) { SDL_DestroyTexture(modelTexture_); modelTexture_ = nullptr; }
     mesh_.reset();
+    level_.reset();
+    positions_.clear();
+    uvs_.clear();
     triangles_.clear();
+    triangleColors_.clear();
     modelTextureName_.clear();
 }
 
@@ -93,19 +103,33 @@ void AssetBrowser::loadCurrent() {
             texture_ = uploadTexture(info_);
             return;
         }
-        mesh_ = asura::decodeMesh(e->id, *data);
-        triangles_ = mesh_->triangles();
-        std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-        for (const auto& v : mesh_->vertices)
-            for (int i = 0; i < 3; ++i) {
-                lo[static_cast<std::size_t>(i)] = std::min(lo[static_cast<std::size_t>(i)], v.pos[static_cast<std::size_t>(i)]);
-                hi[static_cast<std::size_t>(i)] = std::max(hi[static_cast<std::size_t>(i)], v.pos[static_cast<std::size_t>(i)]);
+        if (mode_ == Mode::Levels) {
+            level_ = asura::decodeEMOD(*data);
+            std::size_t objectIndex = 0;
+            for (const auto& o : level_->objects) {
+                const auto base = static_cast<std::uint32_t>(positions_.size());
+                positions_.insert(positions_.end(), o.mesh.vertices.begin(), o.mesh.vertices.end());
+                // A stable colour per object, from its name.
+                const auto h = static_cast<std::uint32_t>(std::hash<std::string>{}(o.name) ^ (objectIndex++ * 0x9E3779B9u));
+                const SDL_FColor col{0.35f + 0.5f * static_cast<float>(h & 0xFF) / 255.0f,
+                                     0.35f + 0.5f * static_cast<float>((h >> 8) & 0xFF) / 255.0f,
+                                     0.35f + 0.5f * static_cast<float>((h >> 16) & 0xFF) / 255.0f, 1.0f};
+                for (const auto& t : o.mesh.triangles()) {
+                    triangles_.push_back({t[0] + base, t[1] + base, t[2] + base});
+                    triangleColors_.push_back(col);
+                }
             }
-        radius_ = 1e-4f;
-        for (int i = 0; i < 3; ++i) {
-            center_[static_cast<std::size_t>(i)] = (lo[static_cast<std::size_t>(i)] + hi[static_cast<std::size_t>(i)]) / 2;
-            radius_ = std::max(radius_, (hi[static_cast<std::size_t>(i)] - lo[static_cast<std::size_t>(i)]) / 2);
+            uvs_.assign(positions_.size(), {0.0f, 0.0f});
+            frameGeometry();
+            return;
         }
+        mesh_ = asura::decodeMesh(e->id, *data);
+        for (const auto& v : mesh_->vertices) {
+            positions_.push_back(v.pos);
+            uvs_.push_back(v.uv);
+        }
+        triangles_ = mesh_->triangles();
+        frameGeometry();
         // Guess the texture from the resource name ("casual_male" -> casual_male.tga).
         if (auto it = textureByStem_.find(stemOf(e->name)); it != textureByStem_.end()) {
             if (auto tex = asura::ResourceIndex::readData(*it->second)) {
@@ -118,6 +142,21 @@ void AssetBrowser::loadCurrent() {
         status_ = std::string("decode failed: ") + ex.what();
         mesh_.reset();
     }
+}
+
+void AssetBrowser::frameGeometry() {
+    std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (const auto& p : positions_)
+        for (std::size_t i = 0; i < 3; ++i) {
+            lo[i] = std::min(lo[i], p[i]);
+            hi[i] = std::max(hi[i], p[i]);
+        }
+    radius_ = 1e-4f;
+    for (std::size_t i = 0; i < 3; ++i) {
+        center_[i] = (lo[i] + hi[i]) / 2;
+        radius_ = std::max(radius_, (hi[i] - lo[i]) / 2);
+    }
+    zoom_ = 1.0f;
 }
 
 void AssetBrowser::playCurrent() {
@@ -145,6 +184,12 @@ void AssetBrowser::playCurrent() {
     SDL_free(buf);
 }
 
+void AssetBrowser::setMode(Mode mode) {
+    mode_ = mode;
+    cursor_ = 0;
+    loadCurrent();
+}
+
 void AssetBrowser::handleKey(SDL_Keycode key) {
     switch (key) {
         case SDLK_RIGHT: select(cursor_ + 1); break;
@@ -154,10 +199,20 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
         case SDLK_PAGEDOWN: select(cursor_ + 100); break;
         case SDLK_PAGEUP: select(cursor_ - 100); break;
         case SDLK_TAB:
-            mode_ = mode_ == Mode::Textures ? Mode::Sounds : mode_ == Mode::Sounds ? Mode::Models : Mode::Textures;
-            cursor_ = 0;
-            loadCurrent();
+            setMode(mode_ == Mode::Textures ? Mode::Sounds
+                    : mode_ == Mode::Sounds ? Mode::Models
+                    : mode_ == Mode::Models ? Mode::Levels : Mode::Textures);
             break;
+        case SDLK_1: setMode(Mode::Textures); break;
+        case SDLK_2: setMode(Mode::Sounds); break;
+        case SDLK_3: setMode(Mode::Models); break;
+        case SDLK_4: setMode(Mode::Levels); break;
+        case SDLK_EQUALS: case SDLK_KP_PLUS: zoom_ = std::min(zoom_ * 1.25f, 64.0f); break;
+        case SDLK_MINUS: case SDLK_KP_MINUS: zoom_ = std::max(zoom_ / 1.25f, 0.05f); break;
+        case SDLK_W: pitch_ = std::max(pitch_ - 0.1f, -1.55f); break;
+        case SDLK_S: pitch_ = std::min(pitch_ + 0.1f, 1.55f); break;
+        case SDLK_A: yaw_ -= 0.1f; break;
+        case SDLK_D: yaw_ += 0.1f; break;
         case SDLK_SPACE: playCurrent(); break;
         case SDLK_T: useTexture_ = !useTexture_; break;
         case SDLK_V: flipV_ = !flipV_; break;
@@ -184,18 +239,18 @@ void AssetBrowser::renderTexture(float w, float h, float top) {
 }
 
 void AssetBrowser::renderModel(float w, float h, float top) {
-    if (!mesh_ || triangles_.empty()) return;
+    if (triangles_.empty()) return;
     if (spin_) yaw_ += 0.01f;
     const float cy = std::cos(yaw_), sy = std::sin(yaw_);
-    const float pitch = -0.35f, cp = std::cos(pitch), sp = std::sin(pitch);
+    const float cp = std::cos(pitch_), sp = std::sin(pitch_);
     const float areaH = h - top - 16;
-    const float scale = std::min(w, areaH) * 0.45f / radius_;
+    const float scale = std::min(w, areaH) * 0.45f * zoom_ / radius_;
     const float ox = w / 2, oy = top + areaH / 2;
 
     // Transform every vertex once: model space -> view space (x right, y up, z away).
-    std::vector<std::array<float, 3>> view(mesh_->vertices.size());
+    std::vector<std::array<float, 3>> view(positions_.size());
     for (std::size_t i = 0; i < view.size(); ++i) {
-        const auto& p = mesh_->vertices[i].pos;
+        const auto& p = positions_[i];
         float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
         if (zUp_) { const float t = y; y = z; z = -t; }
         const float rx = x * cy + z * sy, rz = -x * sy + z * cy;  // yaw
@@ -210,7 +265,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     };
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return depth(a) > depth(b); });
 
-    const bool textured = useTexture_ && modelTexture_;
+    const bool textured = useTexture_ && modelTexture_ && triangleColors_.empty();
     scratch_.clear();
     scratch_.reserve(order.size() * 3);
     for (std::size_t t : order) {
@@ -223,12 +278,13 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         if (len < 1e-12f) continue;
         nx /= len; ny /= len; nz /= len;
         const float light = 0.35f + 0.65f * std::fabs(nx * 0.3f + ny * 0.6f - nz * 0.74f); // two-sided
+        const SDL_FColor base = triangleColors_.empty() ? SDL_FColor{0.55f, 0.62f, 0.72f, 1.0f} : triangleColors_[t];
         const SDL_FColor col = textured ? SDL_FColor{light, light, light, 1.0f}
-                                        : SDL_FColor{0.55f * light + 0.1f, 0.62f * light + 0.1f, 0.72f * light + 0.1f, 1.0f};
+                                        : SDL_FColor{base.r * light + 0.1f, base.g * light + 0.1f, base.b * light + 0.1f, 1.0f};
         for (int k = 0; k < 3; ++k) {
             const auto idx = tri[static_cast<std::size_t>(k)];
             const auto& vtx = view[idx];
-            const auto& uv = mesh_->vertices[idx].uv;
+            const auto& uv = uvs_[idx];
             scratch_.push_back(SDL_Vertex{{ox + vtx[0] * scale, oy - vtx[1] * scale}, col,
                                           {uv[0], flipV_ ? 1.0f - uv[1] : uv[1]}});
         }
@@ -241,29 +297,59 @@ void AssetBrowser::render(float w, float h) {
     SDL_SetRenderDrawColor(renderer_, 40, 40, 46, 255);
     SDL_RenderClear(renderer_);
     const float top = 48;
+    h -= 12; // room for the key-hint line at the bottom
     if (mode_ == Mode::Textures) renderTexture(w, h, top);
-    else if (mode_ == Mode::Models) renderModel(w, h, top);
+    else if (mode_ == Mode::Models || mode_ == Mode::Levels) renderModel(w, h, top);
 
+    // Mode bar: [1] Textures  [2] Sounds  [3] Models, the active one highlighted.
+    const std::array<std::pair<Mode, std::string>, 4> tabs{{
+        {Mode::Textures, std::format("1 Textures ({})", textures_.size())},
+        {Mode::Sounds, std::format("2 Sounds ({})", sounds_.size())},
+        {Mode::Models, std::format("3 Models ({})", models_.size())},
+        {Mode::Levels, std::format("4 Levels ({})", levels_.size())},
+    }};
+    float x = 4;
+    for (const auto& [m, label] : tabs) {
+        const float tw = static_cast<float>(label.size()) * 8 + 8;
+        SDL_FRect r{x, 2, tw, 12};
+        if (m == mode_) SDL_SetRenderDrawColor(renderer_, 90, 170, 230, 255);
+        else SDL_SetRenderDrawColor(renderer_, 70, 74, 84, 255);
+        SDL_RenderFillRect(renderer_, &r);
+        SDL_SetRenderDrawColor(renderer_, m == mode_ ? 10 : 220, m == mode_ ? 10 : 220, m == mode_ ? 10 : 220, 255);
+        SDL_RenderDebugText(renderer_, x + 4, 4, label.c_str());
+        x += tw + 4;
+    }
     SDL_SetRenderDrawColor(renderer_, 230, 230, 230, 255);
+    SDL_RenderDebugText(renderer_, x + 4, 4, "Tab/1-4 switch");
+
     const auto& items = list();
-    const char* modeName = mode_ == Mode::Textures ? "TEXTURES" : mode_ == Mode::Sounds ? "SOUNDS" : "MODELS";
-    const char* keys = mode_ == Mode::Sounds ? "  [Space] play"
-                       : mode_ == Mode::Models ? "  [T]ex [V]flip [Y]up [R]spin" : "";
+    const char* keys = mode_ == Mode::Sounds ? "  Space play"
+                       : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
+                       : mode_ == Mode::Levels ? "  Y up  R spin  WASD turn  +/- zoom" : "";
     if (items.empty()) {
-        SDL_RenderDebugText(renderer_, 8, 8, std::format("{}: none found  [Tab] switch", modeName).c_str());
+        SDL_RenderDebugText(renderer_, 8, 20, "none found in this category");
         return;
     }
     const auto* e = items[static_cast<std::size_t>(cursor_)];
-    SDL_RenderDebugText(renderer_, 8, 8, std::format("{} {}/{} [Tab] mode [<- ->] [Up/Dn] x10 [PgUp/Dn] x100{}", modeName,
-                                                     cursor_ + 1, items.size(), keys).c_str());
+    SDL_RenderDebugText(renderer_, 8, h - 24, std::format("{}/{}  <-/-> step  Up/Dn x10  PgUp/PgDn x100  Esc quit",
+                                                          cursor_ + 1, items.size()).c_str());
+    if (*keys) SDL_RenderDebugText(renderer_, 8, h - 36, keys + 2);
     SDL_RenderDebugText(renderer_, 8, 20, e->name.c_str());
-    std::string detail = std::format("{} bytes  id {}  in {}", e->dataSize, e->id, e->container.filename().string());
+    std::string detail = e->chunkTag.empty()
+                             ? std::format("{} bytes  id {}  in {}", e->dataSize, e->id, e->container.filename().string())
+                             : std::format("{} bytes", e->dataSize);
     if (mode_ == Mode::Textures && texture_)
         detail += std::format("  |  {}x{} {} ({} mips)", info_.width, info_.height, info_.sourceFormat, info_.mipLevels);
     if (mode_ == Mode::Models && mesh_)
-        detail += std::format("  |  {} {} verts {} tris{}", mesh_->kind == asura::Mesh::Kind::Skinned ? "skinned" : "rigid",
+        detail += std::format("  |  {} {} verts {} tris{}",
+                              mesh_->kind == asura::Mesh::Kind::Skinned ? "skinned"
+                              : mesh_->kind == asura::Mesh::Kind::Multi ? std::format("{}-part", mesh_->parts.size())
+                                                                         : std::string("rigid"),
                               mesh_->vertices.size(), triangles_.size(),
                               modelTextureName_.empty() ? std::string() : "  tex: " + modelTextureName_);
+    if (mode_ == Mode::Levels && level_)
+        detail += std::format("  |  EMOD v{}: {} objects, {} verts, {} tris (untextured structure)",
+                              e->chunkVersion, level_->objects.size(), positions_.size(), triangles_.size());
     SDL_RenderDebugText(renderer_, 8, 32, detail.c_str());
     if (!status_.empty()) SDL_RenderDebugText(renderer_, 8, h - 12, status_.c_str());
 }

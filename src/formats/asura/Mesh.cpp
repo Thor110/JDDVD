@@ -2,30 +2,100 @@
 
 #include "core/BinaryReader.hpp"
 
+#include <algorithm>
 #include <format>
 #include <utility>
 
 namespace jddvd::asura {
 
-std::vector<std::array<std::uint16_t, 3>> Mesh::triangles() const {
-    std::vector<std::array<std::uint16_t, 3>> out;
-    for (std::size_t i = 2; i < indices.size(); ++i) {
-        std::uint16_t a = indices[i - 2], b = indices[i - 1], c = indices[i];
+namespace {
+
+void stripToTriangles(const Mesh& m, std::size_t begin, std::size_t end, std::uint32_t base,
+                      std::vector<std::array<std::uint32_t, 3>>& out) {
+    for (std::size_t i = begin + 2; i < end; ++i) {
+        std::uint32_t a = m.indices[i - 2] + base, b = m.indices[i - 1] + base, c = m.indices[i] + base;
         if (a == b || b == c || a == c) continue;
-        if (a >= vertices.size() || b >= vertices.size() || c >= vertices.size()) continue;
-        if (i % 2) std::swap(a, b); // alternate winding along the strip
+        if (a >= m.vertices.size() || b >= m.vertices.size() || c >= m.vertices.size()) continue;
+        if ((i - begin) % 2) std::swap(a, b); // alternate winding along the strip
         out.push_back({a, b, c});
+    }
+}
+
+} // namespace
+
+std::vector<std::array<std::uint32_t, 3>> Mesh::triangles() const {
+    std::vector<std::array<std::uint32_t, 3>> out;
+    if (parts.empty()) {
+        stripToTriangles(*this, 0, indices.size(), 0, out);
+        return out;
+    }
+    for (const auto& p : parts) {
+        const std::size_t begin = p.indexStart, end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount);
+        if (begin < end) stripToTriangles(*this, begin, end, partIndicesRelative ? p.vertexStart : 0, out);
     }
     return out;
 }
 
+namespace {
+
+Mesh decodeMultiMesh(BinaryReader& r) {
+    Mesh m;
+    m.kind = Mesh::Kind::Multi;
+    m.name = r.cString(4);
+    const std::uint32_t partCount = r.u32();
+    const std::uint32_t vertexCount = r.u32();
+    const std::uint32_t indexCount = r.u32();
+    if (std::uint64_t{partCount} * 20 > r.remaining()) throw ParseError(std::format("implausible part count {}", partCount));
+    m.parts.resize(partCount);
+    for (auto& p : m.parts) {
+        p.indexCount = r.u32();
+        p.indexStart = r.u32();
+        p.material = r.u32();
+        p.vertexStart = r.u32();
+        p.vertexCount = r.u32();
+        if (std::uint64_t{p.indexStart} + p.indexCount > indexCount || std::uint64_t{p.vertexStart} + p.vertexCount > vertexCount)
+            throw ParseError(std::format("part ({} indices at {}, {} vertices at {}) outside {} indices / {} vertices",
+                                         p.indexCount, p.indexStart, p.vertexCount, p.vertexStart, indexCount, vertexCount));
+    }
+    const std::uint64_t need = std::uint64_t{vertexCount} * 32 + std::uint64_t{indexCount} * 2;
+    if (need > r.remaining())
+        throw ParseError(std::format("needs {} bytes for {} vertices + {} indices, has {}", need, vertexCount, indexCount, r.remaining()));
+    m.vertices.resize(vertexCount);
+    for (auto& v : m.vertices) {
+        for (auto& f : v.pos) f = r.f32();
+        for (auto& f : v.normal) f = r.f32();
+        for (auto& f : v.uv) f = r.f32();
+    }
+    m.indices.resize(indexCount);
+    for (auto& i : m.indices) i = r.u16();
+    m.trailingBytes = r.remaining();
+
+    // Relative or absolute part indices: absolute ones all land inside the
+    // part's own vertex range; relative ones stay below its vertex count.
+    bool allAbsolute = true, allRelative = true;
+    for (const auto& p : m.parts) {
+        for (std::uint32_t k = 0; k < p.indexCount; ++k) {
+            const std::uint32_t i = m.indices[p.indexStart + k];
+            if (i < p.vertexStart || i >= p.vertexStart + p.vertexCount) allAbsolute = false;
+            if (i >= p.vertexCount) allRelative = false;
+        }
+    }
+    if (!allAbsolute && !allRelative) throw ParseError("part indices fit neither absolute nor relative vertex numbering");
+    m.partIndicesRelative = !allAbsolute;
+    m.triangleCount = static_cast<std::uint32_t>(m.triangles().size());
+    return m;
+}
+
+} // namespace
+
 Mesh decodeMesh(std::uint32_t id, std::span<const std::byte> data) {
-    if (id != kMeshIdSkinned && id != kMeshIdRigid) throw ParseError(std::format("resource id {} is not a mesh", id));
+    if (!isMeshId(id)) throw ParseError(std::format("resource id {} is not a mesh", id));
     BinaryReader r(data);
     Mesh m;
+    if (id == kMeshIdMulti) return decodeMultiMesh(r);
     if (id == kMeshIdSkinned) {
         m.kind = Mesh::Kind::Skinned;
-        m.name = r.cString(1);
+        m.name = r.cString(4);
     } else {
         m.kind = Mesh::Kind::Rigid;
         m.nameHash = r.u32();

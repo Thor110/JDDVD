@@ -20,12 +20,13 @@ Early groundwork. What works today:
 | Importing game data from a GOG, Steam or retail folder, or an unpacked disc (`jddvd --install`) | done |
 | DDS (DXT1/3/5, RGB) and TGA decoding, texture viewer (`jddvd --view`) | done, confirmed on game data |
 | Resource index for every embedded resource (textures, sounds, speech, meshes) | done, confirmed on game data |
-| In-engine browser for your textures, sounds and models (`jddvd --browse`) | done |
+| In-engine browser for your textures, sounds, models and level structure (`jddvd --browse`) | done |
 | Decoders for texture lists, materials, bone bounds and fonts (TEXT, TXFL, MTRL, HSBB, FONT) | done, confirmed on game data |
-| Mesh decoding (skinned and rigid), with OBJ export | done, full-data check pending |
-| AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, bit order to be confirmed |
+| Mesh decoding (skinned, rigid and multi-part), with OBJ export | done; rigid confirmed on game data, the rest pending |
+| Level structure (EMOD) and collision hulls (SHAP), with OBJ export | done, full-data check pending |
+| AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, matches the real header; full-file check pending |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
-| Textures, models, levels, audio, scripting, gameplay | not started |
+| Textured level mesh, skeletons, animation, music (Bink), scripting, gameplay | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
 has been confirmed against the GOG release. Most chunk types are still being
@@ -94,11 +95,16 @@ installs should use the same Asura data, but a disc is never required.
 For now this opens a placeholder test scene that exercises the input and
 timing code (A/D move, Space jump). Other modes:
 
-- `--browse` steps through every texture, sound and model in your game data.
-  Left/Right step, Up/Down move by 10, PgUp/PgDn by 100, and Tab cycles
-  between textures, sounds and models. Space plays a sound. In model mode, T
-  toggles the texture, V flips texture V, Y switches the up axis and R toggles
-  spinning. Esc quits.
+- `--browse [textures|sounds|models|levels]` steps through every texture,
+  sound, model and level in your game data. It opens on Textures unless you
+  name a category. Press Tab, or 1 to 4, to switch category; the bar at the
+  top shows which one is active. Left/Right step, Up/Down move by 10,
+  PgUp/PgDn by 100. Space plays a sound. In model and level modes, T toggles
+  the texture, V flips texture V, Y switches the up axis, R toggles spinning,
+  W/A/S/D turn the view and +/- zoom. Levels show the untextured structure
+  (EMOD), one colour per object. Esc quits.
+- `--screenshot <file.bmp>` saves the 10th frame and quits, so you can send a
+  picture of what you see (e.g. `jddvd --browse levels --screenshot l.bmp`).
 - `--view <file.dds|file.tga>` shows a single image.
 
 ## Reverse-engineering workflow
@@ -135,7 +141,8 @@ individual commands below are for digging into one thing.
 
 Other useful commands: `asura-tool list <game dir>` lists every resource,
 `asura-tool export <game dir> <out dir>` writes every texture as TGA, every
-sound as WAV and every model as OBJ, and `asura-tool validate <game dir>` checks every decoder against
+sound as WAV, every model as OBJ and every level's structure as OBJ
+(`levels/<level>.obj`, one object per EMOD object), and `asura-tool validate <game dir>` checks every decoder against
 all of the data.
 
 `survey` lists every file extension and leading magic in the install. `scan`

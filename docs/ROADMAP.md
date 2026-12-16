@@ -1,18 +1,20 @@
 # Roadmap
 
 1. ~~**Inventory**~~ — done with GOG 2.0.0.11 (see FORMATS.md).
-2. ~~**Containers**~~ — plain Asura is confirmed. `AsuraCmp` is identified as
-   canonical Huffman; the decoder is written and awaits a check on real data.
+2. ~~**Containers**~~ — plain Asura is confirmed. `AsuraCmp` is canonical
+   Huffman with a reversed symbol table and LSB-first bits. It decodes the
+   real header; the full file is checked in the next report.
    **Installer** — `jddvd --install` imports from a GOG, Steam or retail game
    folder, or from a disc with unpacked data. Discs with packed installer
    archives still need a file listing so we can support them.
 3. ~~**Resources**~~ — RSCF is confirmed. A resource index finds data by name.
 4. ~~**Textures**~~ — all 2,686 texture chunks decode, and the browser shows
    them. Sounds play in the browser.
-5. **Models and levels** — meshes decode and show in the browser (next report
-   confirms this across the whole game). Next: skeletons (HSKN), level
-   geometry (EMOD), then a free-fly level viewer, which needs a real 3D
-   renderer (SDL3 GPU).
+5. **Models and levels** — skinned, rigid and multi-part meshes decode and
+   show in the browser. Level structure (EMOD) decodes and shows in the
+   browser's Levels tab (untextured). Next: the textured level mesh (the "Env"
+   resource), skeletons (HSKN), then a free-fly level viewer, which needs a
+   real 3D renderer (SDL3 GPU) with a depth buffer.
 6. **Audio** — sound banks and music through SDL3 audio.
 7. **Gameplay** — player controller (movement and jumping on the fixed-step
    loop), weapons, AI, scripting and triggers. Use the original executable as a

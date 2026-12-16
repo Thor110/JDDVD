@@ -13,7 +13,7 @@
 //   asura-tool install    <source> <dest>       import game data from a game folder or disc you own
 //   asura-tool report     <game dir> <out.txt>  run everything above, write one text file to share
 //   asura-tool list       <game dir>            every RSCF resource (type, size, name)
-//   asura-tool export     <game dir> <out> [textures|sounds|models|all]  TGA / WAV / OBJ
+//   asura-tool export     <game dir> <out> [textures|sounds|models|levels|all]  TGA / WAV / OBJ
 //   asura-tool validate   <game dir>            run every chunk decoder over all data
 
 #include "core/BinaryReader.hpp"
@@ -22,6 +22,7 @@
 #include "formats/asura/AsuraArchive.hpp"
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/Cmp.hpp"
+#include "formats/asura/Collision.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -407,13 +408,28 @@ int cmdList(const stdfs::path& root) {
 }
 
 std::string meshToObj(const asura::Mesh& m, const std::string& name) {
-    std::string out = std::format("# {} ({} mesh) exported by asura-tool\no {}\n", name,
-                                  m.kind == asura::Mesh::Kind::Skinned ? "skinned" : "rigid", stemFromName(name));
+    const char* kind = m.kind == asura::Mesh::Kind::Skinned ? "skinned" : m.kind == asura::Mesh::Kind::Multi ? "multi-part" : "rigid";
+    std::string out = std::format("# {} ({} mesh) exported by asura-tool\no {}\n", name, kind, stemFromName(name));
     for (const auto& v : m.vertices) out += std::format("v {} {} {}\n", v.pos[0], v.pos[1], v.pos[2]);
     for (const auto& v : m.vertices) out += std::format("vt {} {}\n", v.uv[0], 1.0f - v.uv[1]);
     for (const auto& v : m.vertices) out += std::format("vn {} {} {}\n", v.normal[0], v.normal[1], v.normal[2]);
     for (const auto& t : m.triangles())
         out += std::format("f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\n", t[0] + 1, t[1] + 1, t[2] + 1);
+    return out;
+}
+
+std::string emodToObj(const asura::Emod& e, const std::string& name) {
+    std::string out = std::format("# {} level structure (EMOD, {} objects) exported by asura-tool\n", name, e.objects.size());
+    std::size_t base = 1;
+    for (const auto& o : e.objects) {
+        out += std::format("o {}\n", o.name.empty() ? std::string("unnamed") : o.name);
+        for (const auto& v : o.mesh.vertices) out += std::format("v {} {} {}\n", v[0], v[1], v[2]);
+        for (const auto& p : o.mesh.polygons) {
+            if (p[3] == 0xFFFF) out += std::format("f {} {} {}\n", p[0] + base, p[1] + base, p[2] + base);
+            else out += std::format("f {} {} {} {}\n", p[0] + base, p[1] + base, p[2] + base, p[3] + base);
+        }
+        base += o.mesh.vertices.size();
+    }
     return out;
 }
 
@@ -426,6 +442,7 @@ int cmdExport(const stdfs::path& root, const stdfs::path& outDir, const std::str
         if (what == "textures" && !isTex) continue;
         if (what == "sounds" && !isSnd) continue;
         if (what == "models" && !isMesh) continue;
+        if (what == "levels") break;
         auto data = asura::ResourceIndex::readData(e);
         if (!data) { ++failed; continue; }
         stdfs::path rel = safeRelativePath(e.name);
@@ -455,8 +472,25 @@ int cmdExport(const stdfs::path& root, const stdfs::path& outDir, const std::str
             print(std::format("  FAIL {}: {}\n", e.name, ex.what()));
         }
     }
-    print(std::format("exported {} textures (TGA), {} sounds (WAV), {} models (OBJ), {} other (raw) to {}; {} failed\n",
-                      textures, sounds, models, raw, outDir.string(), failed));
+    std::size_t levels = 0;
+    if (what == "all" || what == "levels") {
+        for (const auto& c : index.chunks()) {
+            if (c.chunkTag != "EMOD") continue;
+            try {
+                auto data = asura::ResourceIndex::readData(c);
+                if (!data) throw std::runtime_error("read failed");
+                const auto stem = c.container.stem().string();
+                const auto obj = emodToObj(asura::decodeEMOD(*data), c.container.filename().string());
+                if (!fs::writeFile(outDir / "levels" / (stem + ".obj"), asBytes(obj))) throw std::runtime_error("write failed");
+                ++levels;
+            } catch (const std::exception& ex) {
+                ++failed;
+                print(std::format("  FAIL {}: {}\n", c.name, ex.what()));
+            }
+        }
+    }
+    print(std::format("exported {} textures (TGA), {} sounds (WAV), {} models (OBJ), {} levels (OBJ), {} other (raw) to {}; {} failed\n",
+                      textures, sounds, models, levels, raw, outDir.string(), failed));
     return failed ? 1 : 0;
 }
 
@@ -467,7 +501,11 @@ int cmdValidate(const stdfs::path& root) {
     std::map<std::string, Result> results; // "TAG vN"
     std::uint64_t texOk = 0, texFail = 0, sndOk = 0, sndFail = 0;
     std::vector<std::string> texErrors;
-    struct MeshResult { std::uint64_t ok = 0, fail = 0; std::map<std::size_t, std::uint64_t> trailing; std::vector<std::string> examples; };
+    struct MeshResult {
+        std::uint64_t ok = 0, fail = 0, relative = 0, absolute = 0;
+        std::map<std::size_t, std::uint64_t> trailing;
+        std::vector<std::string> examples;
+    };
     std::map<std::uint32_t, MeshResult> meshResults;
     std::map<std::string, std::uint64_t> otherKinds;
 
@@ -483,6 +521,8 @@ int cmdValidate(const stdfs::path& root) {
                 else if (tag == "HSBB") (void)asura::decodeHSBB(c);
                 else if (tag == "RSFL") (void)asura::decodeRSFL(c);
                 else if (tag == "FONT") (void)asura::decodeFONT(c);
+                else if (tag == "EMOD") (void)asura::decodeEMOD(c.payload);
+                else if (tag == "SHAP") (void)asura::decodeSHAP(c.payload);
                 else if (tag == "RSCF") {
                     auto res = asura::parseResource(c);
                     if (!res.resource) throw ParseError(res.error);
@@ -495,12 +535,13 @@ int cmdValidate(const stdfs::path& root) {
                         }
                     } else if (r.type == 3 || (r.type == 0 && r.unknown == asura::kResourceIdWav)) {
                         (asura::sniffMagic(r.data) == "WAV" ? sndOk : sndFail)++;
-                    } else if (r.type == 0 && (r.unknown == asura::kMeshIdSkinned || r.unknown == asura::kMeshIdRigid)) {
+                    } else if (r.type == 0 && asura::isMeshId(r.unknown)) {
                         auto& mr = meshResults[r.unknown];
                         try {
                             auto m = asura::decodeMesh(r.unknown, r.data);
                             ++mr.ok;
                             ++mr.trailing[m.trailingBytes];
+                            if (m.kind == asura::Mesh::Kind::Multi) ++(m.partIndicesRelative ? mr.relative : mr.absolute);
                         } catch (const std::exception& ex) {
                             ++mr.fail;
                             if (mr.examples.size() < 4)
@@ -531,8 +572,10 @@ int cmdValidate(const stdfs::path& root) {
     for (const auto& e : texErrors) print("    " + e + "\n");
     print(std::format("sound resources (type 3, and type 0 id 4) with RIFF/WAVE header: {} ok, {} not\n", sndOk, sndFail));
     for (const auto& [id, mr] : meshResults) {
-        print(std::format("mesh resources id {} ({}): {} ok, {} fail; trailing bytes:", id, id == 1 ? "skinned" : "rigid", mr.ok, mr.fail));
+        print(std::format("mesh resources id {} ({}): {} ok, {} fail; trailing bytes:", id,
+                          id == 1 ? "skinned" : id == 5 ? "multi-part" : "rigid", mr.ok, mr.fail));
         for (const auto& [t, n] : mr.trailing) print(std::format(" {}x{}", t, n));
+        if (id == asura::kMeshIdMulti) print(std::format("; part indices relative {} / absolute {}", mr.relative, mr.absolute));
         print("\n");
         for (const auto& ex : mr.examples) print("    " + ex + "\n");
     }
@@ -619,6 +662,97 @@ void resourceSamples(const stdfs::path& root) {
     }
 }
 
+// Field statistics over every EMOD (level structure) and SHAP, to pin down
+// the fields that are still unknown.
+void levelStats(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::map<std::string, std::map<std::uint64_t, std::uint64_t>> hist; // field -> value -> count
+    auto note = [&](const std::string& field, std::uint64_t v) {
+        auto& h = hist[field];
+        if (h.size() < 24 || h.contains(v)) ++h[v];
+        else ++h[~0ull]; // "other"
+    };
+    std::size_t levels = 0, objects = 0, polys = 0, failed = 0;
+    for (const auto& c : index.chunks()) {
+        if (c.chunkTag != "EMOD") continue;
+        auto data = asura::ResourceIndex::readData(c);
+        if (!data) continue;
+        try {
+            const auto e = asura::decodeEMOD(*data);
+            ++levels;
+            std::size_t lv = 0, lp = 0;
+            for (const auto& o : e.objects) {
+                ++objects;
+                lv += o.mesh.vertices.size();
+                lp += o.mesh.polygons.size();
+                if (!o.extraName.empty()) print(std::format("  second name: {} '{}' / '{}'\n", c.name, o.name, o.extraName));
+                for (std::size_t i = 0; i < 3; ++i) note(std::format("object field {}", i), o.fields[i]);
+                note("body unknown", o.mesh.unknown);
+                note("bounds count", o.mesh.bounds.size());
+                for (const auto& b : o.mesh.bounds) { note("bounds u16 a", b.a); note("bounds u16 b", b.b); }
+                note("has extra u16s", o.mesh.extra.empty() ? 0 : 1);
+                for (auto m : o.mesh.materials) note("polygon material", m);
+                for (auto m : o.mesh.extra) note("polygon extra", m);
+                std::size_t tris = 0;
+                for (const auto& p : o.mesh.polygons) tris += p[3] == 0xFFFF;
+                note("triangles per object (vs quads)", tris);
+            }
+            polys += lp;
+            print(std::format("  {} v{}: {} objects, {} vertices, {} polygons\n", c.name, c.chunkVersion, e.objects.size(), lv, lp));
+        } catch (const std::exception& ex) {
+            ++failed;
+            print(std::format("  {} v{}: FAILED {}\n", c.name, c.chunkVersion, ex.what()));
+            hexBlock(*data, 256, "      ");
+        }
+    }
+    print(std::format("EMOD: {} levels decoded, {} failed, {} objects, {} polygons\n", levels, failed, objects, polys));
+    for (const auto& [field, h] : hist) {
+        print(std::format("  {}:", field));
+        for (const auto& [v, n] : h) print(v == ~0ull ? std::format(" other x{}", n) : std::format(" {}x{}", v, n));
+        print("\n");
+    }
+}
+
+// Whole or large dumps of resources whose layout is being worked out.
+void resourceDumps(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    // Every type-0 resource that is not a mesh or WAV: name and size.
+    print("type 0 resources that are not meshes or speech:\n");
+    for (const auto& e : index.entries())
+        if (e.type == 0 && !e.isMesh() && !e.isSound())
+            print(std::format("  id {} [{} bytes] {} in {}\n", e.id, e.dataSize, e.name, e.container.filename().string()));
+    // The level render mesh candidate ("Env", type 0 id 0): 64 KiB of the first, 4 KiB of the next two.
+    int envShown = 0;
+    for (const auto& e : index.entries()) {
+        if (!(e.type == 0 && e.id == 0)) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        if (!data) continue;
+        const std::size_t n = envShown == 0 ? 65536 : 4096;
+        print(std::format("--- type 0 id 0 [{} bytes] {} in {}, first {} bytes\n", e.dataSize, e.name, e.container.filename().string(), n));
+        hexBlock(*data, n);
+        print("  ... last 512 bytes:\n");
+        hexBlock(std::span<const std::byte>(*data).subspan(data->size() > 512 ? data->size() - 512 : 0), 512);
+        if (++envShown == 3) break;
+    }
+    // The smallest rigid mesh that has 8 trailing bytes, whole.
+    const asura::ResourceEntry* best = nullptr;
+    for (const auto& e : index.entries()) {
+        if (!(e.type == 0 && e.id == asura::kMeshIdRigid) || (best && e.dataSize >= best->dataSize)) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        if (!data) continue;
+        try {
+            if (asura::decodeMesh(e.id, *data).trailingBytes == 8) best = &e;
+        } catch (const std::exception&) {}
+    }
+    if (best) {
+        auto data = asura::ResourceIndex::readData(*best);
+        print(std::format("--- rigid mesh with 8 trailing bytes, whole [{} bytes] {}\n", best->dataSize, best->name));
+        if (data) hexBlock(*data, 4096);
+    }
+}
+
 // Runs every analysis in one pass and writes a single text file to share.
 // It holds structure only (file names, sizes, tags, short hex samples of
 // headers), never whole game files.
@@ -639,13 +773,14 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
 
     guarded("validate: every decoder against every chunk", [&] { cmdValidate(root); });
     guarded("resources: types, extensions, samples of unknown types", [&] { resourceSamples(root); });
-    guarded("level geometry: first EMOD, 16 KiB", [&] { deepSamples(root, {"EMOD"}, 1, 16384); });
-    guarded("skeletons: HSKN, one per version, 2 KiB", [&] { deepSamples(root, {"HSKN"}, 1, 2048); });
-    guarded("entities and navigation: ENTI, NAV1, 2 KiB", [&] { deepSamples(root, {"ENTI", "NAV1"}, 2, 2048); });
+    guarded("level structure: EMOD and field statistics", [&] { levelStats(root); });
+    guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
+    guarded("skeletons: HSKN, two per version, 8 KiB", [&] { deepSamples(root, {"HSKN"}, 2, 8192); });
+    guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
-        deepSamples(root, {"HCAN", "HMPT", "SHAP", "SHPD", "LITE", "SKYB",
+        deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",
                            "WTHR", "CUTS", "ATBL", "PTXT", "TTXT", "SMSG", "SNDN", "MTNM", "FRAG", "STPS", "FNFO",
-                           "PHON", "MLIN", "MRVB", "esfx", "plrd", "hobo", "objs", "npct", "PCLT", "SHSN", "CRNA",
+                           "PHON", "MRVB", "esfx", "plrd", "hobo", "objs", "npct", "PCLT", "SHSN", "CRNA",
                            "CTAC", "CTAT", "CTEV", "CTTR", "HTXT", "LTXT"},
                      2, 384);
     });
@@ -694,7 +829,7 @@ int usage() {
                "  asura-tool install    <source dir> <dest dir>\n"
                "  asura-tool report     <game dir> <out.txt>   run everything, write one shareable text file\n"
                "  asura-tool list       <game dir>             every resource in the install\n"
-               "  asura-tool export     <game dir> <out dir> [textures|sounds|models|all]\n"
+               "  asura-tool export     <game dir> <out dir> [textures|sounds|models|levels|all]\n"
                "  asura-tool validate   <game dir>             check every chunk decoder against all data\n", stderr);
     return 2;
 }
