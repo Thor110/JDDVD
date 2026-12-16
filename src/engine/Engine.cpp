@@ -1,0 +1,135 @@
+#include "engine/Engine.hpp"
+
+#include "core/Log.hpp"
+
+#include <algorithm>
+#include <format>
+#include <string>
+
+namespace jddvd {
+namespace {
+constexpr float kLogicalW = 640.0f, kLogicalH = 360.0f;
+constexpr float kFloorY = 300.0f, kBoxSize = 24.0f;
+constexpr float kGravity = 1400.0f, kJumpSpeed = 520.0f, kMoveSpeed = 220.0f;
+} // namespace
+
+Engine::Engine(EngineConfig config, std::optional<GameDataLocation> data)
+    : config_(config), data_(std::move(data)) {
+    body_.x = kLogicalW / 2 - kBoxSize / 2;
+    body_.y = kFloorY - kBoxSize;
+    prevBody_ = body_;
+}
+
+Engine::~Engine() {
+    if (renderer_) SDL_DestroyRenderer(renderer_);
+    if (window_) SDL_DestroyWindow(window_);
+    SDL_Quit();
+}
+
+bool Engine::init() {
+    SDL_SetAppMetadata("JDDVD", "0.1.0", "org.jddvd.engine");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+        log::error("SDL_Init failed: {}", SDL_GetError());
+        return false;
+    }
+    if (!SDL_CreateWindowAndRenderer("JDDVD - engine skeleton", config_.windowWidth, config_.windowHeight,
+                                     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &window_, &renderer_)) {
+        log::error("window creation failed: {}", SDL_GetError());
+        return false;
+    }
+    SDL_SetRenderVSync(renderer_, config_.vsync ? 1 : 0);
+    SDL_SetRenderLogicalPresentation(renderer_, static_cast<int>(kLogicalW), static_cast<int>(kLogicalH),
+                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    log::info("renderer: {}", SDL_GetRendererName(renderer_));
+    return true;
+}
+
+int Engine::run() {
+    const double dt = 1.0 / config_.tickRate;
+    const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
+    Uint64 last = SDL_GetPerformanceCounter();
+    double accumulator = 0.0, fpsTimer = 0.0;
+    int frames = 0;
+
+    while (!input_.quitRequested()) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) input_.handleEvent(e);
+
+        const Uint64 now = SDL_GetPerformanceCounter();
+        double frameTime = static_cast<double>(now - last) / freq;
+        last = now;
+        frameTime = std::min(frameTime, 0.25); // avoid a spiral of death after a stall
+        accumulator += frameTime;
+
+        while (accumulator >= dt) {
+            prevBody_ = body_;
+            tick(dt);
+            accumulator -= dt;
+        }
+
+        fpsTimer += frameTime;
+        ++frames;
+        if (fpsTimer >= 0.5) {
+            fps_ = frames / fpsTimer;
+            fpsTimer = 0.0;
+            frames = 0;
+        }
+        render(accumulator / dt);
+    }
+    return 0;
+}
+
+void Engine::tick(double dtD) {
+    const float dt = static_cast<float>(dtD);
+    const auto actions = input_.consumeTick();
+    auto act = [&](Action a) -> const ActionState& { return actions[static_cast<std::size_t>(a)]; };
+
+    float move = input_.moveAxisX();
+    if (act(Action::MoveLeft).held) move -= 1.0f;
+    if (act(Action::MoveRight).held) move += 1.0f;
+    body_.vx = std::clamp(move, -1.0f, 1.0f) * kMoveSpeed;
+
+    if (act(Action::Jump).pressed && body_.grounded) {
+        body_.vy = -kJumpSpeed;
+        body_.grounded = false;
+        ++jumps_;
+    }
+
+    body_.vy += kGravity * dt;
+    body_.x = std::clamp(body_.x + body_.vx * dt, 0.0f, kLogicalW - kBoxSize);
+    body_.y += body_.vy * dt;
+    if (body_.y >= kFloorY - kBoxSize) {
+        body_.y = kFloorY - kBoxSize;
+        body_.vy = 0;
+        body_.grounded = true;
+    }
+}
+
+void Engine::render(double alpha) {
+    const float a = static_cast<float>(alpha);
+    const float x = prevBody_.x + (body_.x - prevBody_.x) * a;
+    const float y = prevBody_.y + (body_.y - prevBody_.y) * a;
+
+    SDL_SetRenderDrawColor(renderer_, 20, 22, 28, 255);
+    SDL_RenderClear(renderer_);
+
+    SDL_SetRenderDrawColor(renderer_, 70, 74, 84, 255);
+    SDL_FRect floor{0, kFloorY, kLogicalW, kLogicalH - kFloorY};
+    SDL_RenderFillRect(renderer_, &floor);
+
+    SDL_SetRenderDrawColor(renderer_, 90, 170, 230, 255);
+    SDL_FRect box{x, y, kBoxSize, kBoxSize};
+    SDL_RenderFillRect(renderer_, &box);
+
+    SDL_SetRenderDrawColor(renderer_, 230, 230, 230, 255);
+    const std::string dataLine = data_
+        ? std::format("data: {} ({} Asura files)", data_->root.string(), data_->asuraFiles)
+        : std::string("data: NOT FOUND - pass --data <dir>");
+    SDL_RenderDebugText(renderer_, 8, 8, dataLine.c_str());
+    SDL_RenderDebugText(renderer_, 8, 20, std::format("render {:.0f} fps / sim {:.0f} Hz", fps_, config_.tickRate).c_str());
+    SDL_RenderDebugText(renderer_, 8, 32, std::format("A/D move, SPACE jump - jumps: {}", jumps_).c_str());
+
+    SDL_RenderPresent(renderer_);
+}
+
+} // namespace jddvd

@@ -1,0 +1,14 @@
+/build/
+/out/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Original game data is copyrighted and must never be committed.
+/gamedata/
+*.asr
+*.asr.pc
+*.exe
+*.dll
+*.bik

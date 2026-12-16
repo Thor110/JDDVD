@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(JDDVD
+    VERSION 0.1.0
+    DESCRIPTION "Open engine reimplementation for Judge Dredd: Dredd vs Death (requires original game data)"
+    LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(JDDVD_BUILD_GAME   "Build the SDL3 engine executable" ON)
+option(JDDVD_BUILD_TOOLS  "Build data inspection tools (asura-tool)" ON)
+option(JDDVD_BUILD_TESTS  "Build unit tests" ON)
+option(JDDVD_VENDORED_DEPS "Always fetch SDL3/zlib from source instead of using system packages" OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+include(cmake/Dependencies.cmake)
+
+# Shared warning settings for our own targets only.
+add_library(jddvd_warnings INTERFACE)
+if(MSVC)
+    target_compile_options(jddvd_warnings INTERFACE /W4 /permissive- /utf-8)
+    target_compile_definitions(jddvd_warnings INTERFACE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+else()
+    target_compile_options(jddvd_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion)
+endif()
+
+# ---------------------------------------------------------------------------
+# Core library: platform-independent file formats and utilities (no SDL).
+# ---------------------------------------------------------------------------
+add_library(jddvd_core STATIC
+    src/core/FileSystem.cpp
+    src/core/Log.cpp
+    src/formats/asura/AsuraArchive.cpp
+    src/formats/DataSurvey.cpp
+)
+target_include_directories(jddvd_core PUBLIC src)
+target_link_libraries(jddvd_core PUBLIC ZLIB::ZLIB PRIVATE jddvd_warnings)
+
+# ---------------------------------------------------------------------------
+# Engine executable.
+# ---------------------------------------------------------------------------
+if(JDDVD_BUILD_GAME)
+    add_executable(jddvd
+        src/main.cpp
+        src/engine/Engine.cpp
+        src/engine/GameData.cpp
+        src/engine/Input.cpp
+    )
+    target_link_libraries(jddvd PRIVATE jddvd_core SDL3::SDL3 jddvd_warnings)
+    if(WIN32)
+        set_target_properties(jddvd PROPERTIES WIN32_EXECUTABLE $<CONFIG:Release>)
+    endif()
+    if(APPLE)
+        set_target_properties(jddvd PROPERTIES MACOSX_BUNDLE OFF)
+    endif()
+endif()
+
+if(JDDVD_BUILD_TOOLS)
+    add_executable(asura-tool tools/asura_tool.cpp)
+    target_link_libraries(asura-tool PRIVATE jddvd_core jddvd_warnings)
+endif()
+
+if(JDDVD_BUILD_TESTS)
+    enable_testing()
+    add_executable(jddvd_tests tests/test_main.cpp)
+    target_link_libraries(jddvd_tests PRIVATE jddvd_core jddvd_warnings)
+    add_test(NAME jddvd_tests COMMAND jddvd_tests)
+endif()
