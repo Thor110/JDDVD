@@ -1,10 +1,12 @@
 #pragma once
 #include "engine/GameData.hpp"
 #include "engine/Input.hpp"
+#include "formats/image/Image.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <optional>
+#include <string>
 
 namespace jddvd {
 
@@ -23,11 +25,14 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     bool init();
+    // Show a decoded image instead of the test scene (texture viewer mode).
+    void setViewImage(image::Image img, std::string label);
     int run();
 
 private:
     void tick(double dt);
     void render(double alpha);
+    void renderViewer();
 
     EngineConfig config_;
     std::optional<GameDataLocation> data_;
@@ -41,6 +46,10 @@ private:
     Body body_, prevBody_;
     unsigned jumps_ = 0;
     double fps_ = 0.0;
+
+    std::optional<image::Image> viewImage_;
+    std::string viewLabel_;
+    SDL_Texture* viewTexture_ = nullptr;
 };
 
 } // namespace jddvd

@@ -39,6 +39,10 @@ add_library(jddvd_core STATIC
     src/core/FileSystem.cpp
     src/core/Log.cpp
     src/formats/asura/AsuraArchive.cpp
+    src/formats/asura/Resources.cpp
+    src/formats/image/Dds.cpp
+    src/formats/image/Tga.cpp
+    src/install/Installer.cpp
     src/formats/DataSurvey.cpp
 )
 target_include_directories(jddvd_core PUBLIC src)

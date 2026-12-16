@@ -1,9 +1,11 @@
 # Roadmap
 
-1. **Inventory** — run `asura-tool survey` and `scan` on the GOG 2.0.0.11
-   install. Record the extensions, magics and chunk tags in FORMATS.md.
-2. **Containers** — confirm or fix the Asura/AsuraZlb layout. Find out what
-   `AsuraCmp` is if it appears.
+1. ~~**Inventory**~~ — done with GOG 2.0.0.11 (see FORMATS.md).
+2. **Containers** — plain Asura is confirmed. Still to do: identify
+   `AsuraCmp` (only `envs/Epilogue.pc`).
+   **Installer** — `jddvd --install` imports from a GOG, Steam or retail game
+   folder, or from a disc with unpacked data. Discs with packed installer
+   archives still need a file listing so we can support them.
 3. **Resources** — decode `RSCF` names and payloads. Build a virtual filesystem
    that maps resource names to data.
 4. **Textures** — decode the texture chunks and add a texture viewer to the

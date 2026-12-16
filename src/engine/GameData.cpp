@@ -1,17 +1,26 @@
 #include "engine/GameData.hpp"
 
-#include "formats/DataSurvey.hpp"
+#include "core/FileSystem.hpp"
+#include "formats/asura/AsuraArchive.hpp"
+
+#include <SDL3/SDL.h>
 
 #include <cstdlib>
 
 namespace jddvd {
 namespace {
 
-std::size_t countAsura(const std::filesystem::path& dir) {
+std::size_t countLevels(const std::filesystem::path& dir) {
+    auto envs = fs::resolveCaseInsensitive(dir, "envs");
+    if (!envs) return 0;
+    std::size_t n = 0;
     std::error_code ec;
-    if (!std::filesystem::is_directory(dir, ec)) return 0;
-    // A cap keeps startup fast; we only need to know the data is there.
-    return static_cast<std::size_t>(survey::run(dir, 4000).asuraFiles);
+    for (const auto& e : std::filesystem::directory_iterator(*envs, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        auto prefix = fs::readFilePrefix(e.path(), 8).value_or(std::vector<std::byte>{});
+        if (asura::detect(prefix) != asura::ContainerKind::Unknown) ++n;
+    }
+    return n;
 }
 
 std::vector<std::pair<std::filesystem::path, std::string>> candidates(
@@ -20,34 +29,35 @@ std::vector<std::pair<std::filesystem::path, std::string>> candidates(
     if (explicitPath) out.emplace_back(*explicitPath, "--data");
     if (const char* env = std::getenv("JDDVD_DATA"); env && *env) out.emplace_back(env, "JDDVD_DATA");
     out.emplace_back("gamedata", "./gamedata");
+    out.emplace_back(installedDataDir(), "installed data");
 #if defined(_WIN32)
-    // Folder names are best guesses for the GOG release - adjust once confirmed.
-    for (const char* p : {"C:/GOG Games/Judge Dredd - Dredd vs Death",
-                          "C:/GOG Games/Judge Dredd Dredd vs Death",
-                          "C:/Program Files (x86)/GOG Galaxy/Games/Judge Dredd - Dredd vs Death",
-                          "C:/Program Files (x86)/GOG.com/Judge Dredd - Dredd vs Death"})
-        out.emplace_back(p, "default install path");
-#else
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        std::filesystem::path h(home);
-#if defined(__APPLE__)
-        out.emplace_back(h / "Library/Application Support/JDDVD/gamedata", "user data dir");
-#else
-        out.emplace_back(h / ".local/share/jddvd/gamedata", "user data dir");
-#endif
-        out.emplace_back(h / "GOG Games/Judge Dredd - Dredd vs Death", "default install path");
-    }
+    out.emplace_back("C:/GOG Games/Judge Dredd - Dredd vs Death", "GOG default"); // confirmed on GOG 2.0.0.11
+    // Steam folder name is a guess until someone confirms it.
+    out.emplace_back("C:/Program Files (x86)/Steam/steamapps/common/Judge Dredd Dredd vs Death", "Steam default");
+#elif !defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && *home)
+        out.emplace_back(std::filesystem::path(home) / ".local/share/Steam/steamapps/common/Judge Dredd Dredd vs Death",
+                         "Steam default");
 #endif
     return out;
 }
 
 } // namespace
 
+std::filesystem::path installedDataDir() {
+    std::filesystem::path base = "jddvd-data";
+    if (char* pref = SDL_GetPrefPath("JDDVD", "JDDVD")) {
+        base = std::filesystem::path(reinterpret_cast<const char8_t*>(pref));
+        SDL_free(pref);
+    }
+    return base / "gamedata";
+}
+
 std::optional<GameDataLocation> locateGameData(const std::optional<std::filesystem::path>& explicitPath,
                                                std::vector<std::string>* triedOut) {
     for (const auto& [path, source] : candidates(explicitPath)) {
         if (triedOut) triedOut->push_back(path.string());
-        if (std::size_t n = countAsura(path)) return GameDataLocation{path, source, n};
+        if (std::size_t n = countLevels(path)) return GameDataLocation{path, source, n};
         if (source == "--data") break; // an explicit path that fails is an error, don't silently fall back
     }
     return std::nullopt;

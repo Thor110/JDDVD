@@ -21,6 +21,7 @@ Engine::Engine(EngineConfig config, std::optional<GameDataLocation> data)
 }
 
 Engine::~Engine() {
+    if (viewTexture_) SDL_DestroyTexture(viewTexture_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
     SDL_Quit();
@@ -41,7 +42,23 @@ bool Engine::init() {
     SDL_SetRenderLogicalPresentation(renderer_, static_cast<int>(kLogicalW), static_cast<int>(kLogicalH),
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
     log::info("renderer: {}", SDL_GetRendererName(renderer_));
+    if (viewImage_) {
+        viewTexture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                         static_cast<int>(viewImage_->width), static_cast<int>(viewImage_->height));
+        if (!viewTexture_ || !SDL_UpdateTexture(viewTexture_, nullptr, viewImage_->rgba.data(),
+                                                static_cast<int>(viewImage_->width * 4))) {
+            log::error("texture upload failed: {}", SDL_GetError());
+            return false;
+        }
+        SDL_SetTextureBlendMode(viewTexture_, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(viewTexture_, SDL_SCALEMODE_NEAREST);
+    }
     return true;
+}
+
+void Engine::setViewImage(image::Image img, std::string label) {
+    viewImage_ = std::move(img);
+    viewLabel_ = std::move(label);
 }
 
 int Engine::run() {
@@ -105,7 +122,36 @@ void Engine::tick(double dtD) {
     }
 }
 
+void Engine::renderViewer() {
+    SDL_SetRenderDrawColor(renderer_, 40, 40, 46, 255);
+    SDL_RenderClear(renderer_);
+    // Checkerboard so transparent texels are visible.
+    for (int y = 0; y < static_cast<int>(kLogicalH); y += 16)
+        for (int x = 0; x < static_cast<int>(kLogicalW); x += 16) {
+            const Uint8 v = ((x / 16 + y / 16) % 2) ? 70 : 55;
+            SDL_SetRenderDrawColor(renderer_, v, v, v, 255);
+            SDL_FRect cell{static_cast<float>(x), static_cast<float>(y), 16, 16};
+            SDL_RenderFillRect(renderer_, &cell);
+        }
+    const float w = static_cast<float>(viewImage_->width), h = static_cast<float>(viewImage_->height);
+    const float areaH = kLogicalH - 48;
+    const float scale = std::min({kLogicalW / w, areaH / h, 8.0f});
+    SDL_FRect dst{(kLogicalW - w * scale) / 2, 40 + (areaH - h * scale) / 2, w * scale, h * scale};
+    SDL_RenderTexture(renderer_, viewTexture_, nullptr, &dst);
+
+    SDL_SetRenderDrawColor(renderer_, 230, 230, 230, 255);
+    SDL_RenderDebugText(renderer_, 8, 8, viewLabel_.c_str());
+    SDL_RenderDebugText(renderer_, 8, 20, std::format("{}x{} {} ({} mips)  scale {:.2f}", viewImage_->width,
+                                                      viewImage_->height, viewImage_->sourceFormat,
+                                                      viewImage_->mipLevels, scale).c_str());
+    SDL_RenderPresent(renderer_);
+}
+
 void Engine::render(double alpha) {
+    if (viewTexture_) {
+        renderViewer();
+        return;
+    }
     const float a = static_cast<float>(alpha);
     const float x = prevBody_.x + (body_.x - prevBody_.x) * a;
     const float y = prevBody_.y + (body_.y - prevBody_.y) * a;
@@ -123,7 +169,7 @@ void Engine::render(double alpha) {
 
     SDL_SetRenderDrawColor(renderer_, 230, 230, 230, 255);
     const std::string dataLine = data_
-        ? std::format("data: {} ({} Asura files)", data_->root.string(), data_->asuraFiles)
+        ? std::format("data: {} ({} levels)", data_->root.string(), data_->levelFiles)
         : std::string("data: NOT FOUND - pass --data <dir>");
     SDL_RenderDebugText(renderer_, 8, 8, dataLine.c_str());
     SDL_RenderDebugText(renderer_, 8, 20, std::format("render {:.0f} fps / sim {:.0f} Hz", fps_, config_.tickRate).c_str());

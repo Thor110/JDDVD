@@ -5,6 +5,9 @@
 #include "core/FileSystem.hpp"
 #include "formats/DataSurvey.hpp"
 #include "formats/asura/AsuraArchive.hpp"
+#include "formats/asura/Resources.hpp"
+#include "formats/image/Image.hpp"
+#include "install/Installer.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -134,6 +137,135 @@ void testCaseInsensitivePathsAndSurvey() {
     stdfs::remove_all(root);
 }
 
+std::vector<std::byte> ddsHeader(std::uint32_t w, std::uint32_t h, std::uint32_t pfFlags, const char* fourcc,
+                                 std::uint32_t bits, std::uint32_t r, std::uint32_t g, std::uint32_t b, std::uint32_t a) {
+    Builder d;
+    d.raw("DDS ");
+    d.u32(124); d.u32(0); d.u32(h); d.u32(w); d.u32(0); d.u32(0); d.u32(1);
+    for (int i = 0; i < 11; ++i) d.u32(0);
+    d.u32(32); d.u32(pfFlags);
+    if (fourcc) d.raw(fourcc); else d.u32(0);
+    d.u32(bits); d.u32(r); d.u32(g); d.u32(b); d.u32(a);
+    for (int i = 0; i < 5; ++i) d.u32(0);
+    return d.out;
+}
+
+void testDdsDxt1() {
+    auto data = ddsHeader(4, 4, 0x4, "DXT1", 0, 0, 0, 0, 0);
+    // c0 = pure red (0xF800) > c1 = pure blue (0x001F); indices: row0 all 0, row1 all 1, row2 all 2, row3 all 3
+    Builder blk;
+    blk.u32(0x001FF800u);
+    blk.u32(0xFFAA5500u);
+    data.insert(data.end(), blk.out.begin(), blk.out.end());
+    auto img = image::decodeDds(data);
+    CHECK(img.width == 4 && img.height == 4);
+    CHECK(img.sourceFormat == "DXT1");
+    auto px = [&](int x, int y) { return &img.rgba[static_cast<std::size_t>((y * 4 + x) * 4)]; };
+    CHECK(px(0, 0)[0] == 255 && px(0, 0)[2] == 0 && px(0, 0)[3] == 255);  // red
+    CHECK(px(3, 1)[0] == 0 && px(3, 1)[2] == 255);                        // blue
+    CHECK(px(0, 2)[0] == 170 && px(0, 2)[2] == 85);                       // 2/3 red + 1/3 blue
+    CHECK(px(0, 3)[0] == 85 && px(0, 3)[2] == 170);
+}
+
+void testDdsDxt1PunchThrough() {
+    auto data = ddsHeader(4, 4, 0x4, "DXT1", 0, 0, 0, 0, 0);
+    Builder blk;
+    blk.u32(0xF800001Fu); // c0 = blue (0x001F) <= c1 = red: 3-colour mode
+    blk.u32(0xFFFFFFFFu); // every texel index 3 = transparent
+    data.insert(data.end(), blk.out.begin(), blk.out.end());
+    auto img = image::decodeDds(data);
+    CHECK(img.rgba[3] == 0);
+}
+
+void testDdsDxt5Alpha() {
+    auto data = ddsHeader(4, 4, 0x4, "DXT5", 0, 0, 0, 0, 0);
+    Builder blk;
+    blk.out.push_back(std::byte{200}); blk.out.push_back(std::byte{100}); // a0 > a1: 8-alpha mode
+    for (int i = 0; i < 6; ++i) blk.out.push_back(std::byte{0x49}); // pattern 001 001 001 ... -> index 1 = a1
+    blk.u32(0xFFFFFFFFu); blk.u32(0); // white, index 0
+    data.insert(data.end(), blk.out.begin(), blk.out.end());
+    auto img = image::decodeDds(data);
+    CHECK(img.sourceFormat == "DXT5");
+    CHECK(img.rgba[0] == 255 && img.rgba[3] == 100);
+}
+
+void testDdsUncompressed() {
+    auto data = ddsHeader(2, 1, 0x41, nullptr, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+    Builder px;
+    px.u32(0x80102030u); // A=0x80 R=0x10 G=0x20 B=0x30
+    px.u32(0xFFFFFFFFu);
+    data.insert(data.end(), px.out.begin(), px.out.end());
+    auto img = image::decodeDds(data);
+    CHECK(img.rgba[0] == 0x10 && img.rgba[1] == 0x20 && img.rgba[2] == 0x30 && img.rgba[3] == 0x80);
+}
+
+void testTgaRoundTripAndRle() {
+    image::Image src;
+    src.width = 3; src.height = 2;
+    src.rgba = {1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16, 17,18,19,20, 21,22,23,24};
+    auto back = image::decodeTga(image::encodeTga(src));
+    CHECK(back.width == 3 && back.height == 2 && back.rgba == src.rgba);
+
+    // RLE 24bpp bottom-up 2x2: run of 2 red (bottom row), then raw green, blue (top row).
+    Builder t;
+    const unsigned char hdr[18] = {0,0,10, 0,0,0,0,0, 0,0,0,0, 2,0, 2,0, 24, 0};
+    for (unsigned char c : hdr) t.out.push_back(std::byte{c});
+    const unsigned char body[] = {0x81, 0,0,255,  0x01, 0,255,0, 255,0,0};
+    for (unsigned char c : body) t.out.push_back(std::byte{c});
+    auto img = image::decodeTga(t.out);
+    CHECK(img.rgba[0] == 0 && img.rgba[1] == 255);      // top-left green after flip
+    CHECK(img.rgba[4 * 2 + 0] == 255);                   // bottom-left red
+}
+
+void testResourceParse() {
+    Builder p;
+    p.u32(5); p.u32(0x1234);
+    p.u32(4);
+    p.raw(std::string("gfx\\a.dds\0\0\0", 12)); // 9 chars + NUL = 10, padded to 12
+    p.raw("DDS ");
+    std::string payload(reinterpret_cast<const char*>(p.out.data()), p.out.size());
+    Builder c;
+    c.raw("Asura   ");
+    c.chunk("RSCF", 1, payload);
+    c.chunk("RSCF", 1, std::string("\x01\x00\x00\x00\x00\x00\x00\x00\xFF\xFF\x00\x00x\0\0\0", 16)); // size too big
+    auto a = asura::load(c.out);
+    CHECK(a.chunks.size() == 2);
+    auto good = asura::parseResource(a.chunks[0]);
+    CHECK(good.resource.has_value());
+    if (good.resource) {
+        CHECK(good.resource->name == "gfx\\a.dds");
+        CHECK(good.resource->type == 5);
+        CHECK(asura::sniffMagic(good.resource->data) == "DDS");
+    }
+    auto bad = asura::parseResource(a.chunks[1]);
+    CHECK(!bad.resource.has_value() && !bad.error.empty());
+}
+
+void testInstaller() {
+    namespace stdfs = std::filesystem;
+    auto root = stdfs::temp_directory_path() / "jddvd_test_install";
+    stdfs::remove_all(root);
+    auto src = root / "disc" / "Game";
+    CHECK(fs::writeFile(src / "Envs" / "ar_01.pc", samplePlain()));
+    CHECK(fs::writeFile(src / "Fonts" / "f.asr", samplePlain()));
+    CHECK(fs::writeFile(src / "Dredd.exe", asBytes("MZ")));
+    CHECK(fs::writeFile(src / "unins000.dat", asBytes("x")));
+
+    auto info = install::inspect(root / "disc"); // game is one folder down
+    CHECK(info.kind == install::SourceKind::GameFolder);
+    auto r = install::run(info, root / "out");
+    CHECK(r.errors.empty());
+    CHECK(r.copied == 2 && r.skipped == 2);
+    CHECK(stdfs::exists(root / "out" / "Envs" / "ar_01.pc"));
+    CHECK(!stdfs::exists(root / "out" / "Dredd.exe"));
+    auto again = install::run(info, root / "out");
+    CHECK(again.copied == 0 && again.unchanged == 2);
+
+    CHECK(fs::writeFile(root / "packed" / "data1.cab", asBytes("x")));
+    CHECK(install::inspect(root / "packed").kind == install::SourceKind::PackedDisc);
+    stdfs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -144,6 +276,13 @@ int main() {
         {"TruncatedChunk", testTruncatedChunk},
         {"BadMagic", testBadMagic},
         {"CaseInsensitivePathsAndSurvey", testCaseInsensitivePathsAndSurvey},
+        {"DdsDxt1", testDdsDxt1},
+        {"DdsDxt1PunchThrough", testDdsDxt1PunchThrough},
+        {"DdsDxt5Alpha", testDdsDxt5Alpha},
+        {"DdsUncompressed", testDdsUncompressed},
+        {"TgaRoundTripAndRle", testTgaRoundTripAndRle},
+        {"ResourceParse", testResourceParse},
+        {"Installer", testInstaller},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

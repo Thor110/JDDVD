@@ -1,47 +1,91 @@
+#include "core/FileSystem.hpp"
 #include "core/Log.hpp"
 #include "engine/Engine.hpp"
 #include "engine/GameData.hpp"
+#include "formats/image/Image.hpp"
+#include "install/Installer.hpp"
 
 #include <SDL3/SDL_main.h>
 
 #include <cstdio>
-#include <cstring>
+#include <exception>
 #include <optional>
 #include <string>
 
 namespace {
+
 void usage() {
-    std::puts("usage: jddvd [--data <game dir>] [--no-vsync] [--verbose]\n"
+    std::puts("usage: jddvd [options]\n"
+              "\n"
+              "  --data <dir>       use game data from this folder\n"
+              "  --install <dir>    import game data from a game folder or disc you own, then exit\n"
+              "  --view <file>      show a .dds/.tga image (texture viewer)\n"
+              "  --no-vsync         uncap the render rate (simulation stays at 60 Hz)\n"
+              "  --verbose          debug logging\n"
               "\n"
               "Requires the data files from your own copy of Judge Dredd: Dredd vs Death.\n"
-              "Search order: --data, $JDDVD_DATA, ./gamedata, default install paths.");
+              "Search order: --data, $JDDVD_DATA, ./gamedata, installed data, store install paths.");
 }
+
+int runInstall(const std::filesystem::path& source) {
+    auto info = jddvd::install::inspect(source);
+    jddvd::log::info("source: {} - {}", source.string(), info.description);
+    if (info.kind != jddvd::install::SourceKind::GameFolder) return 1;
+
+    const auto dest = jddvd::installedDataDir();
+    jddvd::log::info("installing to {}", dest.string());
+    auto result = jddvd::install::run(info, dest, [](const std::string& rel, std::uint64_t i, std::uint64_t total) {
+        std::printf("\r[%llu/%llu] %-70.70s", static_cast<unsigned long long>(i + 1),
+                    static_cast<unsigned long long>(total), rel.c_str());
+        std::fflush(stdout);
+    });
+    std::printf("\n");
+    jddvd::log::info("copied {} files ({} MiB), {} already present, {} non-data files skipped", result.copied,
+                     result.bytes >> 20, result.unchanged, result.skipped);
+    for (const auto& e : result.errors) jddvd::log::error("{}", e);
+    return result.errors.empty() ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
-    std::optional<std::filesystem::path> dataPath;
+    std::optional<std::filesystem::path> dataPath, installPath, viewPath;
     jddvd::EngineConfig config;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--data" && i + 1 < argc) dataPath = argv[++i];
+        else if (arg == "--install" && i + 1 < argc) installPath = argv[++i];
+        else if (arg == "--view" && i + 1 < argc) viewPath = argv[++i];
         else if (arg == "--no-vsync") config.vsync = false;
         else if (arg == "--verbose") jddvd::log::setMinLevel(jddvd::log::Level::Debug);
         else if (arg == "--help" || arg == "-h") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown argument: %s\n", arg.c_str()); usage(); return 2; }
     }
 
+    if (installPath) return runInstall(*installPath);
+
     std::vector<std::string> tried;
     auto data = jddvd::locateGameData(dataPath, &tried);
     if (data) {
-        jddvd::log::info("game data: {} (via {}, {} Asura files)", data->root.string(), data->source, data->asuraFiles);
-    } else {
+        jddvd::log::info("game data: {} (via {}, {} levels)", data->root.string(), data->source, data->levelFiles);
+    } else if (!viewPath) {
         jddvd::log::warn("game data not found; looked in:");
         for (const auto& t : tried) jddvd::log::warn("  {}", t);
-        jddvd::log::warn("continuing with the placeholder test scene only");
+        jddvd::log::warn("import it with: jddvd --install <your game folder or disc>");
     }
 
     jddvd::Engine engine(config, std::move(data));
+    if (viewPath) {
+        auto bytes = jddvd::fs::readFile(*viewPath);
+        if (!bytes) { jddvd::log::error("cannot read {}", viewPath->string()); return 1; }
+        try {
+            engine.setViewImage(jddvd::image::decodeAuto(*bytes), viewPath->filename().string());
+        } catch (const std::exception& e) {
+            jddvd::log::error("{}: {}", viewPath->string(), e.what());
+            return 1;
+        }
+    }
     if (!engine.init()) return 1;
     return engine.run();
 }

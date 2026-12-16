@@ -16,13 +16,15 @@ Early groundwork. What works today:
 |---|---|
 | CMake + SDL3 + zlib build for Windows, macOS and Linux, with CI | done |
 | Finding the game data (`--data`, `$JDDVD_DATA`, `./gamedata`, common install paths) | done |
-| `asura-tool`: survey an install, list and extract chunks from Asura containers | done, format **unverified** |
+| `asura-tool`: survey, scan, tags, resources, textures, install | done. Asura containers confirmed on GOG 2.0.0.11. |
+| Importing game data from a GOG, Steam or retail folder, or an unpacked disc (`jddvd --install`) | done |
+| DDS (DXT1/3/5, RGB) and TGA decoding, texture viewer (`jddvd --view`) | done |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
 | Textures, models, levels, audio, scripting, gameplay | not started |
 
-The game runs on Rebellion's in-house **Asura** engine. Our container parser
-follows what modders documented for later Asura games. It has not been checked
-against Dredd vs Death files yet. See [docs/FORMATS.md](docs/FORMATS.md).
+The game runs on Rebellion's in-house **Asura** engine. The container format
+has been confirmed against the GOG release. Most chunk types are still being
+decoded; see [docs/FORMATS.md](docs/FORMATS.md).
 
 ## Building
 
@@ -51,8 +53,20 @@ in `.github/workflows/build.yml`. To build only the tools without SDL, use the
 
 ## Getting the game data
 
-- **Windows:** install the GOG version and point the engine at the install
-  folder, or let it find a default GOG path.
+To import from any source you own (installed GOG or Steam copy, retail install
+or a mounted disc), run:
+
+```bash
+jddvd --install "/path/to/source"
+```
+
+This copies only the game data (no executables or store files) into your user
+data folder, which the engine then finds automatically. Re-running it resumes
+or updates the copy. You can also skip importing and point the engine at a
+folder with `--data`.
+
+- **Windows:** the GOG default path `C:\GOG Games\Judge Dredd - Dredd vs Death`
+  is found automatically.
 - **macOS / Linux:** unpack the GOG Windows installer with
   [innoextract](https://constexpr.org/innoextract/):
 
@@ -73,9 +87,20 @@ installs should use the same Asura data, but a disc is never required.
 ```
 
 For now this opens a placeholder test scene that exercises the input and
-timing code (A/D move, Space jump).
+timing code (A/D move, Space jump). `--view <file.dds|file.tga>` opens the
+texture viewer.
 
 ## Reverse-engineering workflow
+
+The quickest way to share everything about your install is one command:
+
+```bash
+./build/release/bin/asura-tool report /path/to/game report.txt
+```
+
+It writes a single text file with file names, sizes, chunk tags and short hex
+samples of headers, but never whole game files. Upload that file. The
+individual commands below are for digging into one thing.
 
 ```bash
 ./build/release/bin/asura-tool survey /path/to/game
@@ -89,8 +114,18 @@ timing code (A/D move, Space jump).
 ./build/release/bin/asura-tool chunks /path/to/game/SomeLevel.asr
 ```
 
+```bash
+./build/release/bin/asura-tool tags /path/to/game RSCF
+```
+
+```bash
+./build/release/bin/asura-tool resources /path/to/game/envs/ar_01.pc
+```
+
 `survey` lists every file extension and leading magic in the install. `scan`
-parses every Asura container and counts the chunk tags it finds. Paste their
+parses every Asura container and counts the chunk tags it finds. `tags` shows
+per-tag samples and any file types embedded in the chunks. `resources` tests
+the RSCF layout. `texture` decodes a DDS or TGA image. Paste their
 output into an issue or chat; this is how we confirm the formats. Do not share
 the files themselves.
 

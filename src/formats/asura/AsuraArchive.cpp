@@ -70,7 +70,7 @@ std::string Chunk::tagString() const {
 
 std::string Chunk::hint() const {
     const std::size_t limit = std::min<std::size_t>(payload.size(), 256);
-    std::string run, best;
+    std::string run;
     for (std::size_t i = 0; i < limit; ++i) {
         auto c = std::to_integer<unsigned char>(payload[i]);
         if (c >= 0x20 && c < 0x7F) {
@@ -80,7 +80,7 @@ std::string Chunk::hint() const {
             run.clear();
         }
     }
-    return run.size() >= 4 ? run : best;
+    return run.size() >= 4 ? run : std::string();
 }
 
 ContainerKind detect(std::span<const std::byte> data) {
