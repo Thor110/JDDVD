@@ -246,3 +246,14 @@ state is not traced; the report lists every table's rows and columns.
   (`FUN_004ab960`, likely save games: it restores the track and its loop
   flag). No front-end
   page other than the credits starts music.
+- Menu music, searched again: nothing in the executable builds a message
+  0x35. Messages are made by `FUN_0043f630(type, size, ...)`, and no call
+  passes 0x35; the calls that take the type from data are the stored lists
+  (`FUN_004439e0`, from SMSG), the replay/network paths (`FUN_0043cf00`,
+  `FUN_0043f830` via `FUN_0047db10`, `FUN_0043f8d0`) and two that pick 3 or
+  4. Records at 0x35 in other code (`FUN_00529b70` "BackAway", the type list
+  in `FUN_00545990`) are AI states, not messages. So the menu's music, if
+  the PC game plays one, has to come from data: `envs\sp_menu.pc`
+  (the name returned by `FUN_00566f90`) or
+  `graphics\frontend\menus.asr` / `levels.asr` / `skins.asr`. The report's
+  "menu music" section dumps those files.

@@ -2594,6 +2594,69 @@ void musicSourceReport(const stdfs::path& root) {
     }
 }
 
+// Menu music: the front end never calls the music player (only the credits
+// page does) and nothing in the executable builds message 0x35, so the menu's
+// music has to come from data. This dumps what the menu's own files hold:
+// every chunk of envs/sp_menu.pc and graphics/frontend/*.asr, every stored
+// message of those files in full, and, in every container, each text string
+// that names music, a theme or a sound file.
+void menuMusicReport(const stdfs::path& root) {
+    std::error_code ec;
+    auto lower = [](std::string v) { return fs::toLower(std::move(v)); };
+    std::size_t shown = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto rel = stdfs::relative(path, root, ec).generic_string();
+        const auto low = lower(rel);
+        const bool menuFile = low.find("sp_menu") != std::string::npos || low.find("frontend/") != std::string::npos;
+        if (menuFile) {
+            print(std::format("{}: {} chunks\n", rel, a.chunks.size()));
+            std::map<std::string, std::pair<std::size_t, std::size_t>> tags;
+            for (const auto& c : a.chunks) {
+                auto& t = tags[std::format("{} v{}", c.tagString(), c.version)];
+                ++t.first;
+                t.second += c.payload.size();
+            }
+            for (const auto& [t, n] : tags) print(std::format("  {}: {} chunks, {} bytes\n", t, n.first, n.second));
+            for (const auto& c : a.chunks) {
+                if (c.tagString() != "SMSG") continue;
+                asura::StoredMessages sm;
+                try { sm = asura::decodeSMSG(c); } catch (const std::exception& e) {
+                    print(std::format("  SMSG: {}\n", e.what()));
+                    continue;
+                }
+                for (std::size_t li = 0; li < sm.lists.size(); ++li)
+                    for (const auto& m : sm.lists[li]) {
+                        std::string hex;
+                        for (const auto b : m.payload) hex += std::format(" {:02X}", static_cast<unsigned>(b));
+                        print(std::format("  SMSG list {} id 0x{:04X} target {}:{}\n", li, m.id, m.target, hex));
+                    }
+            }
+        }
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            if (tag == "EMOD" || tag == "NAV1" || tag == "HCAN" || tag == "HSKN" || tag == "SHAP") continue;
+            std::string cur;
+            auto flush = [&](std::size_t end) {
+                if (cur.size() >= 4) {
+                    const auto l = lower(cur);
+                    if ((l.find("music") != std::string::npos || l.find("theme") != std::string::npos || l.find(".bik") != std::string::npos ||
+                         l.find("tension") != std::string::npos || (menuFile && (l.find("sound") != std::string::npos || l.find(".wav") != std::string::npos))) &&
+                        ++shown <= 400)
+                        print(std::format("  string in {} {} v{} +{}: \"{}\"\n", rel, tag, c.version, end - cur.size(), cur.substr(0, 120)));
+                }
+                cur.clear();
+            };
+            for (std::size_t i = 0; i < c.payload.size(); ++i) {
+                const auto ch = static_cast<unsigned char>(c.payload[i]);
+                if (ch >= 0x20 && ch < 0x7F) cur.push_back(static_cast<char>(ch));
+                else flush(i);
+            }
+            flush(c.payload.size());
+        }
+    });
+    if (shown > 400) print(std::format("  ({} more strings not shown)\n", shown - 400));
+}
+
 // Stored messages (SMSG) decoded: every message id with its payload sizes,
 // targets and examples, then every message carrying a music change (0x35,
 // with or without bit 0x8000) in full.
@@ -2927,6 +2990,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
+    guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });

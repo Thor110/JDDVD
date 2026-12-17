@@ -56,7 +56,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu music (no music call in the front-end code: the only front-end call is the credits page; the menus' music likely comes from the same unknown source as the levels', the sp_menu level); Battle's level table once Battle exists |
+| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu music (no music call in the front-end code, and nothing in the exe builds message 0x35: it has to come from data; the report's "menu music" section dumps sp_menu.pc and the front-end .asr files); Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow
