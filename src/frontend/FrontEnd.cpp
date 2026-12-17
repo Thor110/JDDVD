@@ -497,7 +497,8 @@ void FrontEnd::build() {
 void FrontEnd::buildKeyBindings() {
     // Adjust controls (screen 0x10): the game's 24 rows (table 0x6141B8),
     // 22 actions and the two default layouts. The slot behind each row is
-    // matched by name and default key (docs/FRONTEND.md).
+    // matched by the keys the original shows and the code reading each slot
+    // (docs/FRONTEND.md).
     static constexpr std::pair<int, Bind> kRows[] = {
         {258, Bind::Fire},      {676, Bind::PrevAmmo},    {677, Bind::NextAmmo},    {260, Bind::Reload},
         {261, Bind::ToggleAim}, {678, Bind::Weapon1},     {679, Bind::Weapon2},     {263, Bind::Forward},

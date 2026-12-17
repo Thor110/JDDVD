@@ -52,6 +52,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/SoundBank.cpp
     src/game/Character.cpp
     src/frontend/Profile.cpp
+    src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp
     src/formats/bink/Bink.cpp
     src/formats/image/Dds.cpp
@@ -60,7 +61,8 @@ add_library(jddvd_core STATIC
     src/formats/DataSurvey.cpp
 )
 target_include_directories(jddvd_core PUBLIC src)
-target_link_libraries(jddvd_core PUBLIC ZLIB::ZLIB PRIVATE jddvd_warnings)
+find_package(Threads REQUIRED)
+target_link_libraries(jddvd_core PUBLIC ZLIB::ZLIB Threads::Threads PRIVATE jddvd_warnings)
 
 # ---------------------------------------------------------------------------
 # Engine executable.

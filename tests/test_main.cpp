@@ -15,6 +15,7 @@
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "frontend/Profile.hpp"
+#include "render/Rasterizer.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "game/Character.hpp"
 #include "formats/asura/Mesh.hpp"
@@ -329,6 +330,20 @@ void testChunkDecoders() {
         auto l = asura::decodeRSFL(chunkOf(store, "RSFL", 1, p));
         CHECK(l.entries.size() == 1 && l.fillBytes == 8);
     }
+    {   // SKYB v4: colour, float, 6 faces, name, flag; and the 48-byte empty form
+        auto f32 = [](Builder& b, float f) { std::uint32_t v; std::memcpy(&v, &f, 4); b.u32(v); };
+        Builder p; f32(p, 255); f32(p, 255); f32(p, 223); f32(p, 3.96f);
+        for (const char* s : {"dn", "rt", "bk", "lf", "ft", "up"}) p.raw(std::string("\\sky\\a_") + s + std::string(".tga\0\0\0", 7));
+        p.raw(std::string("a.bmp\0\0\0", 8)); p.u32(1);
+        auto k = asura::decodeSKYB(chunkOf(store, "SKYB", 4, p));
+        CHECK(k.colour[2] == 223.0f && k.faces[asura::SkyBox::Up] == "\\sky\\a_up.tga" && k.name == "a.bmp" && k.flag == 1 && !k.empty());
+        Builder e; for (int i = 0; i < 4; ++i) e.u32(0);
+        for (int i = 0; i < 7; ++i) e.u32(0);
+        e.u32(0);
+        CHECK(e.out.size() == 48);
+        auto z = asura::decodeSKYB(chunkOf(store, "SKYB", 4, e));
+        CHECK(z.empty() && z.name.empty() && z.flag == 0);
+    }
     {   // trailing bytes must be rejected
         Builder p; p.u32(1); p.u32(7); p.u32(99);
         bool threw = false;
@@ -424,6 +439,9 @@ void testProfile() {
     using frontend::Bind;
     auto bind = [](const frontend::Profile& x, Bind b) { return x.bindings[static_cast<std::size_t>(b)]; };
     CHECK(bind(p, Bind::Fire) == frontend::kMouseBase + 1 && bind(p, Bind::Forward) == 26 /* W */ && bind(p, Bind::Console) == 53);
+    // What the original's controls page shows with the defaults.
+    const frontend::Profile fresh;
+    CHECK(bind(fresh, Bind::Jump) == 44 /* Space */ && bind(fresh, Bind::Challenge) == 8 /* E */ && bind(fresh, Bind::Grenade) == 20 /* Q */);
     frontend::Profile two;
     two.resetBindings(frontend::KeyPreset::TwoButton);
     CHECK(bind(two, Bind::PrevAmmo) == 0 && bind(two, Bind::NextAmmo) == frontend::kMouseBase + 3 && bind(two, Bind::Melee) == 6 /* C */);
@@ -441,6 +459,80 @@ void testProfile() {
     CHECK(store.load(3)->name == "Rico");
     CHECK(store.remove(3) && store.lastUsed() == 0);
     stdfs::remove_all(dir);
+}
+
+void testRasterizer() {
+    using render::Vertex;
+    render::Rasterizer r;
+    r.resize(64, 64);
+    r.setProjection(32, 32, 32, 0.1f);
+    auto quad = [&](float z, float c, const render::Texture* t) {
+        // a square 2 units wide facing the camera at depth z, colour c
+        const Vertex a{-1, -1, z, 0, 1, c, c, c}, b{1, -1, z, 1, 1, c, c, c}, d{1, 1, z, 1, 0, c, c, c}, e{-1, 1, z, 0, 0, c, c, c};
+        r.draw(a, b, d, t);
+        r.draw(a, d, e, t);
+    };
+    // The nearer square wins whatever the order: a depth buffer, not a sort.
+    for (int order = 0; order < 2; ++order) {
+        r.clear(0xFF000000);
+        if (order == 0) { quad(4, 1.0f, nullptr); quad(2, 0.5f, nullptr); }
+        else { quad(2, 0.5f, nullptr); quad(4, 1.0f, nullptr); }
+        r.flush(1);
+        CHECK(r.pixels()[32 * 64 + 32] == 0xFF808080);
+        CHECK(std::fabs(r.depthAt(32, 32) - 0.5f) < 1e-4f);
+    }
+    // Cut-outs: a texture with holes lets the square behind show through.
+    // 8x8: red quarters top-left and bottom-right, holes in the others.
+    image::Image holes;
+    holes.width = holes.height = 8;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) {
+            const bool solid = (x < 4) == (y < 4);
+            for (std::uint8_t c : {std::uint8_t(solid ? 255 : 0), std::uint8_t(0), std::uint8_t(0), std::uint8_t(solid ? 255 : 0)}) holes.rgba.push_back(c);
+        }
+    const auto cut = render::makeTexture(holes);
+    image::Image gloss = holes;
+    for (std::size_t i = 3; i < gloss.rgba.size(); i += 4) gloss.rgba[i] = static_cast<std::uint8_t>(60 + i % 120); // soft alpha: a lighting mask
+    CHECK(cut.cutout && !render::makeTexture(gloss).cutout);
+    CHECK(cut.levels.size() == 4 && cut.levels[3].width == 1); // 8, 4, 2, 1
+    r.clear(0xFF000000);
+    quad(4, 1.0f, nullptr);
+    quad(2, 1.0f, &cut);
+    r.flush(1);
+    // the front square spans 16..48; its top-left quarter is red, its top-right a hole
+    CHECK(r.pixels()[22 * 64 + 22] == 0xFFFF0000 && r.pixels()[28 * 64 + 38] == 0xFFFFFFFF);
+    // Near clipping: a floor running from behind the camera to far ahead still draws ahead.
+    r.clear(0xFF000000);
+    r.draw({-5, -1, -5}, {5, -1, -5}, {5, -1, 50}, nullptr);
+    r.draw({-5, -1, -5}, {5, -1, 50}, {-5, -1, 50}, nullptr);
+    r.flush(1);
+    CHECK(r.pixels()[60 * 64 + 32] == 0xFFFFFFFF && r.pixels()[10 * 64 + 32] == 0xFF000000);
+    // Perspective-correct texturing: on a floor seen at an angle, the texel
+    // switch happens at the true middle in depth, not the middle on screen.
+    image::Image half;
+    half.width = 16;
+    half.height = 1;
+    for (int x = 0; x < 16; ++x)
+        for (std::uint8_t c : {std::uint8_t(x < 8 ? 255 : 0), std::uint8_t(x < 8 ? 255 : 0), std::uint8_t(255), std::uint8_t(255)}) half.rgba.push_back(c);
+    const auto ht = render::makeTexture(half);
+    r.clear(0xFF000000);
+    // u runs 0..1 from z = 1 to z = 3; u = 0.5 at z = 2, which projects to y = 32 + 1/2*32 = 48
+    r.draw({-4, -1, 1, 0, 0}, {4, -1, 1, 0, 0}, {4, -1, 3, 1, 0}, &ht);
+    r.draw({-4, -1, 1, 0, 0}, {4, -1, 3, 1, 0}, {-4, -1, 3, 1, 0}, &ht);
+    r.flush(1);
+    // (u from 0 at the front edge: white texels first, then blue)
+    CHECK(r.pixels()[52 * 64 + 32] == 0xFFFFFFFF && r.pixels()[44 * 64 + 32] == 0xFF0000FF);
+    // Threads change nothing.
+    std::vector<std::uint32_t> one;
+    for (int threads : {1, 4}) {
+        r.clear(0xFF000000);
+        quad(3, 0.8f, &cut);
+        r.draw({-5, -1, 1, 0, 0}, {5, -1, 1, 1, 0}, {5, -1, 9, 1, 1}, &ht);
+        r.flush(threads);
+        std::vector<std::uint32_t> img(r.pixels(), r.pixels() + 64 * 64);
+        if (threads == 1) one = img;
+        else CHECK(img == one);
+    }
 }
 
 void testMeshes() {
@@ -1076,6 +1168,7 @@ int main() {
         {"Font", testFont},
         {"StringTable", testStringTable},
         {"Profile", testProfile},
+        {"Rasterizer", testRasterizer},
         {"Meshes", testMeshes},
         {"CmpRoundTrip", testCmpRoundTrip},
         {"MultiMesh", testMultiMesh},

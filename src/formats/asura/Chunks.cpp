@@ -35,6 +35,25 @@ TextureNames decodeTEXT(const Chunk& c) {
     return out;
 }
 
+bool SkyBox::empty() const {
+    for (const auto& f : faces)
+        if (!f.empty()) return false;
+    return true;
+}
+
+SkyBox decodeSKYB(const Chunk& c) {
+    requireTag(c, "SKYB");
+    BinaryReader r(c.payload);
+    SkyBox out;
+    for (float& v : out.colour) v = r.f32();
+    out.unknown = r.f32();
+    for (auto& f : out.faces) f = r.cString(4);
+    out.name = r.cString(4);
+    out.flag = r.u32();
+    requireEnd(r, c);
+    return out;
+}
+
 namespace {
 void appendUtf8(std::string& out, char32_t cp) {
     if (cp < 0x80) out.push_back(static_cast<char>(cp));

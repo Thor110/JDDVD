@@ -21,7 +21,7 @@ constexpr std::uint32_t kLeft = kMouseBase + 1, kMiddle = kMouseBase + 2, kRight
 // The game's default tables, key for key (its codes are ASCII, Windows
 // virtual keys + 0x100 and DirectInput mouse buttons; here as SDL codes).
 // Slots 0..3 hold axis numbers, not keys. Slot 15 and slot 17 are both
-// Space in both tables, so one press of Space triggers both.
+// Space in both tables (17 is Jump).
 constexpr std::array<std::uint32_t, kBindCount> kThreeButton{
     2, 1, 0, 0,
     kLeft, kWheelUp, kWheelDown, sc::R, sc::One, sc::Two, kMiddle,
@@ -36,7 +36,7 @@ constexpr std::array<std::uint32_t, kBindCount> kTwoButton{
 constexpr const char* kBindNames[kBindCount] = {
     "Look up/down", "Look left/right", "Move", "Strafe",
     "Primary fire", "Prev ammo type", "Next ammo type", "Reload", "Weapon 1", "Weapon 2", "Toggle aim mode",
-    "Forward", "Backward", "Strafe left", "Strafe right", "Jump", "Crouch", "Challenge", "Grenade", "Action", "(slot 20)", "Melee",
+    "Forward", "Backward", "Strafe left", "Strafe right", "(slot 15)", "Crouch", "Jump", "Action", "Challenge", "Grenade", "Melee",
     "Pause", "Scores", "Talk", "Team talk", "Tell", "Drop weapon", "Toggle console"};
 
 bool parseBool(std::string_view v) { return v == "1" || v == "true" || v == "yes"; }

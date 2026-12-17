@@ -101,12 +101,50 @@ lists the float constants in the timer and movement code so we can find
 that tolerance. Our engine avoids the whole class of bug with fixed 1/60 s
 steps (see above).
 
-**A second lead (report 27).** The game's default key layouts put Space on
-two binding slots, 15 and 17. Slot 17 is the challenge shout: a press plays
-speech 0xBBA–0xBBC with a one-second cooldown (`FUN_004ad5a0`). So with the
-default keys every press of Space shouts, whether or not a jump happens.
-The "noise" players hear may be that shout, not a jump sound. See
-FRONTEND.md, "Default keys".
+**The jump, end to end (report 27 and the Ghidra export).**
+
+1. *Key press.* Jump is binding slot 17 (Space by default; the user saw it
+   on the original's controls page). `FUN_004ae5e0` reads it, and a press
+   plays one of `dredd_jump_1..3.wav` (speech 0xBBA–0xBBC, or the female
+   grunts 0xBC0–0xBC2 for Anderson) with a one-second cooldown. That is
+   the "noise": it plays on the key press, before anything checks whether
+   Dredd can jump.
+2. *Command packet.* `FUN_004ad5a0` turns the same press into bit 0x10 of a
+   button word (player controller +0x3C). The word builds up over frames
+   and is sent as one command every 1/30 s (timer +0x18 reset to 0.0333,
+   message 0x8017 in multiplayer, a local queue of at most 4 otherwise),
+   then cleared.
+3. *The jump itself.* When a command with bit 0x10 is applied,
+   `FUN_004c4c90` jumps only if the physics body's flags (+0x54) have bit 1
+   ("touched ground in this move") or bit 2 ("touched ground in the move
+   before"), and its own one-second cooldown has run out. The jump changes
+   the vertical velocity by 5 (float 0x5E4970; the physics y axis points
+   down) and restarts the cooldown.
+4. *The ground flags.* The character mover (`FUN_0040f870`) shifts bit 1
+   into bit 2 and clears bits 0–4 at the start of every move. It then
+   sweeps the body along this frame's displacement, in up to 10 slides.
+   `FUN_0040e110` sets bit 1 only when a slide actually hits a surface whose
+   normal has y < −0.458 (slopes up to about 63°; below −0.707 also sets
+   bit 3, "flat"); steeper hits set bit 4 ("wall"). If the frame's
+   displacement is exactly zero, there is no sweep and no contact at all.
+   With body flag 0x40 set, a second sweep 0.0201 down (0x3CA4A8C1)
+   catches the floor.
+
+So "on the ground" is not a state, it is "a sweep hit the floor in one of
+the last two moves". One move happens per rendered frame. **Most likely
+cause of the bug** (fits every report, not yet proven by stepping the
+code): the faster the frame rate, the smaller each frame's fall towards the
+floor, and the more moves can end without a recorded floor hit. If the
+two-move window is empty at the instant the 1/30 s command is applied, the
+jump is refused and the button word is cleared anyway; the grunt has
+already played. A frame cap makes every move fall far enough to hit the
+floor, which is why capping works around it. Still to find: the sweep's
+contact tolerance (in `FUN_0040e110` and its callers) that decides when a
+tiny move counts as a hit.
+
+Our engine avoids it by design: a fixed 1/60 s simulation step, a latched
+jump press that waits for the next step, and a ground state that comes from
+the collision result of that step (see "Timer" above).
 
 **Animation states.** The player's animation state names (PRIMARY STAND,
 WALK, RUN, ..., JUMP AIR) are looked up by name in a table (0x42D560); in

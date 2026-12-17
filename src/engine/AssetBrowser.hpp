@@ -15,6 +15,8 @@
 #include "engine/AudioMixer.hpp"
 #include "game/Character.hpp"
 #include "formats/image/Image.hpp"
+#include "frontend/Profile.hpp"
+#include "render/Rasterizer.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -63,6 +65,11 @@ public:
     // pan, nothing controllable (the menu background).
     bool showLevel(std::string_view level);
     [[nodiscard]] bool walking() const { return walk_; }
+    // In the game view, walk mode reads the keys, mouse sensitivity and
+    // invert from this profile (owned by the front end); null = browser keys.
+    void setControls(const frontend::Profile* profile) { controls_ = profile; }
+    // Game input while playing: mouse look and bound button presses.
+    void handleGameEvent(const SDL_Event& e);
 
 private:
     [[nodiscard]] const std::vector<const asura::ResourceEntry*>& list() const;
@@ -73,6 +80,7 @@ private:
     SDL_Texture* uploadTexture(const image::Image& img);
     void renderTexture(float w, float h, float top);
     void renderModel(float w, float h, float top);
+    void renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ, bool levelTextured);
     void frameGeometry();
     void loadLevel(const asura::ResourceEntry& emodEntry);
     void loadMaterialTextures();
@@ -114,6 +122,23 @@ private:
     float backdropYaw_ = 0.0f, backdropTime_ = 0.0f;
     std::array<float, 3> camPos_{};
     float camYaw_ = 0.0f, camPitch_ = 0.0f;
+    const frontend::Profile* controls_ = nullptr;
+    // Level view renderer: depth-buffered software rasterizer (F switches
+    // to the old painter's sort for comparison).
+    bool raster_ = true;
+    render::Rasterizer rasterizer_;
+    std::vector<render::Texture> rasterTextures_; // per material, alongside materialTextures_
+    SDL_Texture* rasterTarget_ = nullptr;
+    int rasterW_ = 0, rasterH_ = 0;
+    // The level's sky box (SKYB): one texture per face in SkyBox::Face order,
+    // drawn around the camera behind everything (raster renderer only).
+    std::array<render::Texture, 6> skyTextures_{};
+    bool sky_ = false, showSky_ = true;
+    std::string skyInfo_;
+    void loadSky(const std::filesystem::path& container);
+    void drawSky(float cosYaw, float sinYaw, float cosPitch, float sinPitch);
+    // Is the action bound to `slot` held (key or mouse button)?
+    [[nodiscard]] bool held(frontend::Bind slot) const;
     Uint64 lastFrameTicks_ = 0;
     void updateFlyCamera();
     std::array<float, 3> center_{};

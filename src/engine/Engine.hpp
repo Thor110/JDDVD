@@ -76,6 +76,8 @@ private:
     void initFrontEnd();
     void applyVideo(const frontend::Profile& p);
     void frontEndFrame(double frameTime);
+    // The profile's pause key (Esc by default).
+    [[nodiscard]] SDL_Scancode pauseKey() const;
     std::string script_;      // config_.startKeys for the front end
     double scriptTimer_ = 0;
     bool screenshotReady_ = true;

@@ -69,6 +69,24 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `PCLT` | 1 | 1 | ? |
 | `hobo`, `objs`, `npct` | 22 / 24 / 1 | | ? (lower-case tags) |
 
+### Sky box (SKYB v4) — `decodeSKYB` in `src/formats/asura/Chunks.cpp`
+
+One per level (38/38). Layout from the report 27 hex dumps; the sizes of
+ar_01 (304 bytes) and ar_02 (328) match it exactly, and 5 levels carry the
+48-byte form with every string empty (no sky).
+
+| Offset | Field |
+|---|---|
+| 0x00 | f32 r, g, b, 0..255 (255 255 223 on ar_01): probably a sun or fog colour |
+| 0x0C | f32, 0..5.4: unknown |
+| 0x10 | 6 x cstring padded to 4: face textures, stored in the order dn, rt, bk, lf, ft, up (by their `_dn` .. `_up` suffixes on ar_01; ar_02 uses mega0005, 0000, 0002, 0001, 0003, 0004) |
+| … | cstring padded to 4: a .bmp name (`dm_wall_sky.bmp`) |
+| … | u32 flag (1 on both samples) |
+
+The engine draws the six faces as a cube around the eye. Which way each face
+is turned is a guess (Quake-style naming, +z forward, +y up) until a
+screenshot from the original says otherwise.
+
 ### RSCF resources (confirmed, GOG 2.0.0.11: 8805/8805 chunks)
 
 ```

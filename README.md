@@ -104,6 +104,10 @@ This starts the game's front end: the title screen, then the profile page
 (first run) or the main menu. Arrow keys or the mouse move, Enter selects,
 Esc goes back. Single player → Story or Arcade → a chapter and difficulty
 loads that level in walk mode; Esc in the level opens the pause menu.
+In a level the mouse looks around (it is captured while you play) and the
+keys follow your profile's bindings: by default W/S/A/D move and strafe,
+Space jumps, with the sensitivity and invert settings from Options →
+Controls.
 Options → Adjust audio/video sets the resolution and full screen (then
 Accept changes); Alt+Enter switches full screen at any time.
 Settings and key bindings are saved per profile in your user settings folder
@@ -124,7 +128,10 @@ placeholder test scene (A/D move, Space jump). Other modes:
   colour per object) and M tries the level's next texture list. X shows
   the level's environment-effect points (esfx), where it has any (SP_06,
   SP_08, SP_11). B cycles the
-  lighting (off, as stored, doubled). H plays the level's ambient sound
+  lighting (off, as stored, doubled). With the fly camera or walking, the
+  level is drawn by the engine's own depth-buffered renderer, with the
+  level's sky box behind it (K hides the sky, F switches to the old
+  painter's sort for comparison). H plays the level's ambient sound
   emitters (yellow markers), louder as the camera gets closer. G switches to a fly camera: W/S/A/D
   move, Space/C up and down, I/J/K/L look, Shift for speed; G again returns
   to orbiting. P walks the level as a player (1.8 units tall): W/A/S/D

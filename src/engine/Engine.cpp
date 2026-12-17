@@ -117,6 +117,7 @@ void Engine::initFrontEnd() {
     };
     hooks.applyVideo = [this](const frontend::Profile& p) { applyVideo(p); };
     frontend_ = std::make_unique<frontend::FrontEnd>(window_, renderer_, index_, data_->root, profiles, std::move(hooks));
+    browser_->setControls(&frontend_->profile());
     log::info("profiles: {}", profiles.string());
     SDL_SetRenderLogicalPresentation(renderer_, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
     SDL_SetWindowTitle(window_, "Judge Dredd: Dredd vs Death (JDDVD)");
@@ -139,7 +140,15 @@ void Engine::applyVideo(const frontend::Profile& p) {
     }
 }
 
+SDL_Scancode Engine::pauseKey() const {
+    const auto code = frontend_->profile().bindings[static_cast<std::size_t>(frontend::Bind::Pause)];
+    return code > 0 && code < SDL_SCANCODE_COUNT ? static_cast<SDL_Scancode>(code) : SDL_SCANCODE_ESCAPE;
+}
+
 void Engine::frontEndFrame(double frameTime) {
+    // The mouse belongs to the game while playing, to the menus otherwise.
+    const bool capture = frontend_->inGame() && !frontend_->paused() && config_.screenshot.empty();
+    if (capture != SDL_GetWindowRelativeMouseMode(window_)) SDL_SetWindowRelativeMouseMode(window_, capture);
     // scripted keys (tests and bug reports)
     if (!script_.empty()) {
         // wait until the front end is idle, so no key lands mid-transition
@@ -177,7 +186,7 @@ void Engine::frontEndFrame(double frameTime) {
                 }
             }
             if (frontend_->wantsInput()) frontend_->handleEvent(e);
-            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) frontend_->openPause();
+            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == pauseKey()) frontend_->openPause();
             if (e.type == SDL_EVENT_TEXT_INPUT) SDL_free(const_cast<char*>(e.text.text));
         }
     } else if (!screenshotReady_) {
@@ -211,8 +220,8 @@ int Engine::run() {
             }
             if (frontend_) {
                 if (frontend_->wantsInput()) frontend_->handleEvent(e);
-                else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) frontend_->openPause();
-                else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_SPACE) browser_->handleKey(e.key.key, e.key.repeat);
+                else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == pauseKey()) frontend_->openPause();
+                else browser_->handleGameEvent(e);
             } else if (browser_ && e.type == SDL_EVENT_KEY_DOWN) {
                 browser_->handleKey(e.key.key, e.key.repeat);
             }

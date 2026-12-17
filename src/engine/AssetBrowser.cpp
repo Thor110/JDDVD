@@ -7,6 +7,7 @@
 
 #include <utility>
 #include <algorithm>
+#include <thread>
 #include <cmath>
 #include <format>
 #include <functional>
@@ -54,6 +55,7 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
 
 AssetBrowser::~AssetBrowser() {
     clearLoaded();
+    if (rasterTarget_) SDL_DestroyTexture(rasterTarget_);
     mixer_.reset();
     if (stream_) SDL_DestroyAudioStream(stream_);
 }
@@ -80,6 +82,9 @@ void AssetBrowser::clearLoaded() {
     triangleMaterials_.clear();
     textLists_.clear();
     levelInfo_.clear();
+    skyTextures_ = {};
+    sky_ = false;
+    skyInfo_.clear();
     positions_.clear();
     uvs_.clear();
     triangles_.clear();
@@ -162,6 +167,7 @@ void AssetBrowser::clearMaterialTextures() {
     for (auto* t : materialTextures_)
         if (t) SDL_DestroyTexture(t);
     materialTextures_.clear();
+    rasterTextures_.clear();
 }
 
 void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
@@ -326,6 +332,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
     loadLevelSounds(emodEntry.container);
     loadLevelEntities(emodEntry.container);
+    loadSky(emodEntry.container);
     const auto envs = index_.chunksIn(emodEntry.container, "Env");
     std::string envError;
     if (!showStructure_ && !envs.empty()) {
@@ -377,6 +384,75 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     frameGeometry();
 }
 
+void AssetBrowser::loadSky(const std::filesystem::path& container) {
+    const auto chunks = index_.chunksIn(container, "SKYB");
+    if (chunks.empty()) { skyInfo_ = "no sky"; return; }
+    asura::SkyBox sky;
+    try {
+        auto data = asura::ResourceIndex::readData(*chunks.front());
+        if (!data) return;
+        asura::Chunk c;
+        c.tag = {'S', 'K', 'Y', 'B'};
+        c.version = chunks.front()->chunkVersion;
+        c.payload = *data;
+        sky = asura::decodeSKYB(c);
+    } catch (const std::exception& ex) {
+        skyInfo_ = std::string("sky: ") + ex.what();
+        return;
+    }
+    if (sky.empty()) { skyInfo_ = "sky: none in this level"; return; }
+    int found = 0;
+    for (int f = 0; f < asura::SkyBox::FaceCount; ++f) {
+        const auto* e = index_.find(sky.faces[f]);
+        if (!e) continue;
+        if (auto data = asura::ResourceIndex::readData(*e)) {
+            try {
+                skyTextures_[static_cast<std::size_t>(f)] = render::makeTexture(image::decodeAuto(*data));
+                ++found;
+            } catch (const std::exception&) {}
+        }
+    }
+    sky_ = found > 0;
+    skyInfo_ = std::format("sky {}: {}/6 faces", sky.name, found);
+}
+
+// The sky cube, centred on the eye (rotation only), far enough out that all
+// level geometry is nearer. Face frames assume the Quake/Half-Life naming
+// with +z forward, +x right, +y up; corners are given as the viewer sees the
+// face from inside: centre, right, up. Unconfirmed against the original.
+void AssetBrowser::drawSky(float cy, float sy, float cp, float sp) {
+    struct Frame { float c[3], r[3], u[3]; };
+    static constexpr Frame kFrames[asura::SkyBox::FaceCount] = {
+        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},  // dn: top edge meets ft
+        {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  // rt
+        {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}}, // bk
+        {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},  // lf
+        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},   // ft
+        {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},  // up: bottom edge meets ft
+    };
+    constexpr float kSize = 1.0e5f;
+    auto toView = [&](float x, float y, float z) -> std::array<float, 3> {
+        const float rx = x * cy - z * sy, rz = x * sy + z * cy;
+        return {rx, y * cp - rz * sp, y * sp + rz * cp};
+    };
+    for (std::size_t f = 0; f < skyTextures_.size(); ++f) {
+        const auto& tex = skyTextures_[f];
+        if (tex.width == 0) continue;
+        const auto& fr = kFrames[f];
+        render::Vertex q[4];
+        // top-left, top-right, bottom-right, bottom-left
+        const float su[4] = {-1, 1, 1, -1}, sv[4] = {1, 1, -1, -1};
+        for (int k = 0; k < 4; ++k) {
+            float p[3];
+            for (int i = 0; i < 3; ++i) p[i] = (fr.c[i] + su[k] * fr.r[i] + sv[k] * fr.u[i]) * kSize;
+            const auto v = toView(p[0], p[1], p[2]);
+            q[k] = {v[0], v[1], v[2], su[k] < 0 ? 0.0f : 1.0f, sv[k] > 0 ? 0.0f : 1.0f, 1, 1, 1};
+        }
+        rasterizer_.draw(q[0], q[1], q[2], &tex);
+        rasterizer_.draw(q[0], q[2], q[3], &tex);
+    }
+}
+
 // Material index -> texture: the material indexes the level's longest TEXT
 // list (to be confirmed visually); M cycles through the other lists.
 void AssetBrowser::loadMaterialTextures() {
@@ -405,12 +481,15 @@ void AssetBrowser::loadMaterialTextures() {
     const auto& names = lists[textChoice_];
     std::size_t found = 0;
     materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
+    rasterTextures_.assign(materialTextures_.size(), render::Texture{});
     for (std::size_t m = 0; m < materialTextures_.size() && m < names.size(); ++m) {
         const auto* e = index_.find(names[m]);
         if (!e) continue;
         if (auto data = asura::ResourceIndex::readData(*e)) {
             try {
-                materialTextures_[m] = uploadTexture(image::decodeAuto(*data));
+                const auto img = image::decodeAuto(*data);
+                materialTextures_[m] = uploadTexture(img);
+                rasterTextures_[m] = render::makeTexture(img);
                 ++found;
             } catch (const std::exception&) {}
         }
@@ -458,9 +537,16 @@ void AssetBrowser::updateFlyCamera() {
     if (k[SDL_SCANCODE_I]) camPitch_ = std::min(camPitch_ + turn, 1.5f);
     if (k[SDL_SCANCODE_K]) camPitch_ = std::max(camPitch_ - turn, -1.5f);
     if (walk_) {
-        walkInput_.forward = (k[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_S] ? 1.0f : 0.0f);
-        walkInput_.strafe = (k[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_A] ? 1.0f : 0.0f);
-        walkInput_.run = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
+        if (gameView_ && controls_) {
+            using frontend::Bind;
+            walkInput_.forward = (held(Bind::Forward) ? 1.0f : 0.0f) - (held(Bind::Backward) ? 1.0f : 0.0f);
+            walkInput_.strafe = (held(Bind::StrafeRight) ? 1.0f : 0.0f) - (held(Bind::StrafeLeft) ? 1.0f : 0.0f);
+            walkInput_.run = true; // the game has no run key
+        } else {
+            walkInput_.forward = (k[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_S] ? 1.0f : 0.0f);
+            walkInput_.strafe = (k[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_A] ? 1.0f : 0.0f);
+            walkInput_.run = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
+        }
         walkInput_.yaw = camYaw_;
         constexpr double kStep = 1.0 / 60.0;
         walkAccum_ += dt;
@@ -484,6 +570,35 @@ void AssetBrowser::updateFlyCamera() {
     if (k[SDL_SCANCODE_A]) move(-rx, 0, -rz);
     if (k[SDL_SCANCODE_SPACE]) move(0, 1, 0);
     if (k[SDL_SCANCODE_C]) move(0, -1, 0);
+}
+
+bool AssetBrowser::held(frontend::Bind slot) const {
+    if (!controls_) return false;
+    const std::uint32_t code = controls_->bindings[static_cast<std::size_t>(slot)];
+    if (code == 0) return false;
+    if (code >= frontend::kMouseBase && code < frontend::kMouseBase + 8)
+        return (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_MASK(code - frontend::kMouseBase)) != 0;
+    if (code >= SDL_SCANCODE_COUNT) return false; // the wheel is never held
+    return SDL_GetKeyboardState(nullptr)[code];
+}
+
+void AssetBrowser::handleGameEvent(const SDL_Event& e) {
+    if (!controls_ || !walk_) return;
+    // Mouse look: the game turns by mouse movement times its sensitivity
+    // (FUN_004ad5a0; profile +0x84 across, +0x80 up/down, invert +0x7C).
+    constexpr float kRadiansPerPixel = 0.0025f; // ours: the game's mouse scale is not known yet
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        camYaw_ += e.motion.xrel * kRadiansPerPixel * controls_->mouseSensitivityX;
+        const float dy = e.motion.yrel * kRadiansPerPixel * controls_->mouseSensitivityY;
+        camPitch_ = std::clamp(camPitch_ + (controls_->invertMouse ? dy : -dy), -1.5f, 1.5f); // the game clamps at 1.5
+        return;
+    }
+    std::uint32_t code = 0;
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) code = static_cast<std::uint32_t>(e.key.scancode);
+    else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) code = frontend::kMouseBase + e.button.button;
+    else if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) code = e.wheel.y > 0 ? frontend::kWheelUp : frontend::kWheelDown;
+    if (code == 0) return;
+    if (code == controls_->bindings[static_cast<std::size_t>(frontend::Bind::Jump)]) walkInput_.jump = true; // latched
 }
 
 void AssetBrowser::toggleWalk() {
@@ -673,6 +788,10 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
                 else stopAmbience();
             }
             break;
+        case SDLK_F:
+            raster_ = !raster_;
+            status_ = raster_ ? "renderer: depth buffer" : "renderer: painter's sort (old)";
+            break;
         case SDLK_SPACE:
             if (walk_ && !repeat) walkInput_.jump = true; // latched until a simulation step uses it
             if (mode_ == Mode::Sounds) playCurrent();
@@ -687,6 +806,7 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
         case SDLK_U: if (mode_ == Mode::Levels) gotoNextEntity(); break;
         case SDLK_O: if (mode_ == Mode::Levels) gotoNextStart(); break;
         case SDLK_K:
+            if (mode_ == Mode::Levels) { showSky_ = !showSky_; status_ = showSky_ ? "sky on" : "sky off"; }
             if (mode_ == Mode::Animations) animPacking_ = (animPacking_ + 1) % asura::rotationPackings().size();
             break;
         case SDLK_P:
@@ -766,6 +886,11 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         if (perspective) return {ox + v[0] / v[2] * focal, oy - v[1] / v[2] * focal};
         return {ox + v[0] * scale, oy - v[1] * scale};
     };
+    const bool levelTextured = useTexture_ && !materialTextures_.empty();
+    const bool textured = levelTextured || (useTexture_ && modelTexture_ && triangleColors_.empty());
+    if (perspective && raster_) {
+        renderRaster(view, w, h, top, focal, nearZ, levelTextured);
+    } else {
     std::vector<std::size_t> order;
     order.reserve(triangles_.size());
     for (std::size_t t = 0; t < triangles_.size(); ++t) {
@@ -781,8 +906,6 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     };
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return depth(a) > depth(b); });
 
-    const bool levelTextured = useTexture_ && !materialTextures_.empty();
-    const bool textured = levelTextured || (useTexture_ && modelTexture_ && triangleColors_.empty());
     SDL_Texture* batchTexture = nullptr;
     scratch_.clear();
     scratch_.reserve(order.size() * 3);
@@ -867,6 +990,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
             for (const auto* q : {&out[0], &out[i], &out[i + 1]}) scratch_.push_back(SDL_Vertex{project(q->v), q->c, q->uv});
     }
     flush();
+    } // painter's sort
 
     // A level-space point on screen, or false when behind the fly camera.
     auto toScreen = [&](const std::array<float, 3>& p, SDL_FPoint& q) {
@@ -950,6 +1074,61 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     }
 }
 
+// The level through the depth-buffered rasterizer: at most 720 lines
+// (scaled up to the window), every core drawing its share of the rows.
+void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ,
+                                bool levelTextured) {
+    const float areaH = h - top - 16; // as renderModel lays out the view
+    const float s = std::min(1.0f, 720.0f / std::max(areaH, 1.0f));
+    const int rw = std::max(1, static_cast<int>(w * s)), rh = std::max(1, static_cast<int>(areaH * s));
+    if (rw != rasterW_ || rh != rasterH_ || !rasterTarget_) {
+        if (rasterTarget_) SDL_DestroyTexture(rasterTarget_);
+        rasterTarget_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, rw, rh);
+        rasterW_ = rw;
+        rasterH_ = rh;
+        rasterizer_.resize(rw, rh);
+    }
+    if (!rasterTarget_) return;
+    // the same projection as the painter's path, scaled to the target
+    const float oy = top + (h - top - 16) / 2;
+    rasterizer_.setProjection(focal * s, static_cast<float>(rw) / 2, (oy - top) * s, nearZ);
+    rasterizer_.clear(gameView_ ? 0xFF000000u : 0xFF28282Eu);
+    if (sky_ && showSky_ && !zUp_)
+        drawSky(std::cos(camYaw_), std::sin(camYaw_), std::cos(camPitch_), std::sin(camPitch_));
+    for (std::size_t t = 0; t < triangles_.size(); ++t) {
+        const auto& tri = triangles_[t];
+        const render::Texture* tex = nullptr;
+        if (levelTextured) {
+            const auto m = triangleMaterials_[t];
+            if (m < rasterTextures_.size() && rasterTextures_[m].width > 0) tex = &rasterTextures_[m];
+        }
+        render::Vertex c[3];
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto idx = tri[k];
+            const auto& v = view[idx];
+            const auto& uv = uvs_[idx];
+            float r = 1, g = 1, b = 1;
+            if (!vertexColours_.empty() && lighting_ != 0) {
+                // baked vertex lighting, as stored or doubled; grey base when untextured
+                const auto& vc = vertexColours_[idx];
+                const float f = (tex ? 1.0f : 0.7f) * (lighting_ == 2 ? 2.0f : 1.0f);
+                r = std::min(2.0f, vc.r * f);
+                g = std::min(2.0f, vc.g * f);
+                b = std::min(2.0f, vc.b * f);
+            } else if (!tex) {
+                r = 0.55f; g = 0.62f; b = 0.72f;
+            }
+            c[k] = {v[0], v[1], v[2], uv[0], flipV_ ? 1.0f - uv[1] : uv[1], r, g, b};
+        }
+        rasterizer_.draw(c[0], c[1], c[2], tex);
+    }
+    static const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    rasterizer_.flush(threads);
+    SDL_UpdateTexture(rasterTarget_, nullptr, rasterizer_.pixels(), rw * 4);
+    const SDL_FRect dst{0, top, w, areaH};
+    SDL_RenderTexture(renderer_, rasterTarget_, nullptr, &dst);
+}
+
 void AssetBrowser::render(float w, float h) {
     SDL_SetRenderDrawColor(renderer_, 40, 40, 46, 255);
     SDL_RenderClear(renderer_);
@@ -993,7 +1172,7 @@ void AssetBrowser::render(float w, float h) {
                        : mode_ == Mode::Levels
                            ? (walk_ ? "  WALK: WASD move  Space jump  Shift run  IJKL look  P fly  H sound  X effects"
                               : fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  P walk  G orbit  H sound  X effects  B light  E/T/M as orbit"
-                                   : "  G fly  H sound  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
+                                   : "  G fly  H sound  K sky  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
                        : mode_ == Mode::Animations ? "  Space play  ,/. frame  N/P next playable  K packing  B bind  R spin  WASD  +/-"
                            : "";
     if (items.empty()) {
@@ -1025,8 +1204,8 @@ void AssetBrowser::render(float w, float h) {
     SDL_RenderDebugText(renderer_, 8, 32, detail.c_str());
     if (mode_ == Mode::Levels) {
         static const char* lightNames[] = {"off", "as stored", "doubled"};
-        const auto line = std::format("{}{}light {}{}", levelInfo_, levelInfo_.empty() ? "" : "  |  ", lightNames[lighting_],
-                                      fly_ ? "  |  fly camera" : "");
+        const auto line = std::format("{}{}light {}{}{}{}", levelInfo_, levelInfo_.empty() ? "" : "  |  ", lightNames[lighting_],
+                                      fly_ ? "  |  fly camera" : "", skyInfo_.empty() ? "" : "  |  ", skyInfo_);
         SDL_RenderDebugText(renderer_, 8, 44, line.c_str());
         if (!soundInfo_.empty()) {
             const auto snd = soundInfo_ + (ambience_ ? "  [H: playing]" : "  [H: play]");

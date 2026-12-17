@@ -533,6 +533,7 @@ int cmdValidate(const stdfs::path& root) {
     std::map<std::string, int> animTrailing;
     std::size_t soundNames = 0, emitters = 0;
 
+    std::vector<std::string> skyNotes;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
             const auto tag = c.tagString();
@@ -540,6 +541,14 @@ int cmdValidate(const stdfs::path& root) {
             bool known = true;
             try {
                 if (tag == "TEXT") (void)asura::decodeTEXT(c);
+                else if (tag == "SKYB") {
+                    const auto sky = asura::decodeSKYB(c);
+                    std::string n = std::format("{}: colour {:.0f} {:.0f} {:.0f}, unknown {:.4g}, flag {}, name '{}'",
+                                                path.filename().string(), sky.colour[0], sky.colour[1], sky.colour[2], sky.unknown,
+                                                sky.flag, sky.name);
+                    for (const auto& f : sky.faces) n += "\n        " + (f.empty() ? std::string("(none)") : f);
+                    skyNotes.push_back(std::move(n));
+                }
                 else if (tag == "TXFL") (void)asura::decodeTXFL(c);
                 else if (tag == "MTRL") (void)asura::decodeMTRL(c);
                 else if (tag == "HSBB") (void)asura::decodeHSBB(c);
@@ -636,6 +645,10 @@ int cmdValidate(const stdfs::path& root) {
     for (const auto& [key, r] : results) {
         print(std::format("{:<10} {:>6} ok {:>6} fail{}\n", key, r.ok, r.fail, r.fail ? "  <-- layout wrong for some" : ""));
         for (const auto& ex : r.examples) print("    " + ex + "\n");
+    }
+    if (!skyNotes.empty()) {
+        print("  Sky boxes (SKYB; faces in stored order, expected dn rt bk lf ft up):\n");
+        for (const auto& n : skyNotes) print("    " + n + "\n");
     }
     print(std::format("\ntexture resources decoded: {} ok, {} failed\n", texOk, texFail));
     for (const auto& e : texErrors) print("    " + e + "\n");

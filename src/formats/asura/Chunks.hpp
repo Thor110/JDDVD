@@ -20,6 +20,10 @@
 //            the game's string table (Misc/English.asr etc.); menus and the HUD
 //            refer to strings by index (Dredd.exe 0x438DD0 reads, 0x403680 gets)
 //   RSFL v1  u32 count; count x {cstring (pad 4), u32, u32, u32}  (fits 136/140)
+//   SKYB v4  f32 r, g, b (0..255); f32 unknown; 6 x cstring (pad 4) cube faces
+//            in the order dn, rt, bk, lf, ft, up (by the _dn/_rt/.. suffixes);
+//            cstring (pad 4) .bmp name; u32 flag. Sizes fit ar_01 (304) and
+//            ar_02 (328); 5 of 38 levels have every string empty (48 bytes).
 
 #include "formats/asura/AsuraArchive.hpp"
 
@@ -71,6 +75,18 @@ struct Font {
 
 // Localised strings, indexed by the ids the game's code uses. Stored as
 // UTF-16 in the file; kept here as UTF-8.
+// A level's sky box. Face names are texture paths such as
+// "\\environments\\dm_wall\\sky\\demo_b_dn.tga"; empty when the level has none.
+struct SkyBox {
+    enum Face { Down, Right, Back, Left, Front, Up, FaceCount };
+    float colour[3] = {0, 0, 0}; // 0..255, probably the clear/fog colour
+    float unknown = 0;           // 0..5.4; maybe a rotation speed
+    std::string faces[FaceCount];
+    std::string name;            // e.g. "dm_wall_sky.bmp"
+    std::uint32_t flag = 0;
+    bool empty() const;
+};
+
 struct StringTable {
     std::vector<std::string> strings;
     [[nodiscard]] const std::string& get(std::size_t id) const;
@@ -83,5 +99,6 @@ TextureFlags decodeTXFL(const Chunk& c);
 Materials decodeMTRL(const Chunk& c);
 HierarchyBounds decodeHSBB(const Chunk& c);
 ResourceList decodeRSFL(const Chunk& c);
+SkyBox decodeSKYB(const Chunk& c);
 
 } // namespace jddvd::asura

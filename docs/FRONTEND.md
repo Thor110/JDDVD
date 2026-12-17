@@ -66,12 +66,12 @@ AZERTY ones follow at 0x5F7828). Slots 0–3 are axes (2 1 0 0).
 | 8, 9 | 1, 2 | 1, 2 | Weapon 1, Weapon 2 |
 | 10 | middle mouse | Q | Toggle aim mode |
 | 11–14 | W S A D | W S A D | Forward, Backward, Strafe left, Strafe right |
-| 15 | Space | Space | Jump (not confirmed) |
+| 15 | Space | Space | no row found yet |
 | 16 | Shift | Shift | Crouch |
-| 17 | Space | Space | Challenge (confirmed: see below) |
-| 18 | F | F | Grenade (not confirmed) |
-| 19 | E | E | Action |
-| 20 | Q | Caps Lock | no row found yet |
+| 17 | Space | Space | Jump |
+| 18 | F | F | Action |
+| 19 | E | E | Challenge |
+| 20 | Q | Caps Lock | Grenade |
 | 21 | right mouse | C | Melee |
 | 22, 23 | Esc, Tab | Esc, Tab | pause, scores (no row) |
 | 24–26 | T, Y, U | T, Y, U | Talk, Team talk, Tell |
@@ -79,18 +79,22 @@ AZERTY ones follow at 0x5F7828). Slots 0–3 are axes (2 1 0 0).
 | 28 | ` | ` | Toggle console |
 
 The code that ties each row of 0x6141B8 to its slot runs at start-up and is
-not in the Ghidra export. The next report lists every store into the
-tables, which should settle the "not confirmed" rows.
+not in the Ghidra export. The rows above are matched by what the original's
+controls page shows with the default keys (Jump Space, Challenge E, Grenade
+Q, seen by the user) and by the code that reads each slot in
+`FUN_004ad5a0`:
 
-**Space is bound twice.** In `FUN_004ad5a0` (Ghidra line ~135897), a press
-of slot 17 plays one of the speech lines 0xBBA–0xBBC (0xBC0–0xBC2 in
-another state), at most once a second: Dredd's challenge shout. Both default
-layouts put Space on slot 17 *and* on slot 15. Slot 18 (F) calls
-`FUN_004ab6f0`, which works out a direction from the view angles (a throw).
-So with the defaults, every press of Space shouts, which matches "the jump
-key makes a noise". Why the jump itself fails is the frame-rate bug; our
-key rebinding clears a key from its old action, so the same key can't be on
-two actions.
+- slot 17 (Jump): a press plays speech 0xBBA–0xBBC (0xBC0–0xBC2 in another
+  state), at most once a second (Ghidra line ~135897). These are Dredd's
+  jump grunts: the "noise" of the jump bug.
+- slot 18 (Action): calls `FUN_004ab6f0`, which works out a direction from
+  the view angles (use what you look at; respawn request in multiplayer).
+- slot 19 (Challenge): starts a target search (`FUN_0051eb90`) in single
+  player.
+- slot 20 (Grenade): held; asks the weapon (virtual call +0x1C).
+
+The next report lists every store into the tables, which should confirm the
+rest.
 
 ## Provisional
 
@@ -108,6 +112,17 @@ two actions.
 - **Arcade levels**: which `ar_NN` file goes with each level number of the
   arcade table is not confirmed.
 - The defaults of Auto aim and the GameSpy row are not known; ours are off.
+- **In-game controls**: walk mode reads the profile's bindings for move,
+  strafe and jump (keys, mouse buttons or the wheel), and run is always on
+  for now. Mouse look turns 0.0025 rad per pixel times the sensitivity
+  setting (our scale; the original multiplies a DirectInput axis by
+  2 x frame time x sensitivity), honours Invert up/down, and clamps pitch
+  to ±1.5 rad as the original does. The mouse is captured (relative mode)
+  while a level is playing and released in menus and the pause page.
+  Crouch, Action, Challenge, Grenade and the weapon keys have no gameplay
+  behind them yet.
+- **Alt+Enter** switches full screen anywhere; the Audio/Video page's
+  Full screen row is our addition (the original only lists resolutions).
 
 ## Appendix A: menu behaviour notes
 

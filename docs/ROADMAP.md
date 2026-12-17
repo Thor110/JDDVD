@@ -15,8 +15,13 @@
    a fly camera (G); E switches to the EMOD structure. Collision hulls (SHAP)
    811/811. EMOD 38/38 and the texture mapping are confirmed. Skeletons
    decode on all 469. Animations (HCAN) decode on all 1801, rotations
-   confirmed on the walk cycle. Next: a real 3D renderer (SDL3 GPU) with a
-   depth buffer in place of the painter's sort.
+   confirmed on the walk cycle. The level view now uses our own
+   depth-buffered software rasterizer (`src/render/Rasterizer`):
+   perspective-correct, near-clipped, mipmapped and bilinear, alpha-tested
+   cut-outs, multithreaded; F switches back to the old painter's sort. The
+   level's sky box (SKYB) is decoded and drawn behind it (K toggles); the
+   face orientation still needs checking against the original. Later: move
+   the rasterizer onto the SDL3 GPU API once the look is settled.
 6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters
    (PHON/SNDN) in the browser (H). A Bink audio decoder (checked against
    ffmpeg on synthetic files) plays the music and cutscene speech from the
@@ -49,6 +54,9 @@
    game's own string table, fonts, sprites and sounds. Next: the report's
    front-end section gives the exact row labels, default keys and layout
    constants; then save games, credits, splash screens and multiplayer setup.
+   Report 27 gave the row labels and default keys (both presets), and the
+   in-game controls now use the profile's bindings, mouse look (captured
+   while playing) and sensitivities.
 
 ## Rules
 

@@ -24,9 +24,10 @@ namespace jddvd::frontend {
 enum class Bind : int {
     LookY = 0, LookX, MoveAxis, StrafeAxis,
     Fire = 4, PrevAmmo, NextAmmo, Reload, Weapon1, Weapon2, ToggleAim,
-    // Slot 17 is confirmed (the challenge shout); Jump on 15 and Grenade on
-    // 18 are matched from the default keys and are not confirmed yet.
-    Forward, Backward, StrafeLeft, StrafeRight, Jump, Crouch, Challenge, Grenade, Action, Slot20, Melee,
+    // Rows matched by the keys the original's controls page shows (Jump
+    // Space, Challenge E, Grenade Q) and by the code that reads each slot.
+    // Slot 15 is also Space by default; what reads it is not found yet.
+    Forward, Backward, StrafeLeft, StrafeRight, Slot15, Crouch, Jump, Action, Challenge, Grenade, Melee,
     Pause, Scores, Talk, TeamTalk, Tell, DropWeapon, Console,
     Count
 };
