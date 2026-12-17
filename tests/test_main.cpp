@@ -685,13 +685,13 @@ void testMeshes() {
         putF(s, static_cast<float>(v)); putF(s, 0); putF(s, 0);  // pos
         putF(s, 0); putF(s, 0); putF(s, 1);                       // normal
         putF(s, 0.5f); putF(s, 0.25f);                            // uv
-        putF(s, 30); putF(s, 27); putF(s, 0); putF(s, 0);         // bones
+        putF(s, 30); putF(s, 27); putF(s, 0); putF(s, 0);         // bones x 3 (register offsets)
         putF(s, 0.75f); putF(s, 0.25f); putF(s, 0); putF(s, 0);   // weights
     }
     putU16(s, 0); putU16(s, 1); putU16(s, 2);
     auto m = asura::decodeMesh(asura::kMeshIdSkinned, s.out);
     CHECK(m.kind == asura::Mesh::Kind::Skinned && m.name == "body");
-    CHECK(m.vertices.size() == 3 && m.vertices[2].pos[0] == 2.0f && m.vertices[0].bones[1] == 27.0f);
+    CHECK(m.vertices.size() == 3 && m.vertices[2].pos[0] == 2.0f && m.vertices[0].bones[1] == 9.0f && m.vertices[0].bones[0] == 10.0f);
     CHECK(m.triangles().size() == 1 && m.trailingBytes == 0);
 
     // Rigid with 8 trailing bytes, strip of 4 indices with one degenerate.

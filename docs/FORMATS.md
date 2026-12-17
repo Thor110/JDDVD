@@ -128,6 +128,16 @@ vertex[vertexCount]         // 64 bytes: pos f32x3, normal f32x3, uv f32x2,
 u16 indices[indexCount]     // one triangle strip; repeated indices = restart
 ```
 
+The bone values are not bone numbers but vertex-shader constant offsets: 3 x
+the bone number. The game's skinning shader (its text is in the executable,
+listed by the report) does `mov a0.x, v3.x` then `dp4 r1.x, c[a0.x+9], r0`
+and the next two rows: each bone matrix is three 4-float rows from c9, and
+the vertex's bone value picks the first row. Report 34 agrees on every one
+of the 80 skinned models: the largest value is 3 x (bones - 1) (78 with 27
+bones, 75 with 26, 66 with 23, 39 with 14). `decodeMesh` divides by 3; the
+report's "character animation" section counts any value that is not a
+multiple of 3.
+
 Rigid (id 2): the same, but a u32 hash replaces the name and vertices are 32
 bytes (pos, normal, uv). **806/806 decode**; 243 end exactly, 563 have 8
 trailing bytes (the next report dumps one whole). The hash matches a `SHAP`

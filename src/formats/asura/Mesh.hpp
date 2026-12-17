@@ -3,6 +3,11 @@
 // kind (observed on GOG 2.0.0.11):
 //   id 1  skinned mesh   cstring name (pad 4); u32 triangles, vertices, indices, flags;
 //                        vertices x 64 bytes {pos3, normal3, uv2, bone4 (f32), weight4};
+//                        the stored bone values are vertex-shader register offsets,
+//                        3 x the bone number (each bone matrix is 3 rows from c9 in
+//                        the game's skinning shader: "mov a0.x, v3.x" then
+//                        "dp4 r1.x, c[a0.x+9], r0"; report 34: every model's
+//                        largest value is 3 x (bones - 1)). decodeMesh divides by 3.
 //                        u16 indices (triangle strip: triangles = indices - 2)
 //         EXACT size match on the "casual_male" sample (77066 bytes).
 //   id 2  rigid mesh     u32 hash; u32 triangles, vertices, indices, flags;
@@ -30,7 +35,7 @@ namespace jddvd::asura {
 struct MeshVertex {
     std::array<float, 3> pos{}, normal{};
     std::array<float, 2> uv{};
-    std::array<float, 4> bones{}, weights{}; // skinned meshes only
+    std::array<float, 4> bones{}, weights{}; // skinned meshes only; bones are bone numbers (stored x 3)
 };
 
 struct MeshPart {

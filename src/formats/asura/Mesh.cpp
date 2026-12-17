@@ -119,7 +119,7 @@ Mesh decodeMesh(std::uint32_t id, std::span<const std::byte> data) {
         for (auto& f : v.normal) f = r.f32();
         for (auto& f : v.uv) f = r.f32();
         if (id == kMeshIdSkinned) {
-            for (auto& f : v.bones) f = r.f32();
+            for (auto& f : v.bones) f = r.f32() / 3.0f; // stored as shader register offsets (Mesh.hpp)
             for (auto& f : v.weights) f = r.f32();
         }
     }

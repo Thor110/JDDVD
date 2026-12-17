@@ -1387,7 +1387,14 @@ void actorAnimationReport(const stdfs::path& root) {
         const auto maxBone = game::maxBoneUsed(m.verts);
         auto stem = fs::toLower(stdfs::path(m.file).stem().string());
         auto modelLower = fs::toLower(stdfs::path(m.name).stem().string());
-        std::string line = std::format("--- {} \"{}\": {} vertices, bones used up to {}; skeletons:", m.file, m.name, m.verts.size(), maxBone);
+        // decodeMesh divides the stored values by 3 (shader register offsets);
+        // count any that were not a whole multiple of 3.
+        std::size_t notWhole = 0;
+        for (const auto& v : m.verts)
+            for (std::size_t j = 0; j < 4; ++j)
+                if (v.weights[j] > 0 && std::fabs(v.bones[j] - std::round(v.bones[j])) > 1e-3f) ++notWhole;
+        std::string line = std::format("--- {} \"{}\": {} vertices, bones used up to {} (stored x 3; {} not a multiple of 3); skeletons:", m.file, m.name,
+                                       m.verts.size(), maxBone, notWhole);
         for (const auto& sk : m.skeletons) line += std::format(" '{}'({})", sk.name, sk.bones.size());
         const int k = game::pickSkeleton(m.skeletons, maxBone, modelLower);
         if (k < 0) {
@@ -2064,6 +2071,60 @@ void executableReport(const stdfs::path& root) {
             for (std::size_t k = 0; k < 96; ++k) print(std::format("{}{:02X}", k % 32 ? " " : "\n  ", static_cast<unsigned>(b[code + k])));
             print("\n");
         }
+    }
+
+    // Who starts music. The Ghidra export holds only what Ghidra made into
+    // functions, so the menus' callbacks (LAB_ addresses) are not in it.
+    // This reads the machine code itself: every direct call (E8 rel32) to the
+    // music player 0x4271E0, the fade-out 0x426FE0 or the track opener
+    // 0x426D40, every 4-byte word that holds one of those addresses (pointer tables, push/mov of the address), and
+    // every call to the message maker 0x43F630 with 0x35 or 0x8035 pushed in
+    // the 24 bytes before it. Each with the 32 bytes before the call (the
+    // pushed arguments: track, loop, fade) and 8 after.
+    {
+        print("\n=== music calls in the machine code (direct calls, address words, 0x35 messages) ===\n");
+        auto bytesAround = [&](std::size_t off) {
+            std::string h;
+            const std::size_t from = off >= 32 ? off - 32 : 0;
+            for (std::size_t k = from; k < off + 13 && k < b.size(); ++k)
+                h += std::format("{}{:02X}", k == off ? " | " : " ", static_cast<unsigned>(b[k]));
+            return h;
+        };
+        std::size_t calls = 0, words = 0, messages = 0;
+        for (const auto& sec : secs) {
+            if (!(sec.flags & 0x20000000u)) continue; // executable sections only
+            const std::size_t end = std::min<std::size_t>(b.size(), std::size_t(sec.rawOff) + sec.rawSize);
+            for (std::size_t off = sec.rawOff; off + 5 <= end; ++off) {
+                if (static_cast<unsigned char>(b[off]) != 0xE8) continue;
+                const auto site = vaOf(off);
+                const auto target = static_cast<std::uint32_t>(site + 5 + static_cast<std::int32_t>(pe::u32(b, off + 1)));
+                if (target == 0x4271E0 || target == 0x426FE0 || target == 0x426D40) {
+                    ++calls;
+                    const char* what = target == 0x4271E0 ? "play 0x4271E0" : target == 0x426FE0 ? "fade out 0x426FE0" : "open track 0x426D40";
+                    print(std::format("  call {} at 0x{:08X}:{}\n", what, site, bytesAround(off)));
+                } else if (target == 0x43F630) {
+                    bool music = false;
+                    for (std::size_t k = off >= 24 ? off - 24 : 0; k + 2 <= off; ++k) {
+                        const auto op = static_cast<unsigned char>(b[k]), v = static_cast<unsigned char>(b[k + 1]);
+                        if (op == 0x6A && v == 0x35) music = true;
+                        if (op == 0x68 && k + 5 <= off && v == 0x35 && static_cast<unsigned char>(b[k + 3]) == 0 &&
+                            static_cast<unsigned char>(b[k + 4]) == 0 && (b[k + 2] == std::byte{0} || b[k + 2] == std::byte{0x80}))
+                            music = true;
+                    }
+                    if (music) {
+                        ++messages;
+                        print(std::format("  message 0x35? call 0x43F630 at 0x{:08X}:{}\n", site, bytesAround(off)));
+                    }
+                }
+            }
+        }
+        for (std::size_t off = 0; off + 4 <= b.size(); ++off) {
+            const auto v = pe::u32(b, off);
+            if (v != 0x4271E0 && v != 0x426FE0 && v != 0x426D40) continue;
+            ++words;
+            print(std::format("  word 0x{:08X} at file 0x{:X} (VA 0x{:08X}):{}\n", v, off, vaOf(off), bytesAround(off)));
+        }
+        print(std::format("{} direct calls, {} address words, {} possible 0x35 messages\n", calls, words, messages));
     }
 }
 

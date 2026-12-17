@@ -38,8 +38,11 @@ How we use it:
   when it dies. The lookup lives in src/game/ActorClips and the report
   tool runs the same code ("character animation" section): per model, the
   skeleton chosen, the clips found, clips the tables named but that did not
-  fit (and why), and how far each clip moves the mesh. Characters were
-  reported not to animate in play; that section is how we find out why.
+  fit (and why), and how far each clip moves the mesh. Characters did not
+  animate in play: report 34 showed every model drawn rigid, because the
+  meshes store bone values as 3 x the bone number (FORMATS.md, Meshes) and
+  no skeleton had enough bones for the raw values. The decoder now divides
+  by 3.
 - Who is hostile is read from the template name (ours): hoods, punks,
   suits, cyber goths, inmates, cultists, graffiti artists and sentry guns
   are perps. Vampires, the undead, zombies and skeletons are undead. Judges

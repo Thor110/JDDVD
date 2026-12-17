@@ -257,3 +257,27 @@ state is not traced; the report lists every table's rows and columns.
   (the name returned by `FUN_00566f90`) or
   `graphics\frontend\menus.asr` / `levels.asr` / `skins.asr`. The report's
   "menu music" section dumps those files.
+- Report 34 (the user's data) answers it: none of those files holds music.
+  `SP_Menu.pc` has 269 chunks (cutscenes, characters, sounds, one stored
+  message list with a single 0x3 message); its strings name only character
+  and weapon sounds. The front-end `.asr` files hold textures only (RSCF,
+  RSFL, TTXT). No string in any container names music, a theme, a `.bik` or
+  "tension". No chunk holds a 0x35 record. Stored message types are read as
+  stored (`FUN_00436050`: u16 type, u16 size, u32 target, payload padded to
+  4) with no translation, and the data uses only 0x2-0x10 and 0x8001-0x8014.
+  Cutscene events (`FUN_00467a70` builds types 0-9, `FUN_00563240` the
+  game's 1000-1002) have no path to the music player either.
+- So in the PC build music starts only from: message 0x35 (which on PC can
+  only arrive through the replay/network paths), the credits page, Battle's
+  level table (`DAT_00614114 == 1`) and loading a saved game. As far as the
+  executable and the data show, the PC front end and the story levels start
+  no music. The user confirmed the original does play music in the main
+  menu and in story levels, so a path is missing from the export: most
+  likely a call inside code Ghidra never made into a function (the menus'
+  item callbacks are `LAB_` addresses, FRONTEND.md). The report now reads
+  the machine code itself ("music calls in the machine code", in the
+  executable section): every direct call to 0x4271E0 (play), 0x426FE0
+  (fade out) and 0x426D40 (open track), every word holding one of those
+  addresses, and every call to 0x43F630 with 0x35 or 0x8035 pushed before
+  it, each with the bytes before the call (the pushed track, loop and
+  fade). Calls outside the functions above are the missing path.

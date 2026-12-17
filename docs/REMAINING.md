@@ -43,7 +43,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Placement and models | done | ENTI 0x8001 → NPC template → PCChars model | |
-| Skinned animation | blocked | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours), in game/ActorClips. Characters are reported not to move in play | The report's "character animation" section shows per model the skeleton, the clips found and how far each moves the mesh; fix whatever it shows. Then: which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
+| Skinned animation | partial | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours), in game/ActorClips. Report 34 found why characters did not move: mesh bone values are stored x 3 (shader register offsets, confirmed by the game's skinning shader); the decoder now divides by 3 | Confirm in play and in the report's "character animation" section (skeleton and clips per model, values not a multiple of 3). Then: which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
 | Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
 | AI | partial | Idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
@@ -56,7 +56,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu music (no music call in the front-end code, and nothing in the exe builds message 0x35: it has to come from data; the report's "menu music" section dumps sp_menu.pc and the front-end .asr files); Battle's level table once Battle exists |
+| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu and story music: the original plays music there (user), but report 34 found no source in the exported functions or in any data file, so the call is in code the export lacks; the report's "music calls in the machine code" section finds every call to the music player in the exe itself (EXECUTABLE_MAP.md, Music); Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow
