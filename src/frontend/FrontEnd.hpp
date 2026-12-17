@@ -42,6 +42,7 @@ public:
         std::function<void()> quitApp;
         std::function<void(const Profile&)> applyVideo;               // resolution, full screen
         std::function<void(std::uint32_t track, bool loop, float fade)> playMusic; // game/Music track numbers
+        std::function<std::uint32_t()> musicTrack;                    // the track playing, 0 for none
     };
 
     FrontEnd(SDL_Window* window, SDL_Renderer* renderer, const asura::ResourceIndex& index, std::filesystem::path dataRoot,
@@ -110,6 +111,7 @@ private:
     int profileIndex_ = -1;
     bool firstRun_ = false;
     State state_ = State::Title;
+    bool menuMusicAsked_ = false; // track 24 asked for since the front end was entered
     // startup movies (FUN_004905a0): the entry playing, and its movie
     int splash_ = -1;
     std::unique_ptr<Movie> movie_;

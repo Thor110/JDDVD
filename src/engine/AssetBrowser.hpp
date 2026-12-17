@@ -72,6 +72,7 @@ public:
     bool showLevel(std::string_view level);
     // Music by track number (game/Music), as the original's FUN_004271e0.
     void music(std::uint32_t track, bool loop, float fade) { playMusic(track, loop, fade); }
+    [[nodiscard]] std::uint32_t musicTrack() const { return music_ ? music_->current() : 0; }
     [[nodiscard]] bool walking() const { return walk_; }
     // In the game view, walk mode reads the keys, mouse sensitivity and
     // invert from this profile (owned by the front end); null = browser keys.

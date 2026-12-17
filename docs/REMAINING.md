@@ -56,7 +56,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu and story music: the original plays music there (user), but report 34 found no source in the exported functions or in any data file, so the call is in code the export lacks; the report's "music calls in the machine code" section finds every call to the music player in the exe itself (EXECUTABLE_MAP.md, Music); Battle's level table once Battle exists |
+| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu music done (track 24 on the title and menus when nothing plays; fade-out when a game starts, its time 0.75 until the report gives DAT_00613eb0's starting value). Story music: a 0x35 builder at 0x4479A0 (outside the export) is the lead; the report names its class next. Results screen: track 41, loop and fade still to read; Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow

@@ -281,3 +281,25 @@ state is not traced; the report lists every table's rows and columns.
   addresses, and every call to 0x43F630 with 0x35 or 0x8035 pushed before
   it, each with the bytes before the call (the pushed track, loop and
   fade). Calls outside the functions above are the missing path.
+- Report 35 found it: 24 direct calls, no pointer words. Besides the known
+  callers, two play calls sit in code the export does not hold:
+  - 0x490FF6, in a page method after `FUN_00490de0`: if the page's state
+    (+0x20) is 0 (active) or 2 (opening) and `FUN_00426cb0()` (the track
+    playing) is 0, play **track 24, `tension\orchstr1`, looped, fade 0.5**,
+    then go on to the base class method. This is the menu music: the user
+    hears it as soon as the start screen follows the movies.
+  - 0x48C9EF, in the class of screen 0x15 (level results, constructor
+    `FUN_0048c950`): plays **track 41, `tension\complete`**; its loop and
+    fade are pushed further back than the 32 bytes shown (the report now
+    shows 64).
+  - Starting a game (`FUN_00491880`, front-end actions 100, 0x6B, 0x6C,
+    0x6D) fades the music out over `DAT_00613eb0`; `FUN_0049e170` stores
+    0.75 there, and the report now prints its starting value. Ending a level
+    (`FUN_00484850`) stops it at once (fade 0).
+  - A 0x35 message (size 8) is built at 0x4479A0, also outside the export,
+    in a method that copies its payload from the object (`this+0x18`):
+    a likely source of the story levels' music. The report now shows the
+    code each call sits in and the words (vtable slots) that point to it,
+    to name the classes.
+  The earlier search missed the start-game fade-outs because it cut its
+  list short; they are in the export (FUN_00491880 lines).

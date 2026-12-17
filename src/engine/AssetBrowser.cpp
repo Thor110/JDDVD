@@ -1,3 +1,4 @@
+#include "core/Log.hpp"
 #include "engine/AssetBrowser.hpp"
 
 #include "formats/bink/Bink.hpp"
@@ -362,6 +363,7 @@ bool AssetBrowser::playMusic(std::uint32_t track, bool loop, float fade) {
         if (asura::ResourceIndex::normalize(e.name) == file) { entry = &e; break; }
     if (!entry) {
         status_ = std::format("music track {}: {} not found in the game folder", track, game::musicFile(track));
+        log::debug("{}", status_);
         return false;
     }
     auto data = asura::ResourceIndex::readData(*entry);
@@ -373,6 +375,7 @@ bool AssetBrowser::playMusic(std::uint32_t track, bool loop, float fade) {
         return false;
     }
     status_ = music_->describe();
+    log::debug("music: track {} ({}), loop {}, fade {:g}", track, game::musicFile(track), loop, fade);
     return true;
 }
 

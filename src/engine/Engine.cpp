@@ -88,6 +88,7 @@ void Engine::initFrontEnd() {
     index_.build(data_->root);
     log::info("indexed {} resources from {} containers in {} ms", index_.entries().size(), index_.containersScanned(), SDL_GetTicks() - t0);
     browser_ = std::make_unique<AssetBrowser>(renderer_, index_);
+    browser_->addLooseFiles(data_->root); // the music and speech .bik files sit outside the containers
     browser_->setGameView(true);
     if (!browser_->showLevel("sp_menu.")) log::warn("front end: no menu level (envs/sp_menu.pc) for the background");
 
@@ -117,6 +118,7 @@ void Engine::initFrontEnd() {
     };
     hooks.applyVideo = [this](const frontend::Profile& p) { applyVideo(p); };
     hooks.playMusic = [this](std::uint32_t track, bool loop, float fade) { browser_->music(track, loop, fade); };
+    hooks.musicTrack = [this] { return browser_->musicTrack(); };
     frontend_ = std::make_unique<frontend::FrontEnd>(window_, renderer_, index_, data_->root, profiles, std::move(hooks));
     browser_->setControls(&frontend_->profile());
     log::info("profiles: {}", profiles.string());

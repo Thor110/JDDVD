@@ -2079,16 +2079,28 @@ void executableReport(const stdfs::path& root) {
     // music player 0x4271E0, the fade-out 0x426FE0 or the track opener
     // 0x426D40, every 4-byte word that holds one of those addresses (pointer tables, push/mov of the address), and
     // every call to the message maker 0x43F630 with 0x35 or 0x8035 pushed in
-    // the 24 bytes before it. Each with the 32 bytes before the call (the
+    // the 24 bytes before it. Each with the 64 bytes before the call (the
     // pushed arguments: track, loop, fade) and 8 after.
     {
         print("\n=== music calls in the machine code (direct calls, address words, 0x35 messages) ===\n");
         auto bytesAround = [&](std::size_t off) {
             std::string h;
-            const std::size_t from = off >= 32 ? off - 32 : 0;
+            const std::size_t from = off >= 64 ? off - 64 : 0;
             for (std::size_t k = from; k < off + 13 && k < b.size(); ++k)
                 h += std::format("{}{:02X}", k == off ? " | " : " ", static_cast<unsigned>(b[k]));
             return h;
+        };
+        // The code a call sits in: back to the int3 padding before it
+        // (functions start 16-byte aligned after CC bytes), and every word
+        // that points there (a vtable slot or a stored callback).
+        auto whereIs = [&](std::size_t secStart, std::size_t off) {
+            std::size_t start = off;
+            while (start > secStart && !(static_cast<unsigned char>(b[start - 1]) == 0xCC && (vaOf(start) & 0xF) == 0)) --start;
+            const auto startVa = vaOf(start);
+            std::string refs;
+            for (std::size_t w = 0; w + 4 <= b.size(); w += 4)
+                if (pe::u32(b, w) == startVa) refs += std::format(" 0x{:08X}", vaOf(w));
+            print(std::format("    in code from 0x{:08X}; words pointing there:{}\n", startVa, refs.empty() ? " none" : refs));
         };
         std::size_t calls = 0, words = 0, messages = 0;
         for (const auto& sec : secs) {
@@ -2102,6 +2114,7 @@ void executableReport(const stdfs::path& root) {
                     ++calls;
                     const char* what = target == 0x4271E0 ? "play 0x4271E0" : target == 0x426FE0 ? "fade out 0x426FE0" : "open track 0x426D40";
                     print(std::format("  call {} at 0x{:08X}:{}\n", what, site, bytesAround(off)));
+                    whereIs(sec.rawOff, off);
                 } else if (target == 0x43F630) {
                     bool music = false;
                     for (std::size_t k = off >= 24 ? off - 24 : 0; k + 2 <= off; ++k) {
@@ -2114,6 +2127,7 @@ void executableReport(const stdfs::path& root) {
                     if (music) {
                         ++messages;
                         print(std::format("  message 0x35? call 0x43F630 at 0x{:08X}:{}\n", site, bytesAround(off)));
+                        whereIs(sec.rawOff, off);
                     }
                 }
             }
@@ -2125,6 +2139,16 @@ void executableReport(const stdfs::path& root) {
             print(std::format("  word 0x{:08X} at file 0x{:X} (VA 0x{:08X}):{}\n", v, off, vaOf(off), bytesAround(off)));
         }
         print(std::format("{} direct calls, {} address words, {} possible 0x35 messages\n", calls, words, messages));
+        // The fade used when a game starts (FUN_00491880 fades the music
+        // over DAT_00613eb0): its starting value in the file.
+        if (const auto at = fileOffset(0x613EB0); at != std::size_t(-1) && at + 4 <= b.size()) {
+            const auto v = pe::u32(b, at);
+            float f;
+            std::memcpy(&f, &v, 4);
+            print(std::format("DAT_00613eb0 (start-game music fade) in the file: 0x{:08X} = {:g}\n", v, f));
+        } else {
+            print("DAT_00613eb0: not in the file (zero-filled data)\n");
+        }
     }
 }
 

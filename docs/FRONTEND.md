@@ -493,6 +493,24 @@ Title **0x352**, 7 rows (static table 0x614a08), flags 0, so a Back row (0x5D) i
 #### 4.13 Credits – screen 0x24 (`FUN_0048a920`; open `FUN_0048a940`; close `FUN_0048a9a0`)
 * Title LTXT **0x3D2**.
 * On open, music track **0x1F** starts (looping, 0.5 s fade) unless the page came from the options page 0x0D. On close, the music fades out over 0.5 s.
+
+### Menu music (report 35)
+
+The title screen and the menus play **track 24, `tension\orchstr1`**,
+looped, fading in over 0.5 s, whenever no track is playing: a page method
+at 0x490FE0 (not in the Ghidra export; found by the report's scan of the
+machine code) checks it while the page is active or opening. Starting a
+game fades it out over the transition time `DAT_00613eb0` (0.75 is the
+only value the export stores there; the report reads its starting value).
+Ours: the check runs once per visit to the title and menus, not every
+frame, and on the title and every out-of-game page because the page
+classes that run it are not named yet. The results screen (0x15) plays
+track 41, `tension\complete` (loop and fade still to read).
+
+Until this round the game (unlike `--browse`) never listed the loose `.bik`
+files, so every music track, the credits' included, was "not found" in
+play. The engine now lists them at start, and `--verbose` logs each track
+it starts or cannot find.
 * Opened from Options row 6 and automatically after finishing the story (chapter 0xC).
 
 #### 4.14 In-game menus (opened from gameplay; `FUN_00487790`, `FUN_00485c10`)

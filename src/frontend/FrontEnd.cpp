@@ -36,6 +36,15 @@ constexpr int kAntiAlias[5] = {0x3F7, 0x434, 0x435, 0x436, 0x437};
 constexpr int kArcadeLevel[12] = {11, 9, 5, 6, 4, 2, 3, 0, 8, 10, 7, 1};
 
 constexpr float kLoadingSeconds = 1.2f;
+// Front-end music. A page update at 0x490FE0 (code the Ghidra export does
+// not hold; found by the report's machine-code scan) plays track 24
+// (tension\orchstr1), looped, fading over 0.5 s, whenever the page is
+// active or opening and no track is playing (FUN_00426cb0 returns 0).
+// Starting a game (FUN_00491880, action 100) fades the music out over
+// DAT_00613eb0; the only value the export stores there is 0.75
+// (FUN_0049e170), its starting value is still to be read (report).
+constexpr std::uint32_t kMenuTrack = 24;
+constexpr float kMenuTrackFade = 0.5f, kStartGameFade = 0.75f;
 constexpr int kBlinkMs = 500;
 
 std::string percent(float v) { return std::format("{:.0f}%", v * 100.0f); }
@@ -692,9 +701,11 @@ void FrontEnd::startChapter(int chapter) {
     loadingBody_ = str(txt::kChapterName + 1 + 2 * chapter, "");
     loadingLevel_ = std::format("sp_{:02}.", chapter);
     playSound(sound::kStart, 1.0f);
+    if (hooks_.playMusic) hooks_.playMusic(0, false, kStartGameFade);
     menus_.closeAll();
     state_ = State::Loading;
     loadingTime_ = 0;
+    menuMusicAsked_ = false;
 }
 
 void FrontEnd::startArcade(int level) {
@@ -706,9 +717,11 @@ void FrontEnd::startArcade(int level) {
     // not confirmed yet.
     loadingLevel_ = std::format("ar_{:02}.", kArcadeLevel[std::clamp(level, 0, 11)] + 1);
     playSound(sound::kStart, 1.0f);
+    if (hooks_.playMusic) hooks_.playMusic(0, false, kStartGameFade);
     menus_.closeAll();
     state_ = State::Loading;
     loadingTime_ = 0;
+    menuMusicAsked_ = false;
 }
 
 // The startup sequence (FUN_004905a0) plays three entries from a table in
@@ -869,6 +882,16 @@ void FrontEnd::update(float dt) {
         else SDL_StopTextInput(window_);
     }
     if (state_ == State::Splash && (!movie_ || !movie_->update(dt))) nextSplash();
+    // Menu music (kMenuTrack above). Ours: it is asked for once per visit to
+    // the title and menus rather than every frame, so a missing file is not
+    // reopened each frame; which page classes run the original's check is
+    // not traced, so the title and every out-of-game menu do.
+    if ((state_ == State::Title || state_ == State::Menus) && !menuMusicAsked_ && hooks_.playMusic && hooks_.musicTrack &&
+        hooks_.musicTrack() == 0) {
+        menuMusicAsked_ = true;
+        hooks_.playMusic(kMenuTrack, true, kMenuTrackFade);
+    }
+    if (state_ == State::Game) menuMusicAsked_ = false;
     if (state_ == State::Loading) {
         loadingTime_ += dt;
         if (loadingTime_ >= kLoadingSeconds) {
