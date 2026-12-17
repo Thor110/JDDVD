@@ -61,11 +61,17 @@ struct Animation {
     bool sample(std::size_t bone, float seconds, Quat& rot, Vec3& pos, bool& hasPos, std::size_t packing = 0) const;
 };
 
-// Rotation word packings under test. Report 14's bit statistics put field
-// boundaries at bits 0, 11 and 20 (11 + 9 + 9 bits) with bits 29-31 acting as
-// sign bits: in "Walter_Walk" bit 31 flips exactly where the bits 20-28 value
-// passes through zero. None is confirmed; the browser cycles them with K and
-// the report ranks them against the skeletons' rest poses.
+// Rotation words (report 16, checked against 400 skeleton rest rotations
+// and the walk cycle): w and a rotation axis in spherical coordinates.
+//   bits  0-10  w * 1024 (0..1024; w >= 0)
+//   bits 11-19  axis latitude toward y: 0..256 = 0..90 degrees
+//   bits 20-28  axis longitude from z toward x: 0..256 = 0..90 degrees
+//   bit  29     z negative
+//   bit  30     y negative
+//   bit  31     x negative
+// axis = (cos lat sin lon, sin lat, cos lat cos lon), xyz = axis * sqrt(1 - w^2).
+// The fields' largest values over the samples are exactly 1024, 256 and 256.
+// Earlier readings stay selectable in the browser (K) for comparison.
 struct RotationPacking {
     enum Encoding : std::uint8_t { Offset, SignMagnitude };
     struct Field {
@@ -76,10 +82,11 @@ struct RotationPacking {
     };
     const char* name;
     std::array<Field, 3> fields; // x, y, z; w is derived (positive)
+    bool wAxis = false;          // the report 16 packing above; fields unused
 };
 const std::vector<RotationPacking>& rotationPackings();
 Quat unpackRotation(std::uint32_t word, const RotationPacking& packing);
-Quat unpackRotation(std::uint32_t word); // rotationPackings()[0]
+Quat unpackRotation(std::uint32_t word); // the w + axis packing
 
 // Throws ParseError when the header or bone table does not check out.
 Animation decodeHCAN(std::span<const std::byte> payload);

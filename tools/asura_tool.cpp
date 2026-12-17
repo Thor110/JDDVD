@@ -26,6 +26,7 @@
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Skeleton.hpp"
+#include "formats/bink/Bink.hpp"
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Mesh.hpp"
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <fstream>
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -897,6 +899,123 @@ void animationHypotheses(const stdfs::path& root) {
     print(std::format("  positions as f32 x3 after the rotation keys: {} of {} plausible, max |value| {:.4g}\n", finite, total, maxAbs));
 }
 
+// Audio: every Bink file decoded in full (a packet that runs out of bits
+// mid-block counts as failed), the speech lists and which file their offsets
+// point into, the sound mappings, and the per-level esfx / MRVB values.
+void audioReport(const stdfs::path& root) {
+    std::error_code ec;
+    std::vector<stdfs::path> biks;
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec)) continue;
+        auto ext = it->path().extension().string();
+        for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext == ".bik") biks.push_back(it->path());
+    }
+    std::sort(biks.begin(), biks.end());
+    std::size_t okFiles = 0, totalPackets = 0, totalFailed = 0;
+    for (const auto& path : biks) {
+        const auto rel = stdfs::relative(path, root, ec).generic_string();
+        try {
+            auto raw = fs::readFile(path);
+            if (!raw) { print(std::format("  {}: unreadable\n", rel)); continue; }
+            const auto f = bink::parse(*raw);
+            std::string line = std::format("  {}: BIK{} {} frames {}/{} fps {}x{} vflags 0x{:X}", rel, f.version, f.frameCount, f.fpsNumerator,
+                                           f.fpsDenominator, f.width, f.height, f.videoFlags);
+            bool allOk = true;
+            for (std::size_t t = 0; t < f.tracks.size(); ++t) {
+                const auto& tr = f.tracks[t];
+                bink::AudioDecoder dec(tr.sampleRate, tr.channels(), tr.usesDct());
+                std::vector<float> pcm;
+                const auto packets = bink::audioPackets(f, *raw, t);
+                std::size_t failed = 0, clipped = 0;
+                for (const auto& p : packets) failed += dec.decodePacket(p, pcm) ? 0 : 1;
+                float peak = 0;
+                double sq = 0;
+                for (float v : pcm) {
+                    peak = std::max(peak, std::fabs(v));
+                    sq += static_cast<double>(v) * v;
+                    if (std::fabs(v) > 1.0f) ++clipped;
+                }
+                const double secs = static_cast<double>(pcm.size()) / tr.channels() / std::max<int>(1, tr.sampleRate);
+                const double videoSecs = f.fpsNumerator ? static_cast<double>(f.frameCount) * f.fpsDenominator / f.fpsNumerator : 0.0;
+                line += std::format(" | track {}: {} Hz {}ch {} flags 0x{:04X}, {} packets, {} failed, {:.1f}s (video {:.1f}s), peak {:.3f}, rms {:.4f}, {} clipped",
+                                    tr.id, tr.sampleRate, tr.channels(), tr.usesDct() ? "DCT" : "RDFT", tr.flags, packets.size(), failed, secs,
+                                    videoSecs, peak, pcm.empty() ? 0.0 : std::sqrt(sq / static_cast<double>(pcm.size())), clipped);
+                totalPackets += packets.size();
+                totalFailed += failed;
+                allOk &= failed == 0;
+            }
+            okFiles += allOk;
+            print(line + "\n");
+        } catch (const std::exception& ex) {
+            print(std::format("  {}: FAIL {}\n", rel, ex.what()));
+        }
+    }
+    print(std::format("Bink: {} files, {} decode every packet; {} audio packets, {} failed\n\n", biks.size(), okFiles, totalPackets, totalFailed));
+
+    std::map<std::string, std::pair<int, std::string>> esfx, mrvb;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            try {
+                if (tag == "esfx" || tag == "MRVB") {
+                    std::string key = std::format("{} v{}:", tag, c.version);
+                    if (tag == "esfx") for (float v : asura::decodeESFX(c.payload)) key += std::format(" {:.4g}", v);
+                    else for (auto w : asura::decodeMRVB(c.payload)) key += std::format(" {}", w);
+                    auto& e = (tag == "esfx" ? esfx : mrvb)[key];
+                    if (e.first++ == 0) e.second = path.filename().string();
+                } else if (tag == "RSCF") {
+                    auto res = asura::parseResource(c);
+                    if (!res.resource) continue;
+                    const auto& r = *res.resource;
+                    if (r.type == 5) {
+                        const auto m = asura::decodeSoundMappings(r.data);
+                        std::string l = std::format("sound mappings '{}' in {}: {} pairs:", r.name, path.filename().string(), m.size());
+                        for (const auto& x : m) l += std::format(" {}->{}", x.from, x.to);
+                        print(l + "\n");
+                    } else if (r.type == 0 && r.unknown == 3) {
+                        const auto list = asura::decodeSpeechList(r.data);
+                        std::uint32_t end = 0;
+                        bool rising = true;
+                        for (std::size_t i = 0; i < list.size(); ++i) {
+                            end = std::max(end, list[i].offset + list[i].size);
+                            if (i && list[i].offset < list[i - 1].offset) rising = false;
+                        }
+                        print(std::format("speech list '{}' in {}: {} entries, ids {}..{}, offsets {}rising, data ends at {}\n", r.name,
+                                          path.filename().string(), list.size(), list.empty() ? 0 : list.front().id,
+                                          list.empty() ? 0 : list.back().id, rising ? "" : "NOT ", end));
+                        // Which file do the offsets point into? Count entries that land on a RIFF header of the right size.
+                        std::vector<std::pair<std::size_t, std::string>> hits;
+                        for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+                            if (ec || !it->is_regular_file(ec) || it->file_size(ec) < end) continue;
+                            std::ifstream in(it->path(), std::ios::binary);
+                            std::size_t n = 0, tried = 0;
+                            for (std::size_t i = 0; i < list.size() && tried < 200; i += 1 + list.size() / 200, ++tried) {
+                                char hdr[8] = {};
+                                in.seekg(list[i].offset);
+                                if (!in.read(hdr, 8)) { in.clear(); continue; }
+                                std::uint32_t riffSize = 0;
+                                std::memcpy(&riffSize, hdr + 4, 4);
+                                if (std::memcmp(hdr, "RIFF", 4) == 0 && (riffSize + 8 == list[i].size || riffSize + 8 <= list[i].size)) ++n;
+                            }
+                            if (n) hits.push_back({n, std::format("{} ({}/{} sampled entries)", stdfs::relative(it->path(), root, ec).generic_string(), n, tried)});
+                        }
+                        std::sort(hits.rbegin(), hits.rend());
+                        if (hits.empty()) print("  no file has RIFF headers at these offsets\n");
+                        for (std::size_t i = 0; i < hits.size() && i < 3; ++i) print("  offsets land on RIFF in " + hits[i].second + "\n");
+                        for (std::size_t i = 0; i < list.size() && i < 6; ++i)
+                            print(std::format("    id {} offset {} size {}\n", list[i].id, list[i].offset, list[i].size));
+                    }
+                }
+            } catch (const std::exception& ex) {
+                print(std::format("  {} {}: {}\n", path.filename().string(), tag, ex.what()));
+            }
+        }
+    });
+    for (const auto* m : {&esfx, &mrvb})
+        for (const auto& [k, v] : *m) print(std::format("{}  x{} (e.g. {})\n", k, v.first, v.second));
+}
+
 // HCAN rotation packing against the skeletons' rest poses: a bone with a
 // single rotation key holds still for the whole animation, so in most cases
 // its key should decode to the skeleton's rest rotation for that bone.
@@ -1300,6 +1419,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("animations: HCAN key data hypotheses", [&] { animationHypotheses(root); });
     guarded("animations: HCAN key data", [&] { animationSamples(root); });
     guarded("animations: rotation packing against skeleton rest poses", [&] { rotationVsBind(root); });
+    guarded("audio: Bink music and speech, speech lists, sound mappings, esfx, MRVB", [&] { audioReport(root); });
     guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",
@@ -1338,6 +1458,39 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     return 0;
 }
 
+// A Bink file: header, audio tracks, and a full decode of each track. With an
+// output path, writes track 0 as raw interleaved 32-bit floats.
+int cmdBink(const stdfs::path& file, const std::string& out) {
+    auto raw = fs::readFile(file);
+    if (!raw) { std::fprintf(stderr, "cannot read %s\n", file.string().c_str()); return 1; }
+    const auto f = bink::parse(*raw);
+    std::printf("BIK%c: %u frames at %u/%u fps, %ux%u, video flags 0x%X, %zu audio track(s)\n", f.version, f.frameCount, f.fpsNumerator,
+                f.fpsDenominator, f.width, f.height, f.videoFlags, f.tracks.size());
+    for (std::size_t t = 0; t < f.tracks.size(); ++t) {
+        const auto& tr = f.tracks[t];
+        bink::AudioDecoder dec(tr.sampleRate, tr.channels(), tr.usesDct());
+        std::vector<float> pcm;
+        const auto packets = bink::audioPackets(f, *raw, t);
+        std::size_t failed = 0;
+        for (const auto& p : packets) failed += dec.decodePacket(p, pcm) ? 0 : 1;
+        float peak = 0;
+        double sq = 0;
+        for (float v : pcm) { peak = std::max(peak, std::fabs(v)); sq += static_cast<double>(v) * v; }
+        std::printf("  track %zu id %u: %u Hz, %d ch, %s, flags 0x%04X; %zu packets, %zu blocks (frame %u, %zu bands), %zu failed; "
+                    "%.2f s, peak %.3f, rms %.4f\n",
+                    t, tr.id, tr.sampleRate, tr.channels(), tr.usesDct() ? "DCT" : "RDFT", tr.flags, packets.size(), dec.blocks, dec.frameLength(),
+                    dec.bands(), failed, static_cast<double>(pcm.size()) / tr.channels() / tr.sampleRate, peak,
+                    pcm.empty() ? 0.0 : std::sqrt(sq / static_cast<double>(pcm.size())));
+        if (t == 0 && !out.empty()) {
+            std::FILE* o = std::fopen(out.c_str(), "wb");
+            if (!o) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
+            std::fwrite(pcm.data(), sizeof(float), pcm.size(), o);
+            std::fclose(o);
+        }
+    }
+    return 0;
+}
+
 int usage() {
     std::fputs("usage:\n"
                "  asura-tool survey     <game dir>\n"
@@ -1354,7 +1507,8 @@ int usage() {
                "  asura-tool report     <game dir> <out.txt>   run everything, write one shareable text file\n"
                "  asura-tool list       <game dir>             every resource in the install\n"
                "  asura-tool export     <game dir> <out dir> [textures|sounds|models|levels|all]\n"
-               "  asura-tool validate   <game dir>             check every chunk decoder against all data\n", stderr);
+               "  asura-tool validate   <game dir>             check every chunk decoder against all data\n"
+               "  asura-tool bink       <file.bik> [out.f32]   Bink header and audio decode (track 0 to raw floats)\n", stderr);
     return 2;
 }
 
@@ -1379,6 +1533,7 @@ int main(int argc, char** argv) {
         }
         if (cmd == "list") return cmdList(argv[2]);
         if (cmd == "validate") return cmdValidate(argv[2]);
+        if (cmd == "bink") return cmdBink(argv[2], argc >= 4 ? argv[3] : "");
         if (cmd == "export" && argc >= 4) return cmdExport(argv[2], argv[3], argc >= 5 ? argv[4] : "all");
         if (cmd == "report" && argc >= 4) return cmdReport(argv[2], argv[3]);
         if (cmd == "install" && argc >= 4) return cmdInstall(argv[2], argv[3]);

@@ -13,6 +13,7 @@ const std::vector<RotationPacking>& rotationPackings() {
     using E = RotationPacking::Encoding;
     constexpr float k = 0.70710678f;
     static const std::vector<RotationPacking> list = {
+        {"w + spherical axis (report 16)", {}, true},
         {"11/9/9, x offset, y z sign bits 30 31", {{{0, 11, E::Offset, 0, 1.0f}, {11, 9, E::SignMagnitude, 30, k}, {20, 9, E::SignMagnitude, 31, k}}}},
         {"11/9/9, x offset, y sign bit 30, z offset", {{{0, 11, E::Offset, 0, k}, {11, 9, E::SignMagnitude, 30, k}, {20, 9, E::Offset, 0, k}}}},
         {"11/9/9, sign bits 29 30 31", {{{0, 11, E::SignMagnitude, 29, 1.0f}, {11, 9, E::SignMagnitude, 30, k}, {20, 9, E::SignMagnitude, 31, k}}}},
@@ -23,6 +24,18 @@ const std::vector<RotationPacking>& rotationPackings() {
 
 Quat unpackRotation(std::uint32_t word, const RotationPacking& packing) {
     Quat q{};
+    if (packing.wAxis) {
+        constexpr float quarter = 1.57079633f / 256.0f;
+        const float w = std::min(1.0f, static_cast<float>(word & 2047u) / 1024.0f);
+        const float lat = static_cast<float>((word >> 11) & 511u) * quarter;
+        const float lon = static_cast<float>((word >> 20) & 511u) * quarter;
+        const float sinHalf = std::sqrt(std::max(0.0f, 1.0f - w * w));
+        q = {std::cos(lat) * std::sin(lon) * sinHalf, std::sin(lat) * sinHalf, std::cos(lat) * std::cos(lon) * sinHalf, w};
+        if (word & (1u << 31)) q[0] = -q[0];
+        if (word & (1u << 30)) q[1] = -q[1];
+        if (word & (1u << 29)) q[2] = -q[2];
+        return q;
+    }
     float s = 0;
     for (std::size_t i = 0; i < 3; ++i) {
         const auto& f = packing.fields[i];

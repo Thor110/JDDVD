@@ -103,7 +103,9 @@ timing code (A/D move, Space jump). Other modes:
   sound, model and level in your game data. It opens on Textures unless you
   name a category. Press Tab, or 1 to 4, to switch category; the bar at the
   top shows which one is active. Left/Right step, Up/Down move by 10,
-  PgUp/PgDn by 100. Space plays a sound. In model and level modes, T toggles
+  PgUp/PgDn by 100. Space plays a sound; the Sounds tab also lists the
+  Bink music and cutscene speech (`Sounds/**/*.bik`), decoded by the
+  engine's own Bink audio decoder. In model and level modes, T toggles
   the texture, V flips texture V, Y switches the up axis, R toggles spinning,
   W/A/S/D turn the view and +/- zoom. Levels show the textured level mesh
   with its baked lighting; E switches to the untextured structure (EMOD, one
@@ -120,8 +122,8 @@ timing code (A/D move, Space jump). Other modes:
   `jddvd --browse animations --select walter_walk`.
 - In the Animations tab, N / P jump to the next or previous animation that
   decodes and has a matching skeleton; `,` and `.` step one frame (1/30 s);
-  K cycles the candidate rotation packings (the format is still being
-  pinned down).
+  K cycles the rotation readings (the first, from report 16, is the one
+  that fits); V draws the skeleton y-up instead of upright.
 - `--keys <keys>` presses those keys once at start, e.g.
   `jddvd --browse levels --keys g --screenshot fly.bmp`.
 - `--screenshot <file.bmp>` saves the 10th frame and quits, so you can send a

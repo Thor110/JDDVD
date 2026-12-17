@@ -14,6 +14,14 @@
 //     f32 unknown2
 //     f32 delayA[3], delayB[3]   5,5,5 and 10,10,10 in most samples
 //     u32 uniqueId               100000 + index
+//
+// Speech list (RSCF type 0 id 3, "en_sound_list_speech.ini"; report 16):
+//   u32 0, u32 count, count x {u32 id, u32 offset, u32 size}
+//   offsets rise; which file they point into is checked by the report.
+// Sound mappings (RSCF type 5, "Sound Mappings"; report 16):
+//   u32 0, u32 count, count x {u32 from, u32 to}
+// esfx (v2: 8 bytes, v3: 24 bytes) and MRVB (v0: 8 bytes): per-level sound
+// effect and reverb settings; read as plain values, meaning still open.
 
 #include <array>
 #include <cstddef>
@@ -40,7 +48,20 @@ struct SoundEmitter {
     std::uint32_t uniqueId = 0;
 };
 
+struct SpeechEntry {
+    std::uint32_t id = 0, offset = 0, size = 0;
+};
+
+struct SoundMapping {
+    std::uint32_t from = 0, to = 0;
+};
+
 std::vector<SoundName> decodeSNDN(std::span<const std::byte> payload);
+std::vector<SpeechEntry> decodeSpeechList(std::span<const std::byte> data);
+std::vector<SoundMapping> decodeSoundMappings(std::span<const std::byte> data);
+// esfx: the payload as floats (v2: 2, v3: 6). MRVB: as u32 words.
+std::vector<float> decodeESFX(std::span<const std::byte> payload);
+std::vector<std::uint32_t> decodeMRVB(std::span<const std::byte> payload);
 std::vector<SoundEmitter> decodePHON(std::span<const std::byte> payload);
 
 } // namespace jddvd::asura

@@ -16,6 +16,8 @@
 #include <SDL3/SDL.h>
 
 #include <array>
+#include <deque>
+#include <filesystem>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -40,6 +42,9 @@ public:
     // Jump to the first resource whose name (for animations: the HCAN's own
     // name) contains `text`, case-insensitive. Returns false when none does.
     bool selectByName(std::string_view text);
+    // Adds the loose Bink files under `root` (music and cutscene speech) to
+    // the Sounds tab.
+    void addLooseFiles(const std::filesystem::path& root);
     // "<n>/<count> <name>" for the current resource, for the log.
     std::string currentLabel() const;
     void render(float width, float height);
@@ -102,6 +107,7 @@ private:
     std::vector<SDL_Vertex> scratch_;
 
     SDL_AudioStream* stream_ = nullptr;
+    std::deque<asura::ResourceEntry> looseFiles_; // stable addresses for sounds_
 
     // Level ambience: the level's placed sound emitters (PHON), whose sounds
     // the SNDN list names. H toggles them; volume follows the camera distance.

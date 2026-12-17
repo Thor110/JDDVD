@@ -14,11 +14,15 @@
    all 38 levels and shows in the browser's Levels tab with baked lighting and
    a fly camera (G); E switches to the EMOD structure. Collision hulls (SHAP)
    811/811. EMOD 38/38 and the texture mapping are confirmed. Skeletons
-   decode on all 469. Next: animation (HCAN), then a real 3D renderer (SDL3 GPU) with
-   a depth buffer in place of the painter's sort.
+   decode on all 469. Animations (HCAN) decode on all 1801, rotations
+   confirmed on the walk cycle. Next: a real 3D renderer (SDL3 GPU) with a
+   depth buffer in place of the painter's sort.
 6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters
-   (PHON/SNDN) in the browser (H). Next: sound mappings (RSCF type 5),
-   environment effects (esfx, MRVB), speech, and Bink music.
+   (PHON/SNDN) in the browser (H). A Bink audio decoder (checked against
+   ffmpeg on synthetic files) plays the music and cutscene speech from the
+   Sounds tab. The speech list, sound mappings, esfx and MRVB are parsed;
+   next: confirm Bink on the game's files, find the speech data file, and
+   work out the esfx/MRVB values.
 7. **Gameplay** — player controller (movement and jumping on the fixed-step
    loop), weapons, AI, scripting and triggers. Use the original executable as a
    behaviour reference: disassemble with Ghidra and document the findings in

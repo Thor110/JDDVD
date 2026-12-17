@@ -67,6 +67,7 @@ bool Engine::init() {
                   index_.errors().size());
         for (const auto& e : index_.errors()) log::warn("{}", e);
         browser_ = std::make_unique<AssetBrowser>(renderer_, index_);
+        browser_->addLooseFiles(data_->root);
         if (browserStartMode_ != AssetBrowser::Mode::Textures) browser_->setMode(browserStartMode_);
         if (!config_.startSelect.empty()) {
             if (browser_->selectByName(config_.startSelect)) log::info("--select '{}': {}", config_.startSelect, browser_->currentLabel());

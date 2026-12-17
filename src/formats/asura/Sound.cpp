@@ -40,4 +40,50 @@ std::vector<SoundEmitter> decodePHON(std::span<const std::byte> payload) {
     return out;
 }
 
+namespace {
+
+// u32 0, u32 count, then count records of `words` u32s, exactly.
+std::vector<std::uint32_t> countedTable(std::span<const std::byte> data, std::size_t words, const char* what) {
+    BinaryReader r(data);
+    if (r.u32() != 0) throw ParseError(std::format("{}: first word is not 0", what));
+    const std::uint32_t count = r.u32();
+    if (std::uint64_t{count} * words * 4 != r.remaining())
+        throw ParseError(std::format("{}: {} records of {} bytes do not fill {} bytes", what, count, words * 4, r.remaining()));
+    std::vector<std::uint32_t> v(std::size_t{count} * words);
+    for (auto& x : v) x = r.u32();
+    return v;
+}
+
+} // namespace
+
+std::vector<SpeechEntry> decodeSpeechList(std::span<const std::byte> data) {
+    const auto v = countedTable(data, 3, "speech list");
+    std::vector<SpeechEntry> out(v.size() / 3);
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = {v[3 * i], v[3 * i + 1], v[3 * i + 2]};
+    return out;
+}
+
+std::vector<SoundMapping> decodeSoundMappings(std::span<const std::byte> data) {
+    const auto v = countedTable(data, 2, "sound mappings");
+    std::vector<SoundMapping> out(v.size() / 2);
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = {v[2 * i], v[2 * i + 1]};
+    return out;
+}
+
+std::vector<float> decodeESFX(std::span<const std::byte> payload) {
+    if (payload.size() % 4) throw ParseError(std::format("esfx: {} bytes is not whole floats", payload.size()));
+    BinaryReader r(payload);
+    std::vector<float> v(payload.size() / 4);
+    for (auto& f : v) f = r.f32();
+    return v;
+}
+
+std::vector<std::uint32_t> decodeMRVB(std::span<const std::byte> payload) {
+    if (payload.size() % 4) throw ParseError(std::format("MRVB: {} bytes is not whole words", payload.size()));
+    BinaryReader r(payload);
+    std::vector<std::uint32_t> v(payload.size() / 4);
+    for (auto& w : v) w = r.u32();
+    return v;
+}
+
 } // namespace jddvd::asura

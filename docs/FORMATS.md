@@ -315,26 +315,79 @@ multi-key bones, and 139,640 of 139,815 position values are plausible. A
 bone's position count is 1 (constant) or equal to its rotation count (the
 keys share the time track).
 
-The rotation packing is NOT confirmed. Report 14's bit-flip statistics
-over the walk cycle put field boundaries at bits 0, 11 and 20: an 11-bit
-field (bits 0-10), two 9-bit fields (11-19, 20-28) and three bits 29-31
-that act as signs. In "Walter_Walk" bit 31 flips exactly where the bits
-20-28 value passes through zero, so that field is a magnitude with its sign
-in bit 31. The bits 0-10 field crosses its midpoint smoothly (0x3FF to
-0x400), so it looks offset-binary. Report 11's reading (three 9-bit
-fields at bit 2) is wrong. The candidates are in `rotationPackings()`; the
-Animations tab cycles them with K, and the report section "rotation packing
-against skeleton rest poses" ranks every encoding, sign bit, scale and
-component order by how well single-key (still) bones match the skeleton's
-rest rotation.
-Report 15: none of the four browser packings is right (all four walk
-screenshots are tangled; at best 5% of single-key bones match the rest
-pose). Its one printed sample pairs the word A0080400 with a rest rotation
-of exactly (0, 1, 0, 0); all three fields of that word sit at their zero
-points, which fits a "drop the largest component" packing with an index in
-bits 30-31, but that packing is much rougher on the walk (mean 1-|dot|
-0.08, worst 1.0), so it is not settled. The report now prints 400 samples
-and the "Walter" skeleton for an offline search.
+Rotation words (report 16; confirmed by eye on "Walter_Walk" in the
+Animations tab: upright, symmetrical, mid-stride): w plus a rotation axis
+in spherical coordinates.
+
+```
+bits  0-10  w * 1024            0..1024 (w >= 0)
+bits 11-19  axis latitude       0..256 = 0..90 degrees toward y
+bits 20-28  axis longitude      0..256 = 0..90 degrees from z toward x
+bit  29     z negative
+bit  30     y negative
+bit  31     x negative
+axis = (cos lat * sin lon, sin lat, cos lat * cos lon)
+(x, y, z) = axis * sqrt(1 - w^2)
+```
+
+Evidence: over 400 single-key bones compared with their skeleton's rest
+rotation, the fields' largest values are exactly 1024, 256 and 256. Every
+identity rotation has w = 1024 with arbitrary axis bits. A Biped pelvis at
+rest, (-0.5, 0.5, -0.5, 0.5), is 512 | 100 << 11 | 128 << 20 with bits 29
+and 31 (35.26 degrees is asin(1/sqrt 3)). When the latitude is 256 (the y
+pole), the longitude varies freely. 223 of the 400 samples match their rest
+pose within ~3.6 degrees; the rest are bones posed away from rest. On the
+walk cycle, neighbouring keys differ by a mean 1-|dot| of 0.0015 (worst
+0.027), against 0.0095 for the best earlier reading. Reports 11-15 tried
+offset and sign-magnitude xyz fields, which were wrong. The browser keeps
+those readings under K for comparison.
+
+Skeletons are y-down: the head sits at -y from the chest, and the legs at
++y from the pelvis. The Animations tab draws them upright; V flips that.
+
+### Bink audio (music, cutscene speech) — `src/formats/bink/Bink.cpp`
+
+`Sounds/Music/{Action,Tension}/*.bik` and `Sounds/Spch_En/Cutscene/*.bik` are
+Bink files ("BIKi"). The decoder is written from the public format
+description and checked sample for sample against ffmpeg's decoder on
+synthetic Bink files (made-up spectra; RDFT mono and stereo match to 5e-6,
+DCT stereo to 1e-4 after a 2/N normalisation), so no game audio was used to
+build it.
+
+```
+container: "BIK" + version, u32 size-8, frames, largest frame, frames,
+  width, height, fps num, fps den, video flags, audio tracks;
+  per track: u32 max decoded size; per track: u16 rate, u16 flags
+  (0x1000 DCT, 0x2000 stereo, 0x4000 16-bit); per track: u32 id;
+  (frames+1) x u32 offsets, bit 0 = keyframe
+frame: per audio track {u32 size, packet}, then video
+packet: u32 decoded size, then blocks (each aligned to 32 bits)
+block, per channel: 2 floats (5-bit exponent, 23-bit mantissa, sign),
+  8-bit quantizer per band (Bark-like band edges), then groups of 8
+  coefficients (or a run of 8 x {2..64}) with a 4-bit width and a sign
+  bit per non-zero value; inverse real DFT (or DCT-III); blocks
+  cross-fade over frameLength/16 samples. Bits LSB first.
+RDFT stereo is coded as one interleaved stream at twice the rate.
+```
+
+The report (section "audio") decodes every Bink file and counts packets
+that run out of bits, clipped samples, and audio length against video length.
+The browser's Sounds tab lists the Bink files with the embedded WAVs; Space
+plays one.
+
+### Speech list, sound mappings, esfx, MRVB — `src/formats/asura/Sound.cpp`
+
+```
+speech list (RSCF type 0 id 3, en_sound_list_speech.ini):
+  u32 0, u32 count (1391), count x {u32 id, u32 offset, u32 size}
+sound mappings (RSCF type 5): u32 0, u32 count, count x {u32 from, u32 to}
+esfx v2: f32[2] (0, 0.2); v3: f32[6] (0, 0.2, 0, 0, 0, 24)
+MRVB v0: u32[2] (0, 0 in the samples)
+```
+
+Which file the speech offsets point into is still open: the report checks
+every file for RIFF headers at those offsets. The meaning of the esfx and
+MRVB values is open too; the report lists their distinct values per level.
 
 ### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
 

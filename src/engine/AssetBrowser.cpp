@@ -1,5 +1,7 @@
 #include "engine/AssetBrowser.hpp"
 
+#include "formats/bink/Bink.hpp"
+
 #include "core/FileSystem.hpp"
 #include "formats/asura/Chunks.hpp"
 
@@ -365,11 +367,49 @@ void AssetBrowser::updateFlyCamera() {
     if (k[SDL_SCANCODE_C]) move(0, -1, 0);
 }
 
+void AssetBrowser::addLooseFiles(const std::filesystem::path& root) {
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(root, ec); it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec)) continue;
+        if (fs::toLower(it->path().extension().string()) != ".bik") continue;
+        asura::ResourceEntry e;
+        e.name = std::filesystem::relative(it->path(), root, ec).generic_string();
+        e.container = it->path();
+        e.dataSize = static_cast<std::uint32_t>(it->file_size(ec));
+        e.chunkTag = "BIK";
+        looseFiles_.push_back(std::move(e));
+        sounds_.push_back(&looseFiles_.back());
+    }
+    std::sort(sounds_.begin(), sounds_.end(), [](const asura::ResourceEntry* a, const asura::ResourceEntry* b) {
+        return asura::ResourceIndex::normalize(a->name) < asura::ResourceIndex::normalize(b->name);
+    });
+}
+
 void AssetBrowser::playCurrent() {
     if (mode_ != Mode::Sounds || sounds_.empty()) return;
     if (stream_) { SDL_DestroyAudioStream(stream_); stream_ = nullptr; }
-    auto data = asura::ResourceIndex::readData(*sounds_[static_cast<std::size_t>(cursor_)]);
+    const auto& entry = *sounds_[static_cast<std::size_t>(cursor_)];
+    auto data = asura::ResourceIndex::readData(entry);
     if (!data) { status_ = "read failed"; return; }
+    if (entry.chunkTag == "BIK") {
+        try {
+            const Uint64 t0 = SDL_GetTicks();
+            std::uint32_t rate = 0;
+            int channels = 0;
+            const auto pcm = bink::decodeTrack(*data, 0, rate, channels);
+            SDL_AudioSpec spec{SDL_AUDIO_F32, channels, static_cast<int>(rate)};
+            stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+            if (!stream_) { status_ = std::string("audio device failed: ") + SDL_GetError(); return; }
+            SDL_PutAudioStreamData(stream_, pcm.data(), static_cast<int>(pcm.size() * sizeof(float)));
+            SDL_ResumeAudioStreamDevice(stream_);
+            status_ = std::format("playing Bink: {} Hz, {} ch, {:.1f}s (decoded in {} ms)", rate, channels,
+                                  static_cast<double>(pcm.size()) / channels / rate, SDL_GetTicks() - t0);
+        } catch (const std::exception& ex) {
+            status_ = std::string("Bink decode failed: ") + ex.what();
+        }
+        return;
+    }
     SDL_AudioSpec spec;
     Uint8* buf = nullptr;
     Uint32 len = 0;
@@ -462,7 +502,7 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
                 loadMaterialTextures();
             }
             break;
-        case SDLK_V: flipV_ = !flipV_; break;
+        case SDLK_V: flipV_ = !flipV_; break; // textures: flip V; animations: draw y-up
         case SDLK_Y: zUp_ = !zUp_; break;
         case SDLK_R: spin_ = !spin_; break;
         default: break;
@@ -867,7 +907,8 @@ void AssetBrowser::renderSkeleton(float w, float h, float top) {
         if (zUp_) { const float t = y; y = z; z = -t; }
         const float rx = x * cy + z * sy, rz = -x * sy + z * cy;
         const float ry = y * cp - rz * sp;
-        return SDL_FPoint{ox + rx * scale, oy - ry * scale};
+        // Asura skeletons are y-down (the head sits at -y from the chest).
+        return SDL_FPoint{ox + rx * scale, flipV_ ? oy - ry * scale : oy + ry * scale};
     };
     SDL_SetRenderDrawColor(renderer_, 120, 200, 255, 255);
     for (std::size_t i = 1; i < bones.size(); ++i) {

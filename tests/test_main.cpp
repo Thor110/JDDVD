@@ -11,6 +11,7 @@
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Skeleton.hpp"
 #include "formats/asura/Animation.hpp"
+#include "formats/bink/Bink.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
@@ -647,7 +648,7 @@ void testAnimation() {
     k.u32(1); k.u32(0); k.u32(1); k.u32(0);        // bone 0: 1 rotation, 1 position
     k.u32(0); k.u32(0x128); k.u32(1); k.u32(0x2A); // bone 1: static, stale words
     k.u32(2); k.u32(1); k.u32(0); k.u32(1);        // bone 2: 2 rotations, no position
-    const std::uint32_t identity = 1023u; // x mid-range (11-bit offset), y and z zero
+    const std::uint32_t identity = 1024u; // w = 1
     k.u32(identity); k.u32(identity); k.u32(identity);
     putU16(k, 0); putU16(k, 0); putU16(k, 65535);
     putF(k, 1); putF(k, 2); putF(k, 3);
@@ -673,13 +674,66 @@ void testAnimation() {
     auto st = asura::decodeHCAN(m.out);
     CHECK(st.staticTracks == 2 && st.tracks[2].rotCount == 1 && st.hasKeys() && st.rotationWords[0] == identity && st.trailingBytes == 12);
     const auto u = asura::unpackRotation(identity);
-    CHECK(std::fabs(u[0]) < 0.01f && u[3] > 0.999f);
-    // Sign-magnitude z: full magnitude with bit 31 set.
-    const auto z = asura::unpackRotation(1023u | (511u << 20) | (1u << 31));
-    CHECK(std::fabs(z[2] + 0.7071f) < 0.001f && std::fabs(z[3] - 0.7071f) < 0.001f);
-    // The report 11 packing is still selectable.
-    const auto old = asura::unpackRotation((255u << 2) | (255u << 11) | (255u << 20), asura::rotationPackings()[3]);
+    CHECK(std::fabs(u[0]) + std::fabs(u[1]) + std::fabs(u[2]) < 0.01f && u[3] > 0.999f);
+    // w + spherical axis: w 0.5, axis 35.26 deg toward y, 45 deg from z to x,
+    // x and z negative -> (-0.5, 0.5, -0.5, 0.5), as a Biped pelvis rests.
+    const auto pelvis = asura::unpackRotation(512u | (100u << 11) | (128u << 20) | (1u << 29) | (1u << 31));
+    CHECK(std::fabs(pelvis[0] + 0.5f) < 0.005f && std::fabs(pelvis[1] - 0.5f) < 0.005f && std::fabs(pelvis[2] + 0.5f) < 0.005f &&
+          std::fabs(pelvis[3] - 0.5f) < 0.001f);
+    // Latitude 256 is the y pole, whatever the longitude: (0, -0.707, 0, 0.707).
+    const auto pole = asura::unpackRotation(724u | (256u << 11) | (125u << 20) | (1u << 30));
+    CHECK(std::fabs(pole[1] + 0.7071f) < 0.001f && std::fabs(pole[0]) < 0.001f && std::fabs(pole[2]) < 0.001f);
+    // An earlier reading is still selectable.
+    const auto old = asura::unpackRotation((255u << 2) | (255u << 11) | (255u << 20), asura::rotationPackings().back());
     CHECK(old[3] > 0.999f);
+}
+
+// A one-block Bink Audio packet holding only a DC coefficient decodes to a
+// constant: x = 0.5 * c0 with c0 = value * root, root = 2 / (sqrt(N) * 32768).
+void testBinkAudio() {
+    struct Bits {
+        std::vector<std::uint8_t> bytes;
+        std::size_t n = 0;
+        void put(std::uint32_t v, unsigned count) {
+            for (unsigned i = 0; i < count; ++i, ++n) {
+                if (n % 8 == 0) bytes.push_back(0);
+                bytes.back() = static_cast<std::uint8_t>(bytes.back() | (((v >> i) & 1u) << (n % 8)));
+            }
+        }
+    };
+    bink::AudioDecoder probe(11025, 1, false);
+    CHECK(probe.frameLength() == 512);
+    Bits b;
+    b.put(0, 32);                     // decoded size (ignored)
+    b.put(23, 5); b.put(1u << 19, 23); b.put(0, 1); // c0 = 2^19
+    b.put(0, 5); b.put(0, 23); b.put(0, 1);         // c1 = 0
+    for (std::size_t i = 0; i < probe.bands(); ++i) b.put(0, 8);
+    b.put(1, 1); b.put(15, 4); b.put(0, 4);          // one run of 64 x 8 zero coefficients
+    while (b.n % 32) b.put(0, 1);
+    // Wrap it in a BIKi container: one frame, one track, no video data.
+    Builder f;
+    const std::uint32_t headerSize = 44 + 12 + 8;
+    const std::uint32_t frameSize = 4 + static_cast<std::uint32_t>(b.bytes.size());
+    f.raw(std::string("BIKi", 4));
+    f.u32(headerSize + frameSize - 8); f.u32(1); f.u32(frameSize); f.u32(1);
+    f.u32(0); f.u32(0); f.u32(15); f.u32(1); f.u32(0); f.u32(1);
+    f.u32(0); putU16(f, 11025); putU16(f, 0x4000); f.u32(0);
+    f.u32(headerSize | 1); f.u32(headerSize + frameSize);
+    f.u32(static_cast<std::uint32_t>(b.bytes.size()));
+    f.raw(std::string(b.bytes.begin(), b.bytes.end()));
+    const auto file = bink::parse(f.out);
+    CHECK(file.version == 'i' && file.frameCount == 1 && file.tracks.size() == 1 && file.keyframe[0] && file.tracks[0].channels() == 1);
+    std::uint32_t rate = 0;
+    int channels = 0;
+    const auto pcm = bink::decodeTrack(f.out, 0, rate, channels);
+    CHECK(rate == 11025 && channels == 1 && pcm.size() == 512 - 32);
+    const float expected = 0.5f * 524288.0f * 2.0f / (std::sqrt(512.0f) * 32768.0f);
+    bool flat = !pcm.empty();
+    for (float v : pcm) flat &= std::fabs(v - expected) < 1e-4f;
+    CHECK(flat);
+    bool threw = false;
+    try { (void)bink::parse(std::span<const std::byte>(f.out).first(40)); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
 }
 
 void testSound() {
@@ -697,6 +751,19 @@ void testSound() {
     p.u32(100000);
     CHECK(p.out.size() == 4 + 84);
     auto e = asura::decodePHON(p.out);
+    // Speech list and sound mappings: u32 0, u32 count, records.
+    Builder sl;
+    sl.u32(0); sl.u32(2); sl.u32(10006); sl.u32(100); sl.u32(50); sl.u32(10007); sl.u32(150); sl.u32(60);
+    const auto speech = asura::decodeSpeechList(sl.out);
+    CHECK(speech.size() == 2 && speech[1].id == 10007 && speech[1].offset == 150 && speech[1].size == 60);
+    Builder sm;
+    sm.u32(0); sm.u32(1); sm.u32(6149); sm.u32(6107);
+    const auto maps = asura::decodeSoundMappings(sm.out);
+    CHECK(maps.size() == 1 && maps[0].from == 6149 && maps[0].to == 6107);
+    bool bad = false;
+    sm.u32(1);
+    try { (void)asura::decodeSoundMappings(sm.out); } catch (const ParseError&) { bad = true; }
+    CHECK(bad);
     CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].delays[5] == 10.0f);
 }
 
@@ -773,6 +840,7 @@ int main() {
         {"CollisionLayoutV3", testCollisionLayoutV3},
         {"Animation", testAnimation},
         {"Sound", testSound},
+        {"BinkAudio", testBinkAudio},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;
