@@ -55,6 +55,7 @@ AnimationTable decodeATBL(const Chunk& c) {
     AnimationTable t;
     t.rows = r.u32();
     t.columns = r.u32();
+    if (r.remaining() == 0) return t; // a size with no strings
     if (t.rows == 0 || t.columns == 0 || t.rows > 4096 || t.columns > 256 || std::size_t(t.rows) * t.columns * 4 > r.remaining())
         throw ParseError(std::format("ATBL: {} x {} cells do not fit", t.rows, t.columns));
     // A NUL-terminated string padded to a multiple of 4 bytes.
@@ -71,6 +72,7 @@ AnimationTable decodeATBL(const Chunk& c) {
     };
     t.set = text();
     t.master = text();
+    if (t.slave()) t.parent = text();
     t.stance = text();
     t.cells.reserve(std::size_t(t.rows) * t.columns);
     for (std::size_t i = 0; i < std::size_t(t.rows) * t.columns; ++i) {

@@ -261,7 +261,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
     }
     if (m.skeleton) {
         m.bind = game::bindPose(*m.skeleton);
-        findActorClips(m);
+        findActorClips(m, entry->container);
     }
     // Its texture: the one named after the model, else one in the same file
     // whose name starts with the model's ("casual_female_new"), else the first.
@@ -352,7 +352,7 @@ void AssetBrowser::spawnActors() {
     for (const auto& [name, mesh] : actorMeshes_)
         if (mesh) {
             ++models;
-            posed += (mesh->skeleton && (mesh->idleClip >= 0 || mesh->walkClip >= 0)) ? 1 : 0;
+            posed += (mesh->skeleton && mesh->unarmed.stand >= 0) ? 1 : 0;
         }
     actorInfo_ = std::format("characters: {} placed, {} drawn ({} hostile), {}/{} models animated{}{}{}", characters, actors_.size(), hostile, posed, models,
                              npcTemplates_.empty() ? ", no NPC templates (Misc/NPCTemps.asr)" : "",
@@ -360,13 +360,17 @@ void AssetBrowser::spawnActors() {
                              noModel ? std::format(", {} without a model", noModel) : "");
 }
 
-// The clips a character plays. Standing and walking come from the
-// animation tables (ATBL): row 0 and row 1 of column 0 in a "HANDS EMPTY"
-// table whose clips have one track per bone of the skeleton. Which table a
-// character uses is not traced, so the first that fits is taken (ours).
-// Failing that, and for the death (no table row found for it yet), clips
-// are found by name: "idle"/"stand"/"fidget", "walk"/"run", "death"/"die".
-void AssetBrowser::findActorClips(ActorMesh& m) {
+// The clips a character plays, from the animation tables (ATBL) the way
+// the data links them: the model's own file holds a slave table per stance
+// naming its master set ("business_female" -> "Normal_f"); a cell is the
+// slave's clip, or the master's where the slave has "0". Files with no
+// slave (Walter, vampire_m) hold a master table themselves. Masters differ
+// in size, so a state's row is found by its clip name in column 0: "_stand"
+// (else row 0), "_walk", "_death" (else "_crumple"), "_surrender_fidget".
+// Unarmed characters use the HANDS EMPTY stance, armed ones ONE HANDED
+// WEAPON NEUTRAL when there is one. Which cell the original reads in each
+// state is not traced (ours); with no table, clips are found by name.
+void AssetBrowser::findActorClips(ActorMesh& m, const std::filesystem::path& container) {
     if (hcanEntries_.empty()) {
         for (const auto* e : animations_) {
             hcanEntries_.push_back(e);
@@ -380,7 +384,7 @@ void AssetBrowser::findActorClips(ActorMesh& m) {
                     chunk.tag = {'A', 'T', 'B', 'L'};
                     chunk.version = c.chunkVersion;
                     chunk.payload = *data;
-                    animationTables_.push_back(asura::decodeATBL(chunk));
+                    animationTables_.push_back({lowerStem(c.container), asura::decodeATBL(chunk)});
                 } catch (const std::exception&) {}
             }
         }
@@ -388,7 +392,7 @@ void AssetBrowser::findActorClips(ActorMesh& m) {
     const std::size_t bones = m.skeleton->bones.size();
     // A clip by its exact name, if it fits the skeleton.
     auto exact = [&](const std::string& name) -> int {
-        if (name.empty()) return -1;
+        if (name.empty() || name == "0") return -1;
         const auto want = fs::toLower(name);
         for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
             if (hcanNames_[i] != want) continue;
@@ -403,42 +407,66 @@ void AssetBrowser::findActorClips(ActorMesh& m) {
         }
         return -1;
     };
-    for (const auto& t : animationTables_) {
-        if (t.stance != "HANDS EMPTY" || t.rows < 2) continue;
-        const int stand = exact(t.cell(0, 0));
-        if (stand < 0) continue;
-        m.idleClip = stand;
-        m.walkClip = exact(t.cell(1, 0));
-        m.clipSource = t.set;
-        break;
-    }
+    const auto file = lowerStem(container);
+    auto tableIn = [&](const std::string& f, const std::string& stance, bool slave) -> const asura::AnimationTable* {
+        for (const auto& [where, t] : animationTables_)
+            if (where == f && t.stance == stance && t.slave() == slave && !t.cells.empty()) return &t;
+        return nullptr;
+    };
+    auto masterOf = [&](const std::string& set, const std::string& stance) -> const asura::AnimationTable* {
+        const auto want = fs::toLower(set);
+        for (const auto& [where, t] : animationTables_)
+            if (!t.slave() && t.stance == stance && fs::toLower(t.set) == want && !t.cells.empty()) return &t;
+        return nullptr;
+    };
+    auto resolve = [&](const std::string& stance, ActorMesh::ClipSet& out) {
+        const auto* slave = tableIn(file, stance, true);
+        const auto* master = slave ? masterOf(slave->parent, stance) : tableIn(file, stance, false);
+        if (!master) return;
+        auto cell = [&](std::uint32_t row, std::uint32_t col) -> std::string {
+            if (slave) {
+                const auto& v = slave->cell(row, col);
+                if (!v.empty() && v != "0") return v;
+            }
+            return master->cell(row, col);
+        };
+        auto rowEnding = [&](std::string_view suffix) -> int {
+            for (std::uint32_t r = 0; r < master->rows; ++r)
+                if (fs::toLower(master->cell(r, 0)).ends_with(suffix)) return static_cast<int>(r);
+            return -1;
+        };
+        auto clipFor = [&](int row) { return row < 0 ? -1 : exact(cell(static_cast<std::uint32_t>(row), 0)); };
+        int standRow = rowEnding("_stand");
+        if (standRow < 0) standRow = 0;
+        out.stand = clipFor(standRow);
+        out.walk = clipFor(rowEnding("_walk"));
+        out.death = clipFor(rowEnding("_death"));
+        if (out.death < 0) out.death = clipFor(rowEnding("_crumple"));
+        out.surrender = clipFor(rowEnding("_surrender_fidget"));
+        m.clipSource = slave ? std::format("{} (slave of {})", slave->set, slave->parent) : master->set;
+    };
+    resolve("HANDS EMPTY", m.unarmed);
+    resolve("ONE HANDED WEAPON NEUTRAL", m.armed);
+    if (m.unarmed.stand >= 0) return;
+
+    // No table fits: find clips by name among every HCAN for the skeleton.
     auto find = [&](std::initializer_list<std::string_view> words, std::initializer_list<std::string_view> avoid = {}) -> int {
-        // The table's own set first ("athletic_f_..."), then any.
-        const auto prefix = m.clipSource.empty() ? std::string() : fs::toLower(m.clipSource) + "_";
-        for (int pass = prefix.empty() ? 1 : 0; pass < 2; ++pass)
         for (const auto word : words)
             for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
                 const auto& n = hcanNames_[i];
                 if (n.find(word) == std::string::npos) continue;
-                if (pass == 0 && !n.starts_with(prefix)) continue;
                 bool skip = false;
                 for (const auto bad : avoid) skip = skip || n.find(bad) != std::string::npos;
                 if (skip) continue;
-                auto data = asura::ResourceIndex::readData(*hcanEntries_[i]);
-                if (!data) continue;
-                try {
-                    auto anim = asura::decodeHCAN(*data);
-                    if (anim.tracks.size() != bones || !anim.hasKeys()) continue;
-                    m.clips.push_back(std::move(anim));
-                    return static_cast<int>(m.clips.size() - 1);
-                } catch (const std::exception&) {}
+                const int k = exact(n);
+                if (k >= 0) return k;
             }
         return -1;
     };
-    if (m.idleClip < 0) m.idleClip = find({"idle", "stand", "fidget"}, {"hud", "crouch"});
-    if (m.walkClip < 0) m.walkClip = find({"walk", "run"}, {"hud", "crouch", "back"});
-    m.deathClip = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
-    m.surrenderClip = find({"surrender_fidget", "surrender"}, {"hud", "scared"});
+    m.unarmed.stand = find({"_stand", "idle", "fidget"}, {"hud", "crouch"});
+    m.unarmed.walk = find({"_walk", "run"}, {"hud", "crouch", "back"});
+    m.unarmed.death = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
+    m.unarmed.surrender = find({"surrender_fidget", "surrender"}, {"hud", "scared"});
 }
 
 // Writes each actor's vertices: its model turned to its yaw and posed by
@@ -463,21 +491,22 @@ void AssetBrowser::updateActorGeometry() {
         }
         d.lastPosition = a.position;
         // Its clip: death once dead, walk while moving, else idle.
-        int want = m.idleClip;
-        if (a.state == game::Actor::State::Dead) want = m.deathClip;
-        else if (a.state == game::Actor::State::Surrender && m.surrenderClip >= 0) want = m.surrenderClip;
-        else if (d.speed > 0.3f && m.walkClip >= 0) want = m.walkClip;
+        const auto& set = a.armed && m.armed.stand >= 0 ? m.armed : m.unarmed;
+        int want = set.stand;
+        if (a.state == game::Actor::State::Dead) want = set.death;
+        else if (a.state == game::Actor::State::Surrender && set.surrender >= 0) want = set.surrender;
+        else if (d.speed > 0.3f && set.walk >= 0) want = set.walk;
         if (want != d.clip) { d.clip = want; d.animTime = 0; }
         d.animTime += dt;
         const float dx = a.position[0] - camPos_[0], dz = a.position[2] - camPos_[2];
         const bool near = dx * dx + dz * dz < 40.0f * 40.0f;
         if (m.skeleton && d.clip >= 0 && near && a.state != game::Actor::State::Arrested) {
             const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
-            const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, d.clip != m.deathClip);
+            const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
             game::skin(m.verts, m.bind, pose, skinned);
             const float phi = a.yaw + std::numbers::pi_v<float>;
             const float c = std::cos(phi), s = std::sin(phi);
-            const float squash = a.state == game::Actor::State::Surrender && m.surrenderClip < 0 ? 0.72f : 1.0f;
+            const float squash = a.state == game::Actor::State::Surrender && set.surrender < 0 ? 0.72f : 1.0f;
             for (std::size_t k = 0; k < skinned.size(); ++k) {
                 const auto l = world::fromData(skinned[k]);
                 const float y = (l[1] - m.feet) * squash;

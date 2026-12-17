@@ -233,8 +233,9 @@ private:
         game::Pose bind;
         float feet = 0;                                   // engine y of the lowest bind vertex
         std::vector<asura::Animation> clips;
-        int idleClip = -1, walkClip = -1, deathClip = -1, surrenderClip = -1;
-        std::string clipSource;                           // the ATBL set the clips came from, if any
+        struct ClipSet { int stand = -1, walk = -1, death = -1, surrender = -1; };
+        ClipSet unarmed, armed;                           // HANDS EMPTY; ONE HANDED WEAPON NEUTRAL
+        std::string clipSource;                           // the ATBL table the clips came from, if any
     };
     struct ActorDraw {
         const ActorMesh* mesh = nullptr;
@@ -285,10 +286,11 @@ private:
     void spawnActors();
     const ActorMesh* actorMesh(const std::string& model);
     void updateActorGeometry();
-    void findActorClips(ActorMesh& mesh);
+    void findActorClips(ActorMesh& mesh, const std::filesystem::path& container);
     std::vector<const asura::ResourceEntry*> hcanEntries_;  // every HCAN, for actor clips
     std::vector<std::string> hcanNames_;
-    std::vector<asura::AnimationTable> animationTables_; // every ATBL, loaded with hcanEntries_
+    struct FileTable { std::string file; asura::AnimationTable table; }; // file: lower-case stem
+    std::vector<FileTable> animationTables_; // every ATBL, loaded with hcanEntries_
     Uint64 actorAnimTicks_ = 0;
     std::size_t skinnedActors_ = 0;
     void loadViewWeapon();

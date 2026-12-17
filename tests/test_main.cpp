@@ -1052,8 +1052,25 @@ void testAnimationTable() {
     CHECK(t.set == "Athletic_f" && t.master == "Master" && t.stance == "HANDS EMPTY");
     CHECK(t.rows == 2 && t.columns == 2 && t.cells.size() == 4 && t.trailing == 0);
     CHECK(t.cell(0, 0) == "Athletic_f_stand" && t.cell(0, 1).empty() && t.cell(1, 0) == "Athletic_f_walk" && t.cell(1, 1) == "Athletic_f_melee");
+    // A slave table: four header strings, "0" cells left to the master.
+    Builder sb;
+    sb.u32(1); sb.u32(2);
+    for (const char* str : {"business_female", "Slave", "Normal_f", "HANDS EMPTY", "0", "business_female_talk"}) {
+        std::string z(str);
+        z.push_back('\0');
+        while (z.size() % 4) z.push_back('\0');
+        sb.raw(z);
+    }
+    const auto st = asura::decodeATBL(chunkOf(storage, "ATBL", 3, sb));
+    CHECK(st.slave() && st.parent == "Normal_f" && st.stance == "HANDS EMPTY" && st.trailing == 0);
+    CHECK(st.cell(0, 0) == "0" && st.cell(0, 1) == "business_female_talk" && st.cell(5, 5).empty());
+    // A size with no strings.
+    Builder eb;
+    eb.u32(8); eb.u32(6);
+    const auto et = asura::decodeATBL(chunkOf(storage, "ATBL", 3, eb));
+    CHECK(et.rows == 8 && et.columns == 6 && et.cells.empty() && et.cell(0, 0).empty());
     Builder bad;
-    bad.u32(1000); bad.u32(1000);
+    bad.u32(1000); bad.u32(1000); bad.u32(0);
     bool threw = false;
     try { (void)asura::decodeATBL(chunkOf(storage, "ATBL", 3, bad)); } catch (const ParseError&) { threw = true; }
     CHECK(threw);

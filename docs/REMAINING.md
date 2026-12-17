@@ -43,8 +43,8 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Placement and models | done | ENTI 0x8001 → NPC template → PCChars model | |
-| Skinned animation | partial | Skinning from HSKN + HCAN; stand and walk from an ATBL table, death and surrender by name (ours) | Which table each character uses and which cells per state; blending between clips; layered clips (Fettle, shot) |
-| Animation tables (ATBL) | partial | Decoded: set, stance, rows x columns of clip names | Meaning of every row and column; trace FUN_0042d830 and FUN_004e0a10 |
+| Skinned animation | partial | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours) | Which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
+| Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
 | AI | partial | Idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
 | Voices and barks | missing | Speech ids resolve | Play the right lines at the right events |
@@ -56,7 +56,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | partial | Track table (42), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where levels send 0x35; confirm track n = entry n - 1; the game-start table (Ghidra line ~107938) |
+| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow

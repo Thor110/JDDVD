@@ -705,17 +705,31 @@ from byte +8). Which entity sends which list, and when, is not traced.
 
 ## Animation tables (`ATBL`, version 3)
 
-Decoded by `asura::decodeATBL`.
+Decoded by `asura::decodeATBL`; report 32 decodes all 274.
 
 ```
 u32 rows, u32 columns
 strings, NUL-terminated, each padded to 4 bytes:
-  animation set ("Athletic_f"), "Master", stance ("HANDS EMPTY",
-  "ONE HANDED WEAPON AIM", ...), then rows x columns clip names
-  row by row ("NA" = none)
+  master table: set ("Athletic_f"), "Master", stance
+  slave table:  set ("business_female"), "Slave", master set ("Normal_f"), stance
+  then rows x columns clip names, row by row
+  ("NA" = none; in a slave table "0" = the master's clip)
 ```
 
-In Athletic_f / HANDS EMPTY (46 x 12) column 0 runs stand, walk, walkback,
-run, runback, sprint, runleft, ...; row 0 reads stand, Fettle, -, -, -,
-throwgrenade, -, fidget, shot_torso, melee, -, onfire. The clip names are
-HCAN names in the same set's file (PCChars/Athletic_f.asr, ...).
+Some tables are only the 8-byte size (Serving_Bot). Master tables live in
+the animation set files (PCChars/Athletic_f.asr, Normal_m.asr, ...), seven
+per set: HANDS EMPTY and AIM / NEUTRAL for ONE HANDED WEAPON, SHOTGUN and
+TWO HANDED WEAPON (clip suffixes _ohwa, _sa, _sn, _thwa, _thwn). Slave
+tables live in each character's model file and override a few cells
+(smoking, talk). The first-person arms use LEFT ARM, RIGHT ARM and WEAPON
+(14 x 23). Small masters (Walter 8 x 2, vampire_m 15 x 9) have their own
+row layouts.
+
+In the full 46 x 12 masters column 0 is the movement: 0 stand, 1 walk,
+2 walkback, 3 run, 4 runback, 5 sprint, 6 runleft, 7 runright, 8-9 dodge,
+10 crouch, 11 crouch_fidget, 12-15 crouchwalk, 16 jump_air, 17 tumble,
+18 crumple, 19 death, 20 taunt, 21 surrender, 22 surrenderd,
+23 surrender_fidget, 24-29 scuttle and diagonals, 30-34 hurt, 35 arrest,
+36 arrested, 37 arrest_fidget, 38.. chat. Columns layer on it: 1 Fettle,
+2 draw, 3 holster, 4 shoot, 5 throwgrenade, 6 reload, 7 fidget,
+8 shot_torso, 9 melee, 11 onfire.

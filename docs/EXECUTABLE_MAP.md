@@ -187,25 +187,33 @@ tension\muzak1..2, tension\orchstr1, tension\tension1..9, tension\theme1,
 tension\ambient5, tension\muzak3..4, tension\ambient6..7,
 tension\outtakes, tension\complete, tension\orchstr2. The table says
 `.wav`; the PC files are Bink audio, `Sounds/Music/<Tension|Action>/*.bik`.
-Track 0 means "no music", so track n is taken as entry n - 1 (ours; the
-report now prints the words before the table and the opener's code bytes
-to confirm it).
+Track n is entry n - 1: the opener reads `[track * 4 + 0x5F3898]` (its code
+bytes in report 32), and the word at 0x5F3898 is not a name, so track 0 is
+"no music".
 
 Who plays what:
 
 - Message 0x35 (`FUN_0043c9d0`): f32 fade, u8 track (0 fades out), u8 loop.
   Nothing happens if that track is already playing.
 - The credits page (`FUN_0048a940`) plays track 0x1F, looped, fade 0.5.
-- A game start (Ghidra line ~107938, when no music is playing) picks from
-  an 11-entry table by `DAT_0061410c`: 33, 14, 1, 25, 25, 19, 21, 13, 9,
-  12, 8. What `DAT_0061410c` counts is not traced.
+- In Battle (multiplayer, game type `DAT_00614114` = 1), `FUN_00484ba0`
+  starts a level's music when none is playing, from an 11-entry table by
+  level number (`DAT_0061410c`): 33, 14, 1, 25, 25, 19, 21, 13, 9, 12, 8
+  (theme1, dnb2, ambient1, tension2, tension2, militar1, muzak1,
+  dnb1, breakbt5, concrete, breakbt4).
 - Loading a save restores the saved track (`FUN_004ab960`).
 - Message 0x8035 (`FUN_00562590`) is something else: it carries an int
   from a character, not a track.
 
-Where levels send 0x35 is still open: none of the stored messages sampled
-(SMSG, see FORMATS.md) is a 0x35. The report now decodes every SMSG and
-lists any music message.
+Where story and arcade levels send 0x35 is still open. None of the 5,160
+stored messages (SMSG, report 32) is a 0x35. Stored message lists are sent
+by `FUN_00443cd0(listId, sender)`: list ids are one number space split
+over the level's two SMSG chunks by ranges at 0x5E577C, and entities keep
+u16 list ids (0xFFFF = none) that they send on their events. The other
+message paths (`FUN_0043f700`, `FUN_0043f8d0`, `FUN_0043d590`) replay
+bundled or recorded messages (network, message 0x13 and 0x14). The report
+now scans every non-geometry chunk for a 0x35 record and groups the
+cutscene events (CTEV) by type.
 
 ## Animation tables
 

@@ -6,8 +6,8 @@
 // fades the music out). The numbers index a table of 42 names in the
 // executable (0x5F389C), "tension\ambient1.wav" first; the PC files are
 // Bink audio, Sounds/Music/<Tension|Action>/<name>.bik. Track n is entry
-// n - 1 (ours until the report confirms it: 0 means "no music", so the
-// table cannot start at 0).
+// n - 1: the opener reads [track * 4 + 0x5F3898] (report 32), so track 0
+// is "no music".
 //
 // When a new track starts, the one playing fades out over the fade time
 // while the new one starts at full volume (two slots, FUN_00426fe0).

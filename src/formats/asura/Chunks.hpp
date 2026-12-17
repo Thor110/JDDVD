@@ -111,22 +111,37 @@ struct StoredMessages {
 };
 StoredMessages decodeSMSG(const Chunk& c);
 
-// ATBL (version 3): an animation table. Layout (report 31):
+// ATBL (version 3): an animation table. Layout (reports 31-32):
 //   u32 rows, u32 columns
-//   strings, each NUL-terminated and padded to 4 bytes: the animation set
-//   ("Athletic_f"), "Master", the stance ("HANDS EMPTY", "ONE HANDED
-//   WEAPON AIM", ...), then rows x columns clip names, row by row; "NA" is
-//   an empty cell.
-// In "Athletic_f" / "HANDS EMPTY" column 0 runs stand, walk, walkback, run,
-// runback, sprint, runleft, ... and the other columns hold clips layered on
-// that movement (Fettle, throwgrenade, fidget, shot_torso, melee, onfire).
-// Anything after the cells is kept in `trailing`.
+//   strings, each NUL-terminated and padded to 4 bytes:
+//     master table: set ("Athletic_f"), "Master", stance
+//     slave table:  set ("business_female"), "Slave", master set
+//                   ("Normal_f"), stance
+//   then rows x columns clip names, row by row. "NA" is an empty cell; in a
+//   slave table "0" means "the master's clip".
+// A table can also be just its 8-byte size with no strings (Serving_Bot).
+// Stances: HANDS EMPTY, ONE HANDED WEAPON AIM / NEUTRAL, SHOTGUN AIM /
+// NEUTRAL, TWO HANDED WEAPON AIM / NEUTRAL (clip suffixes _ohwa, _sa, _sn,
+// _thwa, _thwn), and for the first-person arms LEFT ARM, RIGHT ARM, WEAPON.
+// In Athletic_f / HANDS EMPTY (46 x 12) column 0 is the movement: 0 stand,
+// 1 walk, 2 walkback, 3 run, 4 runback, 5 sprint, 6 runleft, 7 runright,
+// 8 dodgeleft, 9 dodgeright, 10 crouch, 11 crouch_fidget, 12-15 crouchwalk
+// (forward, back, left, right), 16 jump_air, 17 tumble, 18 crumple,
+// 19 death, 20 taunt, 21 surrender, 22 surrenderd, 23 surrender_fidget,
+// 24-29 scuttle and diagonals, 30-34 hurt (arms, legs, body), 35 arrest,
+// 36 arrested, 37 arrest_fidget, 38.. chat; the other columns hold clips
+// layered on it (1 Fettle, 2 draw, 3 holster, 4 shoot, 5 throwgrenade,
+// 6 reload, 7 fidget, 8 shot_torso, 9 melee, 11 onfire).
 struct AnimationTable {
-    std::string set, master, stance;
+    std::string set, master, parent, stance; // parent: the master set of a slave table
     std::uint32_t rows = 0, columns = 0;
-    std::vector<std::string> cells; // rows * columns, "" for "NA"
+    std::vector<std::string> cells; // rows * columns, "" for "NA"; empty when the table has no strings
     std::size_t trailing = 0;
-    [[nodiscard]] const std::string& cell(std::uint32_t row, std::uint32_t column) const { return cells[row * columns + column]; }
+    [[nodiscard]] bool slave() const { return master == "Slave"; }
+    [[nodiscard]] const std::string& cell(std::uint32_t row, std::uint32_t column) const {
+        static const std::string none;
+        return row < rows && column < columns && !cells.empty() ? cells[row * columns + column] : none;
+    }
 };
 AnimationTable decodeATBL(const Chunk& c);
 

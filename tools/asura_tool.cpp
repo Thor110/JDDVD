@@ -33,6 +33,7 @@
 #include "formats/asura/Npc.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
+#include "game/Music.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -2374,9 +2375,9 @@ void animationTableReport(const stdfs::path& root) {
                 continue;
             }
             withTrailing += t.trailing ? 1 : 0;
-            line += std::format("\n    {} / {} / {}: {} x {}{}", t.set, t.master, t.stance, t.rows, t.columns,
+            line += std::format("\n    {} / {}{} / {}: {} x {}{}", t.set, t.master, t.slave() ? " of " + t.parent : std::string(), t.stance, t.rows, t.columns,
                                 t.trailing ? std::format(", {} trailing bytes", t.trailing) : std::string());
-            if (!shown.insert(t.stance).second) continue;
+            if (t.cells.empty() || !shown.insert(t.master + "|" + t.stance).second) continue;
             std::string rows, cols;
             for (std::uint32_t i = 0; i < t.rows; ++i) rows += std::format(" {}:{}", i, t.cell(i, 0).empty() ? "-" : t.cell(i, 0));
             for (std::uint32_t j = 0; j < t.columns; ++j) cols += std::format(" {}:{}", j, t.cell(0, j).empty() ? "-" : t.cell(0, j));
@@ -2385,6 +2386,55 @@ void animationTableReport(const stdfs::path& root) {
         if (!line.empty()) print(std::format("--- {}{}\n", path.filename().string(), line));
     });
     print(std::format("{} tables, {} failed, {} with trailing bytes\n", tables, failed, withTrailing));
+}
+
+// Where story levels start their music: message 0x35 is the only way in
+// (FUN_0043c9d0) and no SMSG holds one, so this looks for a message record
+// laid out as SMSG stores them (u16 id 0x35 or 0x8035, u16 size 6 or 8, u32
+// target, f32 fade 0..60, u8 track 1..42, u8 loop 0/1) in every chunk
+// that is not geometry, and groups the cutscene events (CTEV) by type.
+void musicSourceReport(const stdfs::path& root) {
+    static const std::set<std::string> skip = {"EMOD", "NAV1", "RSCF", "HCAN", "HSKN", "SHAP", "MLIN", "LITE", "TXFL", "TEXT", "MTRL", "esfx"};
+    std::size_t hits = 0;
+    std::map<std::uint32_t, std::vector<std::string>> events;
+    std::map<std::uint32_t, std::size_t> eventCount;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            const std::vector<std::byte> raw(c.payload.begin(), c.payload.end());
+            if (tag == "CTEV" && raw.size() >= 4) {
+                const auto type = pe::u32(raw, 0);
+                ++eventCount[type];
+                auto& list = events[type];
+                if (list.size() < 6) {
+                    std::string hex;
+                    for (std::size_t i = 0; i < raw.size() && i < 96; ++i) hex += std::format(" {:02X}", static_cast<unsigned>(raw[i]));
+                    list.push_back(std::format("{} [{}]:{}", file, raw.size(), hex));
+                }
+            }
+            if (skip.count(tag) || raw.size() < 14) continue;
+            for (std::size_t at = 0; at + 14 <= raw.size(); at += 2) {
+                const auto id = static_cast<std::uint16_t>(pe::u32(raw, at) & 0xFFFF);
+                if ((id & 0x7FFF) != 0x35) continue;
+                const auto size = static_cast<std::uint16_t>(pe::u32(raw, at) >> 16);
+                if (size != 6 && size != 8) continue;
+                const auto bits = pe::u32(raw, at + 8);
+                float fade;
+                std::memcpy(&fade, &bits, 4);
+                const auto track = static_cast<unsigned>(raw[at + 12]), loop = static_cast<unsigned>(raw[at + 13]);
+                if (!(fade >= 0 && fade <= 60) || track < 1 || track > 42 || loop > 1) continue;
+                ++hits;
+                print(std::format("  {} {} v{} +{}: id 0x{:X} target {} fade {:g} track {} ({}) loop {}\n", file, tag, c.version, at, id,
+                                  pe::u32(raw, at + 4), fade, track, game::musicTableName(track), loop));
+            }
+        }
+    });
+    print(std::format("{} music records found\n\ncutscene events (CTEV) by type:\n", hits));
+    for (const auto& [type, list] : events) {
+        print(std::format("  type {}: {} events\n", type, eventCount[type]));
+        for (const auto& l : list) print("    " + l + "\n");
+    }
 }
 
 // Stored messages (SMSG) decoded: every message id with its payload sizes,
@@ -2719,6 +2769,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
+    guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });

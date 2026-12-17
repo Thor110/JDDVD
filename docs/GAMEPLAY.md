@@ -27,13 +27,15 @@ How we use it:
   bone pose it. Each vertex is moved by up to four bones from their bind
   pose to the animated pose and blended by weight (src/game/Skinning).
   Characters within 40 units are skinned every frame; farther ones keep
-  the rigid model. Standing and walking clips come from the first
-  animation table (ATBL, "HANDS EMPTY") whose clips fit the skeleton: row
-  0 and row 1 of column 0. Which table a character really uses, and which
-  cells the original picks in each state, are not traced (ours). Death
-  ("_death", else "crumple", held on its last frame) and surrender
-  ("surrender_fidget") are found by name in the same set. Without a
-  skeleton or clips the rigid model is used and tips over when it dies.
+  the rigid model. The clips come from the animation tables as the data
+  links them: the model file's slave table names its master set, and each
+  cell is the slave's clip or the master's (FORMATS.md). Unarmed
+  characters use HANDS EMPTY, armed ones ONE HANDED WEAPON NEUTRAL. The
+  row for each state is found by name in the table: stand, walk, death
+  (else crumple; held on its last frame), surrender_fidget. Which cells the
+  original reads in each state is not traced (ours). Without a table the
+  clips are found by name; without a skeleton the rigid model tips over
+  when it dies.
 - Who is hostile is read from the template name (ours): hoods, punks,
   suits, cyber goths, inmates, cultists, graffiti artists and sentry guns
   are perps. Vampires, the undead, zombies and skeletons are undead. Judges
@@ -132,5 +134,6 @@ out over the fade time (linear here: ours). Tracks stream from the Bink
 files a second ahead and loop when asked. The volume is the profile's music
 volume. The credits page plays track 0x1F as the original does. Levels
 start their music through message 0x35, but where that message comes from
-is not found yet, so levels are silent for now. In the asset browser, J in
+is not found yet, so story and arcade levels are silent for now. (Battle
+levels pick from a table by level number; Battle is not built yet.) In the asset browser, J in
 the Levels tab steps through the 42 tracks.
