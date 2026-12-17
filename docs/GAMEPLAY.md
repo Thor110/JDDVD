@@ -46,15 +46,24 @@ How we use it:
 
 ## What the player carries
 
-The player starts every level with no gun and no ammunition: fists, the
-challenge, the jump and the action key (confirmed by the user against the
-original). Fire punches (15 damage, 1.5 units, twice a second: our
-numbers). Armed perps who are killed or arrested drop their gun, drawn for
-now as a small turning gold box; walking over it picks it up with 12 rounds
-(ours). A first gun goes into the hand; the same gun again adds its rounds
-to the reserve; another kind is left on the floor. With no rounds left at
-all, fire punches again. Dying returns you to the start with fists only.
-The gun model is drawn only while you hold a Lawgiver.
+As in the original (EXECUTABLE_MAP.md, "Weapons"):
+
+- The player starts every level with no gun and no ammunition: fists, the
+  challenge, the jump and the action key.
+- Two guns can be carried, in weapon slots A and B; Weapon 1 and Weapon 2
+  switch between them, Drop weapon puts the one in hand on the floor.
+- Guns are picked up with the action key. Near one the game's own prompts
+  show: "Press action to swap weapon" (a new gun: into an empty slot, else it
+  replaces the one in hand, which is left on the floor) and "Press action to
+  get ammo" (a gun you already carry: its rounds are added).
+- The guns and their HUD models are the original's (game/Weapons.hpp), and
+  the HUD names them as the game does ("LAW GIVER", "JUDGE PUMP").
+
+Still ours until traced: punches (15 damage, 1.5 units, twice a second,
+from Melee, or from Fire with no gun), every gun firing like the Lawgiver,
+a 25-round magazine, perps dropping their gun with 12 rounds when stopped,
+and dropped guns drawn as a small turning gold box. The level's own pickups
+(probably ENTI 0x8016) are not placed yet: the next report lists them.
 
 ## Rules (ours, for now)
 

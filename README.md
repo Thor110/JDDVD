@@ -116,8 +116,10 @@ their own models; perps who see you turn and shoot, and a health and ammo
 display shows how you are doing. The rules and numbers behind that are a
 first version of our own, written down in
 [docs/GAMEPLAY.md](docs/GAMEPLAY.md) until the original's are traced.
-You start with fists only, as in the original: fire punches until you pick
-up a gun dropped by a perp you stopped. F7 hides or shows the Lawgiver in
+You start with fists only, as in the original. Near a gun the game's
+prompts show ("Press action to swap weapon", "Press action to get ammo");
+the action key takes it. Two guns can be carried (Weapon 1 and Weapon 2
+switch); Melee punches, and so does Fire with no gun. F7 hides or shows the Lawgiver in
 your hand, which is drawn small and unposed until its skeleton is used.
 On first launch the game runs full screen at your desktop's resolution.
 Options → Adjust audio/video sets the resolution (every mode your display

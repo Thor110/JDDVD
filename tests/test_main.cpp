@@ -1406,19 +1406,34 @@ void testActors() {
     CHECK(shots >= 2 && player.health < 100 && player.health == 100 - static_cast<float>(shots) * rules.tuning.perpDamage);
 
     // The player starts with fists only: a punch does not reach 6 units.
-    CHECK(player.weapon.empty() && player.ammo == 0 && player.reserve == 0 && player.punching());
+    CHECK(player.weapon == game::Weapon::None && player.ammo == 0 && player.reserve == 0 && player.punching());
     game::Events ev;
     const float healthBefore = actors[0].health;
     (void)rules.fire(actors, player, world, eye, {0, 0, 1}, ev);
     CHECK(actors[0].health == healthBefore && player.fireCooldown == rules.tuning.punchInterval);
     player.fireCooldown = 0;
-    // Picking up guns: the first goes in the hand, the same gun again adds
-    // its rounds to the reserve, another kind is left on the floor.
-    std::vector<game::Pickup> floor{{feet, "LawGiver", 12, false}, {feet, "LawGiver", 12, false}, {feet, "Pistol", 12, false},
-                                    {{0, 0, 30}, "LawGiver", 12, false}};
-    CHECK(rules.collect(floor, player, feet) == 2);
-    CHECK(player.weapon == "LawGiver" && player.ammo == 12 && player.reserve == 12 && !player.punching());
-    CHECK(floor[0].taken && floor[1].taken && !floor[2].taken && !floor[3].taken);
+    // Guns are taken with the action key, nearest first: a first gun goes
+    // into slot A, the same gun again gives its rounds, another fills slot B,
+    // and with both slots full a new gun swaps with the one in hand.
+    using game::Weapon;
+    using Offer = game::Rules::Offer;
+    std::vector<game::Pickup> floor{{feet, Weapon::Lawgiver, 12, false}, {{0, 0, 30}, Weapon::LasRifle, 12, false}};
+    CHECK(rules.offer(floor, player, feet) == Offer::Take);
+    CHECK(rules.collect(floor, player, feet) == Offer::Take);
+    CHECK(player.weapon == Weapon::Lawgiver && player.ammo == 12 && player.reserve == 0 && !player.punching() && player.current == 0);
+    CHECK(floor[0].taken && !floor[1].taken && rules.collect(floor, player, feet) == Offer::Nothing);
+    floor.push_back({feet, Weapon::Lawgiver, 12, false});
+    CHECK(rules.offer(floor, player, feet) == Offer::Ammo && rules.collect(floor, player, feet) == Offer::Ammo);
+    CHECK(player.ammo == 12 && player.reserve == 12);
+    floor.push_back({feet, Weapon::PerpPistol, 5, false});
+    CHECK(rules.collect(floor, player, feet) == Offer::Take && player.current == 1 && player.weapon == Weapon::PerpPistol && player.ammo == 5);
+    floor.push_back({feet, Weapon::StumpGun, 7, false});
+    CHECK(rules.offer(floor, player, feet) == Offer::Swap && rules.collect(floor, player, feet) == Offer::Swap);
+    CHECK(player.weapon == Weapon::StumpGun && floor.back().weapon == Weapon::PerpPistol && floor.back().ammo == 5 && !floor.back().taken);
+    player.switchTo(0);
+    CHECK(player.weapon == Weapon::Lawgiver && player.ammo == 12 && player.reserve == 12);
+    CHECK(game::weaponFromTemplate("Stumpgun") == Weapon::StumpGun && game::weaponFromTemplate("GrenLaunch") == Weapon::GrenadeLauncher &&
+          game::weaponFromTemplate("SprayCan") == Weapon::None && game::weaponName(Weapon::JudgeShotgun) == "Judge Pump");
 
     // Three Lawgiver rounds put it down; the shots used come off the magazine.
     int fired = 0;
@@ -1438,7 +1453,7 @@ void testActors() {
     std::vector<game::Pickup> drops;
     rules.dropWeapon(actors[0], drops);
     rules.dropWeapon(game::Actor{}, drops);
-    CHECK(drops.size() == 1 && drops[0].weapon == "Pistol" && drops[0].ammo == rules.tuning.dropAmmo);
+    CHECK(drops.size() == 1 && drops[0].weapon == game::Weapon::PerpPistol && drops[0].ammo == rules.tuning.dropAmmo);
     // A punch reaches someone at arm's length.
     std::vector<game::Actor> close(1);
     close[0].faction = Faction::Perp;
@@ -1446,6 +1461,12 @@ void testActors() {
     game::Player fists;
     (void)rules.fire(close, fists, world, eye, {0, 0, 1}, none);
     CHECK(close[0].health == 100 - rules.tuning.punchDamage && close[0].state == game::Actor::State::Alert);
+    // The melee key punches even with a gun in hand, and spends no rounds.
+    fists.fireCooldown = 0;
+    const int rounds = player.ammo;
+    player.fireCooldown = 0;
+    (void)rules.punch(close, player, world, eye, {0, 0, 1}, none);
+    CHECK(close[0].health == 100 - 2 * rules.tuning.punchDamage && player.ammo == rounds);
 
     // Challenge: an unarmed perp in range always gives up and can be arrested
     // up close.

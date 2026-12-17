@@ -49,7 +49,11 @@
    Lawgiver is kept small (F7 hides it) until it is posed on its skeleton.
    After the round 30 report: doors (type 0x13, 224 of 233) now find their
    models. The player starts with fists only, as in the original, and picks
-   up guns that armed perps drop. Next: pose the HUD weapon and arms from Lawgiver.asr's skeleton (the
+   up guns that armed perps drop.
+   Round 31: the original's weapon list, HUD models and string-table rules
+   (two slots, pick up with the action key, its prompts) are in; ENTI
+   0x8016 is likely the pickups, and the report lists every record.
+   Next: place the level's pickups, then pose the HUD weapon and arms from Lawgiver.asr's skeleton (the
    report's "hud weapon" section), the doors' own data. Earlier next: check the character table and NPC
    templates against the report, read the doors' and pickups' own data,
    animate the characters with their HCAN clips, weapon sounds.

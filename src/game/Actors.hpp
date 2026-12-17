@@ -13,6 +13,7 @@
 // perp gives up.
 
 #include "game/Character.hpp"
+#include "game/Weapons.hpp"
 
 #include <cstdint>
 #include <random>
@@ -72,25 +73,42 @@ struct Hit {
 // Whether nothing in the level lies between two points.
 [[nodiscard]] bool lineOfSight(const CollisionWorld& world, const Vec3& a, const Vec3& b);
 
+// One of the two weapon slots ("Weapon slot A" and "B" in the game's
+// strings).
+struct WeaponSlot {
+    Weapon weapon = Weapon::None;
+    int ammo = 0, reserve = 0; // in the magazine; carried besides
+};
+
 // The player starts every level with no gun and no ammunition: only fists,
-// the challenge, the jump and so on. A gun is picked up from a perp who has
-// been stopped (ours: the drop and its ammunition are not traced yet).
+// the challenge, the jump and so on (as the original). Guns are picked up
+// with the action key ("Press action to swap weapon", "Press action to get
+// ammo"); two can be carried.
 struct Player {
     float health = 100, maxHealth = 100;
-    std::string weapon;      // empty: fists; else the gun's name, as in templates ("LawGiver", "Pistol")
+    std::array<WeaponSlot, 2> slots{};
+    int current = 0;         // the slot in hand
+    // The slot in hand, as the code used to keep it.
+    Weapon weapon = Weapon::None;
     int ammo = 0, magazine = 0, reserve = 0;
     float fireCooldown = 0, reloadTimer = 0;
     float hurtFlash = 0;     // seconds of red screen left
     int kills = 0, arrests = 0, civiliansHurt = 0;
     [[nodiscard]] bool dead() const { return health <= 0; }
     // Whether the next press of fire is a punch: no gun, or no rounds left.
-    [[nodiscard]] bool punching() const { return weapon.empty() || (ammo <= 0 && reserve <= 0); }
+    [[nodiscard]] bool punching() const { return weapon == Weapon::None || (ammo <= 0 && reserve <= 0); }
+    static constexpr int kMagazine = 25; // ours: every gun's magazine for now
+    // Puts the slot in hand into weapon/ammo/reserve, and back; switchTo
+    // does both (the Weapon 1 and Weapon 2 keys).
+    void select(int slot);
+    void store();
+    void switchTo(int slot) { store(); select(slot); }
 };
 
 // A gun on the floor, dropped by a perp who died or was arrested.
 struct Pickup {
     Vec3 position{};
-    std::string weapon;
+    Weapon weapon = Weapon::None;
     int ammo = 0;
     bool taken = false;
 };
@@ -107,7 +125,7 @@ struct Tuning {
     float perpAccuracy = 0.45f;     // chance a shot hits at 10 units, less further away
     float meleeDamage = 10, meleeRange = 1.6f, meleeInterval = 1.0f;
     float punchDamage = 15, punchRange = 1.5f, punchInterval = 0.5f; // the player's fists
-    int magazineSize = 25;          // every gun, for now
+    int magazineSize = Player::kMagazine;
     int dropAmmo = 12;              // rounds in a dropped gun
     float pickupRange = 1.2f;
     float walkSpeed = 2.2f;         // perps and undead closing in
@@ -138,6 +156,9 @@ public:
     // cooling down.
     Hit fire(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events);
 
+    // The melee key: a punch whatever is in hand.
+    Hit punch(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events);
+
     void reload(Player& player) const;
 
     // "Freeze! Judge!": hostile, armed perps in sight and range may give up.
@@ -149,14 +170,21 @@ public:
     // An armed perp's gun falls where they stood (nothing for anyone else).
     void dropWeapon(const Actor& actor, std::vector<Pickup>& pickups) const;
 
-    // Picks up the guns within reach of the player's feet: a first gun is
-    // taken into the hand with its rounds loaded; the same gun again adds its
-    // rounds to the reserve; any other gun is left. Returns the number taken.
-    int collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const;
+    // What the action key would do with the nearest gun within reach.
+    enum class Offer { Nothing, Take, Ammo, Swap };
+    [[nodiscard]] Offer offer(const std::vector<Pickup>& pickups, const Player& player, const Vec3& feet, std::size_t* which = nullptr) const;
+
+    // The action key next to a gun: the same gun as one carried gives its
+    // rounds ("Press action to get ammo"); a new gun goes into an empty slot,
+    // else replaces the one in hand, which is left on the floor ("Press
+    // action to swap weapon"). Returns what was done.
+    Offer collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const;
 
     void seed(std::uint32_t s) { rng_.seed(s); }
 
 private:
+    Hit strike(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events,
+               bool punch);
     float roll() { return std::uniform_real_distribution<float>(0, 1)(rng_); }
     std::mt19937 rng_{12345};
 };

@@ -263,7 +263,8 @@ private:
     std::size_t levelTriangles_ = 0;
     game::Rules rules_;
     game::Player gamePlayer_;
-    std::string actorInfo_, gameMessage_;
+    std::string actorInfo_, gameMessage_, gamePrompt_;
+    game::Weapon viewWeaponFor_ = game::Weapon::None; // the gun whose HUD model is loaded
     float gameMessageTime_ = 0, weaponKick_ = 0, muzzleFlash_ = 0;
     bool showWeapon_ = true; // F7 toggles the first-person weapon
     std::vector<render::Vertex> weaponVerts_;                // view space

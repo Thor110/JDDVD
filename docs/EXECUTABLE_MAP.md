@@ -94,6 +94,53 @@ these values.
 The jump of 5, the one-second jump timer and the ground limit of 0.458
 come from the code itself.
 
+## Weapons
+
+The first-person weapon code (`FUN_004e77c0`, Ghidra line ~172570) switches
+on a weapon number and loads that gun's HUD model by name, then asks the
+model for its "muzzle" bone:
+
+| Number | Gun | HUD model | PCChars file |
+|---|---|---|---|
+| 3 | Lawgiver | HUD_Lawgiver | Lawgiver |
+| 4..9 | Lawgiver with one of its six ammunition types: the same model plus HUD_Lawgiver_bits, attached at "attachments" and turned to frame (n - 4) of HUD_Lawgiver_bits_cycle | | |
+| 10 | perps' pistol | HUD_Perp_Pistol | PerpPistol |
+| 11 | Judge shotgun ("Judge Pump", "Arbitrator") | HUD_JudgeShotgun | JudgeShotgun |
+| 12, 13 | Law Rod (two fire modes) | HUD_LawRod | LawRod |
+| 14 | Spit Gun | HUD_SpitGun | SpitGun |
+| 15 | Las Rifle | HUD_LasRifle | LasRifle |
+| 16 | Stump Gun | HUD_StumpGun | StumpGun |
+| 17 | grenade launcher | HUD_Grenade_Launcher | GrenadeLauncher |
+| 22 | Las Pistol | HUD_LasPistol | LasPistol |
+
+The arms' animations are named per gun (`HUD_RDreddArm_JudgeShotgun_Reload_2`,
+`HUD_LDreddArm_StumpGun_Reload2`, ...) and looked up through a table the
+code fetches by the name "HUD" (`FUN_004e0a10`, `FUN_004e0aa0`). Arresting
+uses its own HUD model, `HUD_Manacles`, with `HUD_Manacles_Arrest`.
+
+The string table names the guns ("Law Giver", "Pistol", "Judge Pump", "Law
+Rod", "Las Rifle", "Grenade Launcher", "Spit Gun", "Stump Gun", ids
+0x249..0x251, with "None" at 0x24E) and the Lawgiver's ammunition
+("Standard", "Ricochet", "Incendiary", "High Ex", "Heat Seeker", "Armour
+Piercing", 0x36E..0x369). It also has the rules the player sees:
+
+- "Weapon slot A" / "Weapon slot B": two guns can be carried; the controls
+  have Weapon 1, Weapon 2, Prev/Next ammo type, Melee and Drop weapon.
+- "Press action to swap weapon" (0x26A) and "Press action to get ammo"
+  (0x360): guns are picked up with the action key, not by walking over them.
+  0x26A is shown by `FUN_00535ce0` in single player (game type 0).
+- "Grab the Lawgiver in front of the range" (training, 0x260): the Lawgiver
+  is a pickup placed in the level, so the player starts without it.
+- Medi-paks: "allow you to automatically recharge your health bar to full
+  when it reaches zero. You can carry up to three" (0x25E). There is also a
+  shield that "slowly recharges itself" (0x25D) and the Lawmeter (0x25F,
+  0x264, 0x265: it falls when you kill innocents or perps who surrendered,
+  rises with arrests, and at zero the SJS are sent after you).
+
+Not traced yet: each gun's damage, rate of fire, magazine and how much
+ammunition a pickup holds (no named values in the export), and which of
+4..9 is which ammunition type.
+
 ## Entities
 
 The ENTI loader (0x435F90) reads a chunk and hands it to a factory
@@ -115,6 +162,7 @@ what it is, where that is known.
 | 0x800E | 0x78 | AI spawner naming a template ("VampireM_SeekPlayer") |
 | 0x8012, 0x8013, 0x801D | 0x13C, 0x140, – | one shared class |
 | 0x8019 | 0xD0 | man trap (`mantrap`, `mantrap_anim`) |
+| 0x8016 | 0xAC | probably the pickups (263 placed in 15 files, also in saves; shares its base class 0x4B79D0 with type 0x17). The report section "pickups and other placed objects" lists every record |
 | 0x801A | 0xAC | psi cage (`Psi_Cage_Closed`) |
 | 0x801C | 0x44 | team flag in deathmatch and arcade levels (`tag_b.asr` is loaded nearby) |
 | 0x801F | 0xA4 | arcade spawn list |

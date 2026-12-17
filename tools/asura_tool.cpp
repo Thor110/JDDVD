@@ -2224,6 +2224,58 @@ void hudWeaponReport(const stdfs::path& root) {
     if (!found) print("no Lawgiver.asr found\n");
 }
 
+// Every record of the placed object types whose fields are not known yet
+// (0x8016 looks like the pickups: weapons, ammo, medi-paks), one line each:
+// the words before the placement block, the position, and the words between
+// the placement and the 40-byte tail. Then, per type, how often each value of
+// the first two words occurs, so the kinds can be told apart.
+void pickupReport(const stdfs::path& root) {
+    const std::uint16_t types[] = {0x8016, 0x8004, 0x8009, 0x8010, 0x0015};
+    auto word = [](const std::vector<std::byte>& p, std::size_t at) {
+        const auto v = pe::u32(p, at);
+        float f;
+        std::memcpy(&f, &v, 4);
+        const float a = std::fabs(f);
+        if (v != 0 && std::isfinite(f) && a > 1e-3f && a < 1e6f && (v & 0x7F800000u) != 0) return std::format("{:g}f", f);
+        return std::to_string(v);
+    };
+    for (const auto type : types) {
+        print(std::format("== ENTI 0x{:04X} ==\n", type));
+        std::map<std::string, int> first, second;
+        int count = 0;
+        forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+            const auto file = path.filename().string();
+            for (const auto& c : a.chunks) {
+                if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
+                const std::vector<std::byte> raw(c.payload.begin(), c.payload.end());
+                if (static_cast<std::uint16_t>(pe::u32(raw, 4) & 0xFFFF) != type) continue;
+                asura::Entity e;
+                try { e = asura::decodeENTI(c.payload); } catch (const std::exception&) { continue; }
+                ++count;
+                const std::size_t end = e.placed ? e.placementOffset : c.payload.size();
+                std::string line = std::format("  {:<14} id {:6} flags 0x{:04X} [{}]:", file, e.id, e.flags, c.payload.size());
+                for (std::size_t at = 8; at + 4 <= end; at += 4) line += " " + word(raw, at);
+                if (e.placed) {
+                    line += std::format(" | at {:.2f} {:.2f} {:.2f} |", e.position[0], e.position[1], e.position[2]);
+                    const std::size_t tail = c.payload.size() >= 40 ? c.payload.size() - 40 : c.payload.size();
+                    for (std::size_t at = e.placementOffset + 36; at + 4 <= tail; at += 4) line += " " + word(raw, at);
+                    if (e.modelHash) line += std::format(" | model 0x{:08X}", e.modelHash);
+                }
+                print(line + "\n");
+                if (end >= 16) {
+                    ++first[word(raw, 8)];
+                    ++second[word(raw, 8) + " " + word(raw, 12)];
+                }
+            }
+        });
+        print(std::format("  {} records; first word:", count));
+        for (const auto& [v, n] : first) print(std::format(" {}x{}", v, n));
+        print("\n  first two words:");
+        for (const auto& [v, n] : second) print(std::format(" [{}]x{}", v, n));
+        print("\n");
+    }
+}
+
 void frontendReport(const stdfs::path& root) {
     asura::StringTable text;
     if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr")) {
@@ -2442,6 +2494,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("entity models: mesh hashes and resource names inside ENTI", [&] { entityModelReport(root); });
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
+    guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });
     guarded("scan", [&] { cmdScan(root); });

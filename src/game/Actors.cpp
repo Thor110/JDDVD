@@ -1,6 +1,7 @@
 #include "game/Actors.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <numbers>
 
@@ -197,9 +198,18 @@ Events Rules::step(std::vector<Actor>& actors, Player& player, const CollisionWo
     return ev;
 }
 
+Hit Rules::punch(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events) {
+    if (player.dead() || player.fireCooldown > 0) return {};
+    return strike(actors, player, world, eye, dir, events, true);
+}
+
 Hit Rules::fire(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events) {
     if (player.dead() || player.reloadTimer > 0 || player.fireCooldown > 0) return {};
-    const bool punch = player.punching();
+    return strike(actors, player, world, eye, dir, events, player.punching());
+}
+
+Hit Rules::strike(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events,
+                  bool punch) {
     if (!punch && player.ammo <= 0) {
         reload(player);
         return {};
@@ -227,7 +237,7 @@ Hit Rules::fire(std::vector<Actor>& actors, Player& player, const CollisionWorld
 }
 
 void Rules::reload(Player& player) const {
-    if (player.weapon.empty() || player.reloadTimer > 0 || player.ammo >= player.magazine || player.reserve <= 0) return;
+    if (player.weapon == Weapon::None || player.reloadTimer > 0 || player.ammo >= player.magazine || player.reserve <= 0) return;
     player.reloadTimer = tuning.reloadTime;
 }
 
@@ -266,29 +276,88 @@ bool Rules::arrest(std::vector<Actor>& actors, Player& player, const Vec3& feet,
 
 void Rules::dropWeapon(const Actor& actor, std::vector<Pickup>& pickups) const {
     if (!actor.armed) return;
-    const auto weapon = splitTemplateName(actor.templateName).weapon;
-    if (weapon.empty()) return;
+    const auto weapon = weaponFromTemplate(splitTemplateName(actor.templateName).weapon);
+    if (weapon == Weapon::None) return;
     pickups.push_back({actor.position, weapon, tuning.dropAmmo, false});
 }
 
-int Rules::collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const {
-    int taken = 0;
-    for (auto& p : pickups) {
-        if (p.taken || distance(p.position, feet) > tuning.pickupRange) continue;
-        if (player.weapon.empty() || (player.ammo <= 0 && player.reserve <= 0)) {
-            player.weapon = p.weapon;
-            player.magazine = tuning.magazineSize;
-            player.ammo = std::min(p.ammo, player.magazine);
-            player.reserve = p.ammo - player.ammo;
-        } else if (player.weapon == p.weapon) {
-            player.reserve += p.ammo;
-        } else {
-            continue;
-        }
-        p.taken = true;
-        ++taken;
+Rules::Offer Rules::offer(const std::vector<Pickup>& pickups, const Player& player, const Vec3& feet, std::size_t* which) const {
+    std::size_t best = pickups.size();
+    float bestD = tuning.pickupRange;
+    for (std::size_t i = 0; i < pickups.size(); ++i) {
+        if (pickups[i].taken || pickups[i].weapon == Weapon::None) continue;
+        const float d = distance(pickups[i].position, feet);
+        if (d <= bestD) { bestD = d; best = i; }
     }
-    return taken;
+    if (best == pickups.size()) return Offer::Nothing;
+    if (which) *which = best;
+    const auto w = pickups[best].weapon;
+    for (const auto& s : player.slots)
+        if (s.weapon == w) return Offer::Ammo;
+    for (const auto& s : player.slots)
+        if (s.weapon == Weapon::None) return Offer::Take;
+    return Offer::Swap;
+}
+
+Rules::Offer Rules::collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const {
+    std::size_t i = 0;
+    const auto what = offer(pickups, player, feet, &i);
+    if (what == Offer::Nothing) return what;
+    player.store();
+    auto& p = pickups[i];
+    if (what == Offer::Ammo) {
+        for (auto& s : player.slots)
+            if (s.weapon == p.weapon) s.reserve += p.ammo;
+        p.taken = true;
+    } else if (what == Offer::Take) {
+        int slot = 0;
+        while (player.slots[static_cast<std::size_t>(slot)].weapon != Weapon::None) ++slot;
+        auto& s = player.slots[static_cast<std::size_t>(slot)];
+        s.weapon = p.weapon;
+        s.ammo = std::min(p.ammo, tuning.magazineSize);
+        s.reserve = p.ammo - s.ammo;
+        p.taken = true;
+        player.current = slot;
+    } else {
+        auto& s = player.slots[static_cast<std::size_t>(player.current)];
+        const Pickup dropped{p.position, s.weapon, s.ammo + s.reserve, false};
+        s.weapon = p.weapon;
+        s.ammo = std::min(p.ammo, tuning.magazineSize);
+        s.reserve = p.ammo - s.ammo;
+        p = dropped;
+    }
+    player.select(player.current);
+    return what;
+}
+
+void Player::select(int slot) {
+    current = std::clamp(slot, 0, 1);
+    const auto& s = slots[static_cast<std::size_t>(current)];
+    weapon = s.weapon;
+    ammo = s.ammo;
+    reserve = s.reserve;
+    magazine = weapon == Weapon::None ? 0 : kMagazine;
+}
+
+void Player::store() {
+    auto& s = slots[static_cast<std::size_t>(current)];
+    s.weapon = weapon;
+    s.ammo = ammo;
+    s.reserve = reserve;
+}
+
+Weapon weaponFromTemplate(std::string_view part) {
+    std::string l;
+    for (char ch : part) l += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (l == "pistol") return Weapon::PerpPistol;
+    if (l == "lawgiver") return Weapon::Lawgiver;
+    if (l == "shotgun") return Weapon::JudgeShotgun;
+    if (l == "lawrod") return Weapon::LawRod;
+    if (l == "lasrifle") return Weapon::LasRifle;
+    if (l == "spitgun") return Weapon::SpitGun;
+    if (l == "stumpgun") return Weapon::StumpGun;
+    if (l == "grenlaunch") return Weapon::GrenadeLauncher;
+    return Weapon::None;
 }
 
 } // namespace jddvd::game

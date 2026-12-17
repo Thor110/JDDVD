@@ -714,7 +714,7 @@ void AssetBrowser::handleGameEvent(const SDL_Event& e) {
     }
     if (is(Bind::Jump)) walkInput_.jump = true; // latched
     if (is(Bind::Crouch)) crouchToggled_ = !crouchToggled_;
-    for (Bind b : {Bind::Challenge, Bind::Action, Bind::Reload})
+    for (Bind b : {Bind::Challenge, Bind::Action, Bind::Reload, Bind::Weapon1, Bind::Weapon2, Bind::DropWeapon, Bind::Melee})
         if (is(b)) gameAction(b);
 }
 

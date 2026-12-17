@@ -326,17 +326,26 @@ void AssetBrowser::updateActorGeometry() {
     }
 }
 
-// The Lawgiver as the player holds it: the HUD model (a multi-part mesh
-// named like "HUD_Lawgiver") with its file's materials, kept in view space.
+// The gun in hand as the player sees it: its HUD model (a multi-part mesh
+// such as "HUD_Lawgiver", named in game/Weapons.hpp) with its file's
+// materials, kept in view space. Loaded again whenever the gun changes.
 void AssetBrowser::loadViewWeapon() {
-    if (!weaponTris_.empty() || !weaponInfo_.empty()) return;
+    if (viewWeaponFor_ == gamePlayer_.weapon && (!weaponTris_.empty() || !weaponInfo_.empty())) return;
+    viewWeaponFor_ = gamePlayer_.weapon;
+    weaponVerts_.clear();
+    weaponTris_.clear();
+    weaponMaterials_.clear();
+    weaponTextures_.clear();
+    weaponInfo_.clear();
+    const auto* info = game::weaponInfo(gamePlayer_.weapon);
+    if (!info) { weaponInfo_ = "no gun in hand"; return; }
+    const auto wanted = fs::toLower(info->hudModel);
     const asura::ResourceEntry* entry = nullptr;
     for (const auto& e : index_.entries()) {
         if (e.type != 0 || e.id != asura::kMeshIdMulti) continue;
-        const auto n = fs::toLower(e.name);
-        if (n.find("hud") != std::string::npos && n.find("lawgiver") != std::string::npos) { entry = &e; break; }
+        if (fs::toLower(e.name) == wanted) { entry = &e; break; }
     }
-    if (!entry) { weaponInfo_ = "no HUD_Lawgiver model found"; return; }
+    if (!entry) { weaponInfo_ = std::format("no {} model found", info->hudModel); return; }
     auto data = asura::ResourceIndex::readData(*entry);
     if (!data) { weaponInfo_ = "HUD weapon: read failed"; return; }
     asura::Mesh mesh;
@@ -411,9 +420,10 @@ void AssetBrowser::loadViewWeapon() {
 }
 
 void AssetBrowser::queueViewWeapon() {
-    // Only while holding a Lawgiver with rounds: fists have no model yet.
-    if (!showWeapon_ || weaponTris_.empty() || gamePlayer_.dead() || gamePlayer_.punching()) return;
-    if (fs::toLower(gamePlayer_.weapon).find("lawgiver") == std::string::npos) return;
+    // Only while a gun is in hand: fists have no model yet.
+    if (!showWeapon_ || gamePlayer_.dead() || gamePlayer_.weapon == game::Weapon::None) return;
+    loadViewWeapon();
+    if (weaponTris_.empty()) return;
     // Recoil: back and up for a moment after each shot.
     const float back = weaponKick_ * 0.06f, up = weaponKick_ * 0.015f;
     for (std::size_t t = 0; t < weaponTris_.size(); ++t) {
@@ -483,12 +493,36 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         gameMessage_ = ev.surrendered.empty() ? "Freeze! Judge!" : std::format("Freeze! Judge! ({} gave up)", ev.surrendered.size());
         gameMessageTime_ = 2;
     } else if (slot == Bind::Action) {
-        if (rules_.arrest(actors_, gamePlayer_, player_.position, ev)) {
+        const auto had = gamePlayer_.weapon;
+        const auto what = rules_.collect(pickups_, gamePlayer_, player_.position);
+        if (what != game::Rules::Offer::Nothing) {
+            gameMessage_ = what == game::Rules::Offer::Ammo ? std::format("{} ammo", game::weaponName(gamePlayer_.weapon))
+                                                            : std::string(game::weaponName(gamePlayer_.weapon));
+            if (what == game::Rules::Offer::Swap) gameMessage_ += std::format(" (left the {})", game::weaponName(had));
+            gameMessageTime_ = 2;
+        } else if (rules_.arrest(actors_, gamePlayer_, player_.position, ev)) {
             gameMessage_ = std::format("Arrested: {}", actors_[ev.arrested.front()].templateName);
             gameMessageTime_ = 2;
         }
     } else if (slot == Bind::Reload) {
         rules_.reload(gamePlayer_);
+    } else if (slot == Bind::Weapon1 || slot == Bind::Weapon2) {
+        gamePlayer_.switchTo(slot == Bind::Weapon1 ? 0 : 1);
+        gamePlayer_.reloadTimer = 0;
+        gameMessage_ = std::format("Weapon slot {}: {}", slot == Bind::Weapon1 ? 'A' : 'B', game::weaponName(gamePlayer_.weapon));
+        gameMessageTime_ = 1.5f;
+    } else if (slot == Bind::DropWeapon && gamePlayer_.weapon != game::Weapon::None) {
+        gamePlayer_.store();
+        auto& s = gamePlayer_.slots[static_cast<std::size_t>(gamePlayer_.current)];
+        pickups_.push_back({player_.position, s.weapon, s.ammo + s.reserve, false});
+        s = {};
+        gamePlayer_.select(gamePlayer_.current);
+    } else if (slot == Bind::Melee) {
+        const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
+        if (rules_.punch(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev).actor) {
+            gameMessage_ = "Punch!";
+            gameMessageTime_ = 0.4f;
+        }
     }
     updateActorGeometry();
 }
@@ -519,22 +553,21 @@ void AssetBrowser::stepGame(float dt) {
         gameMessageTime_ = 2;
     }
     (void)stepEv;
-    // Armed perps who are down or cuffed drop their guns; walking over one
-    // picks it up.
+    // Armed perps who are down or cuffed drop their guns (ours: not traced);
+    // the action key picks one up.
     actorDropped_.resize(actors_.size(), false);
     for (std::size_t i = 0; i < actors_.size(); ++i)
         if (!actors_[i].alive() && !actorDropped_[i]) {
             actorDropped_[i] = true;
             rules_.dropWeapon(actors_[i], pickups_);
         }
-    if (!gamePlayer_.dead()) {
-        const std::string had = gamePlayer_.weapon;
-        const int reserve = gamePlayer_.reserve;
-        if (rules_.collect(pickups_, gamePlayer_, player_.position) > 0) {
-            gameMessage_ = had.empty() || had != gamePlayer_.weapon ? "Picked up a " + gamePlayer_.weapon
-                                                                    : std::format("+{} rounds", gamePlayer_.reserve - reserve);
-            gameMessageTime_ = 2;
-        }
+    // The game's own prompts (string table 0x26A and 0x360).
+    gamePrompt_.clear();
+    if (!gamePlayer_.dead()) switch (rules_.offer(pickups_, gamePlayer_, player_.position)) {
+        case game::Rules::Offer::Ammo: gamePrompt_ = "Press action to get ammo"; break;
+        case game::Rules::Offer::Take:
+        case game::Rules::Offer::Swap: gamePrompt_ = "Press action to swap weapon"; break;
+        case game::Rules::Offer::Nothing: break;
     }
     if (!wasDead && gamePlayer_.dead()) {
         gameMessage_ = "You are dead. Jump or Fire to return to duty.";
@@ -587,12 +620,15 @@ void AssetBrowser::drawGameHud(float w, float h) {
     SDL_RenderDebugText(renderer_, 10, (by - 22) / 2, std::format("HEALTH {:.0f}", gamePlayer_.health).c_str());
     std::string ammo = "FISTS";
     if (gamePlayer_.reloadTimer > 0) ammo = "RELOADING";
-    else if (!gamePlayer_.punching()) ammo = std::format("{} {:2} / {}", upper(gamePlayer_.weapon), gamePlayer_.ammo, gamePlayer_.reserve);
+    else if (gamePlayer_.weapon != game::Weapon::None)
+        ammo = std::format("{} {:2} / {}", upper(std::string(game::weaponName(gamePlayer_.weapon))), gamePlayer_.ammo, gamePlayer_.reserve);
     SDL_RenderDebugText(renderer_, (w - 20) / 2 - static_cast<float>(ammo.size()) * 8, (by - 2) / 2, ammo.c_str());
     std::size_t alive = 0;
     for (const auto& a : actors_) alive += a.alive() && a.hostile() ? 1 : 0;
     SDL_RenderDebugText(renderer_, 10, 10, std::format("PERPS {}  ARRESTS {}  KILLS {}", alive, gamePlayer_.arrests, gamePlayer_.kills).c_str());
     if (gamePlayer_.civiliansHurt) SDL_RenderDebugText(renderer_, 10, 22, std::format("CIVILIANS HURT {}", gamePlayer_.civiliansHurt).c_str());
+    if (!gamePrompt_.empty())
+        SDL_RenderDebugText(renderer_, w / 4 - static_cast<float>(gamePrompt_.size()) * 4, h / 4 + 40, gamePrompt_.c_str());
     if (gameMessageTime_ > 0 && !gameMessage_.empty())
         SDL_RenderDebugText(renderer_, w / 4 - static_cast<float>(gameMessage_.size()) * 4, h / 4 - 30, gameMessage_.c_str());
     SDL_SetRenderScale(renderer_, sx, sy);
