@@ -115,6 +115,13 @@ timing code (A/D move, Space jump). Other modes:
 - Animations (tab 5) play an animation on the skeleton with the same bone
   count from the same file, as lines between joints. Space pauses, `,`/`.`
   step, B shows the bind pose.
+- `--select <text>` starts on the first resource whose name contains
+  `<text>` (for animations, the HCAN's own name), e.g.
+  `jddvd --browse animations --select walter_walk`.
+- In the Animations tab, N / P jump to the next or previous animation that
+  decodes and has a matching skeleton; `,` and `.` step one frame (1/30 s);
+  K cycles the candidate rotation packings (the format is still being
+  pinned down).
 - `--keys <keys>` presses those keys once at start, e.g.
   `jddvd --browse levels --keys g --screenshot fly.bmp`.
 - `--screenshot <file.bmp>` saves the 10th frame and quits, so you can send a

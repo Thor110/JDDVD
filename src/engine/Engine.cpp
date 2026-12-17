@@ -68,6 +68,10 @@ bool Engine::init() {
         for (const auto& e : index_.errors()) log::warn("{}", e);
         browser_ = std::make_unique<AssetBrowser>(renderer_, index_);
         if (browserStartMode_ != AssetBrowser::Mode::Textures) browser_->setMode(browserStartMode_);
+        if (!config_.startSelect.empty()) {
+            if (browser_->selectByName(config_.startSelect)) log::info("--select '{}': {}", config_.startSelect, browser_->currentLabel());
+            else log::warn("--select '{}': nothing in this tab has that in its name", config_.startSelect);
+        }
         for (char ch : config_.startKeys) {
             // SDL3 keycodes for letters, digits, '+', '-' and '=' are their lower-case ASCII codes.
             const char lower = (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;

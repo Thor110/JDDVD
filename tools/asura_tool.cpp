@@ -520,6 +520,8 @@ int cmdValidate(const stdfs::path& root) {
     std::vector<std::string> hsknNotes;
     struct AnimSize { std::uint32_t rot, pos, extra; std::size_t bytes; };
     std::vector<AnimSize> anims;
+    std::size_t animsWithStatic = 0, animsUndecoded = 0;
+    std::map<std::string, int> animTrailing;
     std::size_t soundNames = 0, emitters = 0;
 
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
@@ -551,6 +553,21 @@ int cmdValidate(const stdfs::path& root) {
                 else if (tag == "HCAN") {
                     auto an = asura::decodeHCAN(c.payload);
                     anims.push_back({an.rotKeys, an.posKeys, an.extraCount, an.data.size()});
+                    if (an.staticTracks) ++animsWithStatic;
+                    if (!an.hasKeys()) ++animsUndecoded;
+                    else {
+                        // What follows the keys: extras of 12 bytes, 4 bytes per bone, or something else?
+                        const auto extra = std::size_t{an.extraCount} * 12;
+                        const auto bones = an.tracks.size();
+                        std::string kind;
+                        if (an.trailingBytes == extra) kind = "exactly extraCount x 12";
+                        else if (an.trailingBytes == extra + 4 * bones) kind = "extraCount x 12 + 4 x bones";
+                        else if (an.trailingBytes == 4 * bones) kind = "4 x bones (extras not there)";
+                        else if (an.trailingBytes > extra && an.trailingBytes - extra < 4) kind = "extraCount x 12 + 1..3 padding";
+                        else kind = std::format("other (trailing {} for {} bones, extra {})", an.trailingBytes, bones, an.extraCount);
+                        if (kind.starts_with("other") && animTrailing.size() > 20) kind = "other (more)";
+                        ++animTrailing[kind];
+                    }
                 }
                 else if (tag == "SNDN") soundNames += asura::decodeSNDN(c.payload).size();
                 else if (tag == "PHON") emitters += asura::decodePHON(c.payload).size();
@@ -630,6 +647,9 @@ int cmdValidate(const stdfs::path& root) {
     print("\n");
     for (const auto& n : hsknNotes) print("    " + n + "\n");
     print(std::format("level sounds: {} SNDN names, {} PHON emitters\n", soundNames, emitters));
+    print(std::format("HCAN: {} with a static (rotCount 0) bone, {} whose key data is too short\n", animsWithStatic, animsUndecoded));
+    print("HCAN bytes after the rotation, time and position keys:\n");
+    for (const auto& [k, n] : animTrailing) print(std::format("    {} x{}\n", k, n));
     // HCAN key data: find key sizes (rotation, position, extra) that make
     // rot*r + pos*p + extra*e == data bytes (up to 3 bytes of padding) for the most animations.
     if (!anims.empty()) {
@@ -789,7 +809,7 @@ void animationHypotheses(const stdfs::path& root) {
             if (c.tagString() != "HCAN") continue;
             try {
                 auto an = asura::decodeHCAN(c.payload);
-                if (an.dataFits(6, 12, 12)) anims.push_back(std::move(an));
+                if (an.hasKeys()) anims.push_back(std::move(an));
                 else ++failures["key data does not fit 6/12/12"];
             } catch (const std::exception& ex) {
                 ++failures["bone table"];
@@ -800,7 +820,7 @@ void animationHypotheses(const stdfs::path& root) {
             }
         }
     });
-    print(std::format("{} animations fit 6/12/12;", anims.size()));
+    print(std::format("{} animations with decoded keys;", anims.size()));
     for (const auto& [k, n] : failures) print(std::format("  {}: {}", k, n));
     print("\n");
     // Times: per bone, do the times start at 0 and rise strictly?
@@ -875,6 +895,122 @@ void animationHypotheses(const stdfs::path& root) {
             if (std::isfinite(f) && std::fabs(f) < 1000) { ++finite; maxAbs = std::max(maxAbs, std::fabs(f)); }
         }
     print(std::format("  positions as f32 x3 after the rotation keys: {} of {} plausible, max |value| {:.4g}\n", finite, total, maxAbs));
+}
+
+// HCAN rotation packing against the skeletons' rest poses: a bone with a
+// single rotation key holds still for the whole animation, so in most cases
+// its key should decode to the skeleton's rest rotation for that bone.
+// Searches field encodings, sign bits, scales, component order and conjugate.
+void rotationVsBind(const stdfs::path& root) {
+    struct Sample { std::uint32_t word; std::array<float, 4> bind; std::string where; };
+    std::vector<Sample> single;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        std::vector<asura::Skeleton> skeletons;
+        for (const auto& c : a.chunks)
+            if (c.tagString() == "HSKN") {
+                try { skeletons.push_back(asura::decodeHSKN(c.version, c.payload)); } catch (const std::exception&) {}
+            }
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "HCAN") continue;
+            asura::Animation an;
+            try { an = asura::decodeHCAN(c.payload); } catch (const std::exception&) { continue; }
+            if (!an.hasKeys()) continue;
+            for (const auto& t : an.tracks)
+                for (std::uint32_t k = 0; k + 1 < t.rotCount && pairs.size() < 60000; ++k)
+                    pairs.push_back({an.rotationWords[t.rotStart + k], an.rotationWords[t.rotStart + k + 1]});
+            const asura::Skeleton* best = nullptr;
+            std::size_t bestScore = 0;
+            std::string animName = an.name;
+            for (auto& ch : animName) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            for (const auto& sk : skeletons) {
+                if (sk.bones.size() != an.tracks.size()) continue;
+                std::string n = sk.name;
+                for (auto& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                const std::size_t score = 1 + (animName.rfind(n, 0) == 0 ? n.size() : 0);
+                if (score > bestScore) { bestScore = score; best = &sk; }
+            }
+            if (!best) continue;
+            for (std::size_t b = 0; b < an.tracks.size() && single.size() < 40000; ++b)
+                if (an.tracks[b].rotCount == 1)
+                    single.push_back({an.rotationWords[an.tracks[b].rotStart], best->bones[b].rot,
+                                      std::format("{} '{}' bone {} '{}'", path.filename().string(), an.name, b, best->bones[b].name)});
+        }
+    });
+    print(std::format("{} single-key bones matched to a skeleton; {} key pairs for smoothness\n", single.size(), pairs.size()));
+    if (single.empty()) return;
+    print("  samples (word, skeleton rest rotation x y z w):\n");
+    for (std::size_t i = 0; i < single.size() && i < 60; i += 1 + single.size() / 60)
+        print(std::format("    {:08X}  {:+.4f} {:+.4f} {:+.4f} {:+.4f}  {}\n", single[i].word, single[i].bind[0], single[i].bind[1], single[i].bind[2],
+                          single[i].bind[3], single[i].where));
+
+    using E = asura::RotationPacking::Encoding;
+    const float k = 0.70710678f;
+    struct Result { double bindErr, close, smooth; std::string name; };
+    std::vector<Result> results;
+    const int perms[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    const std::array<std::pair<std::uint8_t, std::uint8_t>, 2> firstField = {{{0, 11}, {2, 9}}};
+    for (const auto& ff : firstField)
+        for (int enc = 0; enc < 8; ++enc)
+            for (int sp = 0; sp < 6; ++sp)
+                for (int sc = 0; sc < 8; ++sc) {
+                    asura::RotationPacking pk{"", {{{ff.first, ff.second, E::Offset, 0, 1}, {11, 9, E::Offset, 0, 1}, {20, 9, E::Offset, 0, 1}}}};
+                    bool anyMag = false;
+                    for (int f = 0; f < 3; ++f) {
+                        auto& fd = pk.fields[static_cast<std::size_t>(f)];
+                        fd.encoding = (enc >> f) & 1 ? E::SignMagnitude : E::Offset;
+                        fd.signBit = static_cast<std::int8_t>(29 + perms[sp][f]);
+                        fd.scale = (sc >> f) & 1 ? k : 1.0f;
+                        anyMag |= fd.encoding == E::SignMagnitude;
+                    }
+                    if (!anyMag && sp) continue;
+                    double smooth = 0;
+                    for (const auto& [a, b] : pairs) {
+                        const auto qa = asura::unpackRotation(a, pk), qb = asura::unpackRotation(b, pk);
+                        smooth += 1 - std::fabs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]);
+                    }
+                    smooth /= static_cast<double>(std::max<std::size_t>(1, pairs.size()));
+                    std::vector<asura::Quat> dec;
+                    dec.reserve(single.size());
+                    for (const auto& smp : single) dec.push_back(asura::unpackRotation(smp.word, pk));
+                    for (int pm = 0; pm < 6; ++pm)
+                        for (int conj = 0; conj < 2; ++conj) {
+                            double err = 0, close = 0;
+                            for (std::size_t i = 0; i < single.size(); ++i) {
+                                const auto& q = dec[i];
+                                const auto& r = single[i].bind;
+                                const float sgn = conj ? -1.0f : 1.0f;
+                                double d = q[3] * r[3];
+                                for (int c = 0; c < 3; ++c) d += sgn * q[static_cast<std::size_t>(perms[pm][c])] * r[static_cast<std::size_t>(c)];
+                                const double e = 1 - std::fabs(d);
+                                err += e;
+                                if (e < 0.0005) close += 1;
+                            }
+                            std::string name = std::format("x@{} ", ff.first);
+                            for (int f = 0; f < 3; ++f) {
+                                const auto& fd = pk.fields[static_cast<std::size_t>(f)];
+                                name += fd.encoding == E::Offset ? "off" : std::format("sm{}", fd.signBit);
+                                name += fd.scale < 1 ? "/r2 " : "/1 ";
+                            }
+                            name += std::format("order {}{}{}{}", "xyz"[perms[pm][0]], "xyz"[perms[pm][1]], "xyz"[perms[pm][2]], conj ? " conj" : "");
+                            results.push_back({err / static_cast<double>(single.size()), close / static_cast<double>(single.size()), smooth, name});
+                        }
+                }
+    std::sort(results.begin(), results.end(), [](const Result& a, const Result& b) { return a.close != b.close ? a.close > b.close : a.bindErr < b.bindErr; });
+    print("  best by share of single-key bones within ~3.6 degrees of the rest pose (share, mean 1-|dot|, smoothness, packing):\n");
+    for (std::size_t i = 0; i < results.size() && i < 25; ++i)
+        print(std::format("    {:.3f}  {:.4f}  {:.4f}  {}\n", results[i].close, results[i].bindErr, results[i].smooth, results[i].name));
+    print("  the browser's packings (K):\n");
+    for (const auto& pk : asura::rotationPackings()) {
+        double err = 0, close = 0;
+        for (const auto& smp : single) {
+            const auto q = asura::unpackRotation(smp.word, pk);
+            const double e = 1 - std::fabs(q[0] * smp.bind[0] + q[1] * smp.bind[1] + q[2] * smp.bind[2] + q[3] * smp.bind[3]);
+            err += e;
+            if (e < 0.0005) close += 1;
+        }
+        print(std::format("    {:.3f}  {:.4f}  {}\n", close / static_cast<double>(single.size()), err / static_cast<double>(single.size()), pk.name));
+    }
 }
 
 // HCAN: whole small animations with several keys, and the start of the key data of larger ones.
@@ -1131,6 +1267,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
     guarded("animations: HCAN key data hypotheses", [&] { animationHypotheses(root); });
     guarded("animations: HCAN key data", [&] { animationSamples(root); });
+    guarded("animations: rotation packing against skeleton rest poses", [&] { rotationVsBind(root); });
     guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",

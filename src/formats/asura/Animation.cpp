@@ -9,18 +9,44 @@
 
 namespace jddvd::asura {
 
-Quat unpackRotation(std::uint32_t word) {
+const std::vector<RotationPacking>& rotationPackings() {
+    using E = RotationPacking::Encoding;
     constexpr float k = 0.70710678f;
+    static const std::vector<RotationPacking> list = {
+        {"11/9/9, x offset, y z sign bits 30 31", {{{0, 11, E::Offset, 0, 1.0f}, {11, 9, E::SignMagnitude, 30, k}, {20, 9, E::SignMagnitude, 31, k}}}},
+        {"11/9/9, x offset, y sign bit 30, z offset", {{{0, 11, E::Offset, 0, k}, {11, 9, E::SignMagnitude, 30, k}, {20, 9, E::Offset, 0, k}}}},
+        {"11/9/9, sign bits 29 30 31", {{{0, 11, E::SignMagnitude, 29, 1.0f}, {11, 9, E::SignMagnitude, 30, k}, {20, 9, E::SignMagnitude, 31, k}}}},
+        {"9/9/9 at bit 2, offset (report 11)", {{{2, 9, E::Offset, 0, k}, {11, 9, E::Offset, 0, k}, {20, 9, E::Offset, 0, k}}}},
+    };
+    return list;
+}
+
+Quat unpackRotation(std::uint32_t word, const RotationPacking& packing) {
     Quat q{};
     float s = 0;
     for (std::size_t i = 0; i < 3; ++i) {
-        const auto f = static_cast<float>((word >> (2 + 9 * i)) & 511u);
-        q[i] = (f / 511.0f * 2.0f - 1.0f) * k;
+        const auto& f = packing.fields[i];
+        const std::uint32_t max = (1u << f.bits) - 1;
+        const auto raw = static_cast<float>((word >> f.shift) & max);
+        float v = 0;
+        if (f.encoding == RotationPacking::Offset) v = (raw / static_cast<float>(max)) * 2.0f - 1.0f;
+        else {
+            v = raw / static_cast<float>(max);
+            if ((word >> f.signBit) & 1u) v = -v;
+        }
+        q[i] = v * f.scale;
         s += q[i] * q[i];
+    }
+    if (s > 1.0f) {
+        const float n = std::sqrt(s);
+        for (std::size_t i = 0; i < 3; ++i) q[i] /= n;
+        s = 1.0f;
     }
     q[3] = std::sqrt(std::max(0.0f, 1.0f - s));
     return q;
 }
+
+Quat unpackRotation(std::uint32_t word) { return unpackRotation(word, rotationPackings()[0]); }
 
 namespace {
 
@@ -40,7 +66,8 @@ Quat nlerp(Quat a, const Quat& b, float t) {
 
 } // namespace
 
-bool Animation::sample(std::size_t bone, float seconds, Quat& rot, Vec3& pos, bool& hasPos) const {
+bool Animation::sample(std::size_t bone, float seconds, Quat& rot, Vec3& pos, bool& hasPos, std::size_t packing) const {
+    const auto& pk = rotationPackings()[std::min(packing, rotationPackings().size() - 1)];
     hasPos = false;
     if (bone >= tracks.size() || times.empty()) return false;
     const auto& t = tracks[bone];
@@ -55,8 +82,8 @@ bool Animation::sample(std::size_t bone, float seconds, Quat& rot, Vec3& pos, bo
         const float t0 = times[t.rotStart + k], t1 = times[t.rotStart + k + 1];
         u = t1 > t0 ? (now - t0) / (t1 - t0) : 0.0f;
     }
-    const auto q0 = unpackRotation(rotationWords[t.rotStart + k]);
-    rot = k + 1 < t.rotCount ? nlerp(q0, unpackRotation(rotationWords[t.rotStart + k + 1]), u) : q0;
+    const auto q0 = unpackRotation(rotationWords[t.rotStart + k], pk);
+    rot = k + 1 < t.rotCount ? nlerp(q0, unpackRotation(rotationWords[t.rotStart + k + 1], pk), u) : q0;
     if (t.posCount == 1) {
         pos = positions[t.posStart];
         hasPos = true;
@@ -83,19 +110,24 @@ Animation decodeHCAN(std::span<const std::byte> payload) {
     a.name = r.cString(4);
     a.tracks.resize(bones);
     std::uint32_t rotSum = 0, posSum = 0;
+    // Every bone has a 16-byte entry. rotCount 0 marks a static bone, whose
+    // other three words are stale (report 13: leftovers such as earlier running
+    // sums); it keeps the bind pose and takes no keys.
     for (std::uint32_t i = 0; i < bones; ++i) {
         auto& t = a.tracks[i];
         t.rotCount = r.u32();
+        const auto rotStart = r.u32();
+        const auto posCount = r.u32();
+        const auto posStart = r.u32();
         if (t.rotCount == 0) {
-            const auto pose = r.bytes(28);
-            std::memcpy(t.constantPose.data(), pose.data(), 28);
             t.rotStart = rotSum;
             t.posStart = posSum;
+            ++a.staticTracks;
             continue;
         }
-        t.rotStart = r.u32();
-        t.posCount = r.u32();
-        t.posStart = r.u32();
+        t.rotStart = rotStart;
+        t.posCount = posCount;
+        t.posStart = posStart;
         if (t.rotStart != rotSum || t.posStart != posSum)
             throw ParseError(std::format("HCAN '{}': bone {} starts at {}/{}, expected {}/{}", a.name, i, t.rotStart, t.posStart, rotSum,
                                          posSum));
@@ -107,7 +139,11 @@ Animation decodeHCAN(std::span<const std::byte> payload) {
     a.dataOffset = r.tell();
     const auto rest = r.bytes(r.remaining());
     a.data.assign(rest.begin(), rest.end());
-    if (a.dataFits(6, 12, 12)) {
+    // Keys: u32 rotation x R, u16 time x R, f32 position[3] x P, then
+    // extraCount x 12 bytes. Some animations carry more after that (report 13:
+    // "corpse_still" has 108 = 4 x bones more); it is kept as trailingBytes.
+    const std::size_t keyBytes = std::size_t{a.rotKeys} * 6 + std::size_t{a.posKeys} * 12;
+    if (a.data.size() >= keyBytes) {
         BinaryReader k(a.data);
         a.rotationWords.resize(a.rotKeys);
         for (auto& w : a.rotationWords) w = k.u32();
@@ -116,6 +152,7 @@ Animation decodeHCAN(std::span<const std::byte> payload) {
         a.positions.resize(a.posKeys);
         for (auto& p : a.positions)
             for (auto& f : p) f = k.f32();
+        a.trailingBytes = a.data.size() - keyBytes;
     }
     return a;
 }

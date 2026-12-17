@@ -299,13 +299,15 @@ u32 rotKeyCount, posKeyCount
 u32 extraCount              0..11 (2 in a walk cycle: footsteps?)
 cstring name (pad 4)
 boneCount x entry:
-  u32 rotCount
-  rotCount > 0: u32 rotStart, posCount, posStart     running sums of the counts
-  rotCount = 0: 28 bytes, a constant pose for the bone (layout open)
+  u32 rotCount, rotStart, posCount, posStart      16 bytes per bone; starts are running sums
+  rotCount = 0 marks a static bone (bind pose). Its other three words are
+  stale leftovers, not data (report 13: earlier running sums, half-written
+  floats), so they are ignored. Reports 11-12 misread them as a 28-byte pose,
+  which only worked when two static bones followed each other.
 u32 rotation[rotKeyCount]   packed (see below)
 u16 time[rotKeyCount]       0..65535 = 0..duration; rises within each bone
 f32 position[posKeyCount][3]
-extraCount x 12 bytes       open
+extraCount x 12 bytes       open; some animations carry more after it (corpse_still: 4 x bones), counted in the report
 ```
 
 Report 11: with this layout the times start at 0 and rise in 6,325 of 6,325
@@ -313,11 +315,18 @@ multi-key bones, and 139,640 of 139,815 position values are plausible. A
 bone's position count is 1 (constant) or equal to its rotation count (the
 keys share the time track).
 
-The rotation packing is NOT confirmed. The smoothest raw split is three
-9-bit fields at bits 2, 11 and 20; read as x, y, z in +-1/sqrt(2) with w
-derived, the walk cycle has no invalid keys but a few large jumps, so bits
-0-1 and 29-31 probably matter. The browser's Animations tab (5) plays an
-animation on the matching skeleton with this packing, as a check by eye.
+The rotation packing is NOT confirmed. Report 14's bit-flip statistics
+over the walk cycle put field boundaries at bits 0, 11 and 20: an 11-bit
+field (bits 0-10), two 9-bit fields (11-19, 20-28) and three bits 29-31
+that act as signs. In "Walter_Walk" bit 31 flips exactly where the bits
+20-28 value passes through zero, so that field is a magnitude with its sign
+in bit 31. The bits 0-10 field crosses its midpoint smoothly (0x3FF to
+0x400), so it looks offset-binary. Report 11's reading (three 9-bit
+fields at bit 2) is wrong. The candidates are in `rotationPackings()`; the
+Animations tab cycles them with K, and the report section "rotation packing
+against skeleton rest poses" ranks every encoding, sign bit, scale and
+component order by how well single-key (still) bones match the skeleton's
+rest rotation.
 
 ### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
 

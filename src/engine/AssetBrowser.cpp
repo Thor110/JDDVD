@@ -446,6 +446,11 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
             break;
         case SDLK_PERIOD: if (mode_ == Mode::Animations && anim_) { animPlay_ = false; animTime_ = std::min(anim_->duration, animTime_ + 1.0f / 30); } break;
         case SDLK_COMMA: if (mode_ == Mode::Animations && anim_) { animPlay_ = false; animTime_ = std::max(0.0f, animTime_ - 1.0f / 30); } break;
+        case SDLK_N: if (mode_ == Mode::Animations) selectPlayable(1); break;
+        case SDLK_K:
+            if (mode_ == Mode::Animations) animPacking_ = (animPacking_ + 1) % asura::rotationPackings().size();
+            break;
+        case SDLK_P: if (mode_ == Mode::Animations) selectPlayable(-1); break;
         case SDLK_T: useTexture_ = !useTexture_; break;
         case SDLK_E:
             if (mode_ == Mode::Levels) { showStructure_ = !showStructure_; loadCurrent(); }
@@ -659,14 +664,14 @@ void AssetBrowser::render(float w, float h) {
                        : mode_ == Mode::Levels
                            ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  H sound  B light  E/T/M as orbit"
                                    : "  G fly  H sound  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
-                       : mode_ == Mode::Animations ? "  Space play/pause  ,/. step  B bind pose  R spin  WASD turn  +/- zoom"
+                       : mode_ == Mode::Animations ? "  Space play  ,/. frame  N/P next playable  K packing  B bind  R spin  WASD  +/-"
                            : "";
     if (items.empty()) {
         SDL_RenderDebugText(renderer_, 8, 20, "none found in this category");
         return;
     }
     const auto* e = items[static_cast<std::size_t>(cursor_)];
-    SDL_RenderDebugText(renderer_, 8, h - 24, std::format("{}/{}  <-/-> step  Up/Dn x10  PgUp/PgDn x100  Esc quit",
+    SDL_RenderDebugText(renderer_, 8, h - 24, std::format("{}/{}  <-/-> next  Up/Dn x10  PgUp/PgDn x100  Esc quit",
                                                           cursor_ + 1, items.size()).c_str());
     if (*keys) SDL_RenderDebugText(renderer_, 8, h - 36, keys + 2);
     SDL_RenderDebugText(renderer_, 8, 20, e->name.c_str());
@@ -722,6 +727,58 @@ Vec3 qrot(const Quat& q, const Vec3& v) {
 
 } // namespace
 
+const std::vector<asura::Skeleton>& AssetBrowser::skeletonsIn(const std::filesystem::path& container) {
+    const auto key = container.string();
+    if (auto it = skeletonCache_.find(key); it != skeletonCache_.end()) return it->second;
+    std::vector<asura::Skeleton> list;
+    for (const auto* c : index_.chunksIn(container, "HSKN")) {
+        try {
+            if (auto bytes = asura::ResourceIndex::readData(*c)) list.push_back(asura::decodeHSKN(c->chunkVersion, *bytes));
+        } catch (const std::exception&) {
+        }
+    }
+    return skeletonCache_.emplace(key, std::move(list)).first->second;
+}
+
+std::string AssetBrowser::animationName(const asura::ResourceEntry& entry) const {
+    // The name follows the 28-byte header.
+    auto data = asura::ResourceIndex::readData(entry);
+    if (!data || data->size() <= 28) return {};
+    std::string name;
+    for (std::size_t i = 28; i < data->size() && (*data)[i] != std::byte{0}; ++i) name.push_back(static_cast<char>((*data)[i]));
+    return name;
+}
+
+bool AssetBrowser::selectByName(std::string_view text) {
+    const auto want = fs::toLower(std::string(text));
+    const auto& items = list();
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto name = mode_ == Mode::Animations ? animationName(*items[i]) : items[i]->name;
+        if (fs::toLower(name).find(want) != std::string::npos) {
+            select(static_cast<long long>(i));
+            return true;
+        }
+    }
+    status_ = std::format("nothing named '{}' here", text);
+    return false;
+}
+
+std::string AssetBrowser::currentLabel() const {
+    const auto& items = list();
+    if (items.empty()) return "nothing";
+    const auto& e = *items[static_cast<std::size_t>(cursor_)];
+    const auto name = mode_ == Mode::Animations ? animationName(e) : e.name;
+    return std::format("{}/{} '{}' in {}", cursor_ + 1, items.size(), name, e.container.filename().string());
+}
+
+void AssetBrowser::selectPlayable(int direction) {
+    const auto n = static_cast<long long>(list().size());
+    for (long long step = 1; step <= n; ++step) {
+        select(cursor_ + direction);
+        if (anim_ && anim_->hasKeys() && animSkeleton_) return;
+    }
+}
+
 void AssetBrowser::loadAnimation(const asura::ResourceEntry& entry) {
     auto data = asura::ResourceIndex::readData(entry);
     if (!data) { status_ = "read failed"; return; }
@@ -733,23 +790,19 @@ void AssetBrowser::loadAnimation(const asura::ResourceEntry& entry) {
     // animation's name ("Walter" for "Walter_Walk").
     const auto animName = fs::toLower(anim_->name);
     std::size_t bestScore = 0;
-    for (const auto* c : index_.chunksIn(entry.container, "HSKN")) {
-        try {
-            auto bytes = asura::ResourceIndex::readData(*c);
-            if (!bytes) continue;
-            auto sk = asura::decodeHSKN(c->chunkVersion, *bytes);
-            if (sk.bones.size() != anim_->tracks.size()) continue;
-            const auto skName = fs::toLower(sk.name);
-            const std::size_t score = 1 + (animName.rfind(skName, 0) == 0 ? skName.size() : 0);
-            if (score > bestScore) {
-                bestScore = score;
-                animSkeleton_ = std::move(sk);
-            }
-        } catch (const std::exception&) {
+    for (const auto& sk : skeletonsIn(entry.container)) {
+        if (sk.bones.size() != anim_->tracks.size()) continue;
+        const auto skName = fs::toLower(sk.name);
+        const std::size_t score = 1 + (animName.rfind(skName, 0) == 0 ? skName.size() : 0);
+        if (score > bestScore) {
+            bestScore = score;
+            animSkeleton_ = sk;
         }
     }
     animInfo_ = std::format("'{}': {} bones, {:.3g}s, {}/{} keys, {} extra{}  |  {}", anim_->name, anim_->tracks.size(), anim_->duration,
-                            anim_->rotKeys, anim_->posKeys, anim_->extraCount, anim_->hasKeys() ? "" : " (key data not decoded)",
+                            anim_->rotKeys, anim_->posKeys, anim_->extraCount,
+                            anim_->hasKeys() ? (anim_->staticTracks ? std::format(" ({} static bones)", anim_->staticTracks) : std::string())
+                                             : std::string(" (key data not decoded)"),
                             animSkeleton_ ? std::format("skeleton '{}'", animSkeleton_->name)
                                           : std::format("no {}-bone skeleton in this file", anim_->tracks.size()));
     // Frame the bind pose.
@@ -793,7 +846,7 @@ void AssetBrowser::renderSkeleton(float w, float h, float top) {
             Quat q;
             Vec3 p;
             bool hasPos = false;
-            if (anim_->sample(i, animTime_, q, p, hasPos)) {
+            if (anim_->sample(i, animTime_, q, p, hasPos, animPacking_)) {
                 lr = q;
                 if (hasPos) lp = p;
             }
@@ -829,7 +882,8 @@ void AssetBrowser::renderSkeleton(float w, float h, float top) {
         const SDL_FRect box{q.x - 2, q.y - 2, 4, 4};
         SDL_RenderFillRect(renderer_, &box);
     }
-    const auto t = std::format("t {:.2f}/{:.2f}s{}{}", animTime_, anim_->duration, animPlay_ ? "" : "  paused", showBind_ ? "  BIND POSE" : "");
+    const auto t = std::format("t {:.2f}/{:.2f}s{}{}   K packing {}: {}", animTime_, anim_->duration, animPlay_ ? "" : "  paused",
+                               showBind_ ? "  BIND POSE" : "", animPacking_ + 1, asura::rotationPackings()[animPacking_].name);
     SDL_RenderDebugText(renderer_, 8, top + 4, t.c_str());
 }
 

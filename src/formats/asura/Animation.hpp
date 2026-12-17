@@ -8,16 +8,15 @@
 //   u32 rotKeyCount, posKeyCount
 //   u32 extraCount            0..11 (2 in a walk cycle: footsteps?)
 //   cstring name (pad 4)
-//   boneCount x entry:
-//     u32 rotCount
-//     rotCount > 0: u32 rotStart, posCount, posStart   (starts are running sums)
-//     rotCount = 0: 28 bytes, a constant pose for the bone (layout unknown; report 11)
+//   boneCount x 16-byte entry: u32 rotCount, rotStart, posCount, posStart
+//     (starts are running sums). rotCount 0 = static bone: the other three
+//     words are stale leftovers and are ignored (report 13).
 //   key data (report 11: times rise in 6,325 of 6,325 bones with this layout):
 //     u32 rotation[rotKeyCount]       packed; see unpackRotation (NOT confirmed)
 //     u16 time[rotKeyCount]           0..65535 = 0..duration; starts at 0, rises per bone
 //     f32 position[posKeyCount][3]    per bone: 1 key (constant) or one per rotation key
 //     extraCount x 12 bytes           unknown
-//   (+ up to 3 bytes of padding)
+//     (some animations carry more after this; kept as trailingBytes)
 
 #include <array>
 #include <cstddef>
@@ -33,7 +32,6 @@ using Vec3 = std::array<float, 3>;
 
 struct AnimationTrack {
     std::uint32_t rotCount = 0, rotStart = 0, posCount = 0, posStart = 0;
-    std::array<std::byte, 28> constantPose{}; // when rotCount == 0
 };
 
 struct Animation {
@@ -41,6 +39,8 @@ struct Animation {
     float duration = 0, blend = 0, turn = 0;
     std::uint32_t rotKeys = 0, posKeys = 0, extraCount = 0;
     std::vector<AnimationTrack> tracks; // one per bone
+    std::uint32_t staticTracks = 0;     // bones with rotCount 0 (bind pose)
+    std::size_t trailingBytes = 0;      // key data left after rotations, times and positions
     std::size_t dataOffset = 0;         // where the key data starts in the payload
     std::vector<std::byte> data;        // the key data, raw
 
@@ -58,13 +58,28 @@ struct Animation {
     }
 
     // Pose of bone `bone` at `seconds` (clamped). False when the bone has no keys.
-    bool sample(std::size_t bone, float seconds, Quat& rot, Vec3& pos, bool& hasPos) const;
+    bool sample(std::size_t bone, float seconds, Quat& rot, Vec3& pos, bool& hasPos, std::size_t packing = 0) const;
 };
 
-// The packing that fits best so far (report 11, not confirmed): three 9-bit
-// unsigned fields at bits 2, 11 and 20 for x, y, z, mapped to +-1/sqrt(2);
-// w derived (positive).
-Quat unpackRotation(std::uint32_t word);
+// Rotation word packings under test. Report 14's bit statistics put field
+// boundaries at bits 0, 11 and 20 (11 + 9 + 9 bits) with bits 29-31 acting as
+// sign bits: in "Walter_Walk" bit 31 flips exactly where the bits 20-28 value
+// passes through zero. None is confirmed; the browser cycles them with K and
+// the report ranks them against the skeletons' rest poses.
+struct RotationPacking {
+    enum Encoding : std::uint8_t { Offset, SignMagnitude };
+    struct Field {
+        std::uint8_t shift, bits;
+        Encoding encoding;
+        std::int8_t signBit; // for SignMagnitude
+        float scale;         // the value at full range
+    };
+    const char* name;
+    std::array<Field, 3> fields; // x, y, z; w is derived (positive)
+};
+const std::vector<RotationPacking>& rotationPackings();
+Quat unpackRotation(std::uint32_t word, const RotationPacking& packing);
+Quat unpackRotation(std::uint32_t word); // rotationPackings()[0]
 
 // Throws ParseError when the header or bone table does not check out.
 Animation decodeHCAN(std::span<const std::byte> payload);

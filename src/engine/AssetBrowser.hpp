@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -36,6 +37,11 @@ public:
 
     void handleKey(SDL_Keycode key);
     void setMode(Mode mode);
+    // Jump to the first resource whose name (for animations: the HCAN's own
+    // name) contains `text`, case-insensitive. Returns false when none does.
+    bool selectByName(std::string_view text);
+    // "<n>/<count> <name>" for the current resource, for the log.
+    std::string currentLabel() const;
     void render(float width, float height);
 
 private:
@@ -117,9 +123,17 @@ private:
     void renderSkeleton(float w, float h, float top);
     std::optional<asura::Animation> anim_;
     std::optional<asura::Skeleton> animSkeleton_;
+    // Decoded skeletons per container, so stepping through a file's
+    // animations doesn't decode its HSKN chunks again each time.
+    std::unordered_map<std::string, std::vector<asura::Skeleton>> skeletonCache_;
+    const std::vector<asura::Skeleton>& skeletonsIn(const std::filesystem::path& container);
+    std::string animationName(const asura::ResourceEntry& entry) const;
+    // N / P: the next or previous animation that decodes and has a skeleton.
+    void selectPlayable(int direction);
     std::string animInfo_;
     float animTime_ = 0.0f;
     bool animPlay_ = true, showBind_ = false;
+    std::size_t animPacking_ = 0; // index into asura::rotationPackings(); K cycles
     Uint64 animTicks_ = 0;
 };
 
