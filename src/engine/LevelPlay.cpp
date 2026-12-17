@@ -707,6 +707,7 @@ void AssetBrowser::stepGame(float dt) {
     weaponKick_ = std::max(0.0f, weaponKick_ - dt * 8);
     muzzleFlash_ = std::max(0.0f, muzzleFlash_ - dt);
     gameMessageTime_ = std::max(0.0f, gameMessageTime_ - dt);
+    script_.step(dt);
     updateActorGeometry();
 }
 

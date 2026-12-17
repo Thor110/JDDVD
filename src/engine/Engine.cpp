@@ -342,6 +342,7 @@ void Engine::render(double alpha) {
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
         SDL_RenderClear(renderer_);
         if (frontend_->showsBackdrop() || frontend_->inGame()) browser_->render(static_cast<float>(w), static_cast<float>(h));
+        else browser_->updateMusic(); // render() feeds it otherwise
         frontend_->render(w, h);
         present();
         return;

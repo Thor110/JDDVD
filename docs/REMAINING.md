@@ -15,9 +15,9 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data turned to y-up | Lighting (LITE) and lightmaps |
 | Level collision | done | Static triangles | Doors and lifts added as moving collision |
 | Doors and lifts (ENTI 0x13) | partial | Path, speed and start/stop sounds decoded; all door meshes local; they move when the player is within 3 units (ours) | Find what opens them (trigger volumes 0x14, stored messages); locked doors; make them solid |
-| Trigger volumes (ENTI 0x14) | missing | 840 boxes found in the report | Decode fields, fire their CTEV events |
+| Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
 | Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | missing | They are cutscene data (camera, actors, events), not level triggers | Decode; play cutscenes in the engine |
-| Stored messages (SMSG) | partial | Decoded (lists of id, target, payload); the music message is handled | Find which entity sends which list and when; handle the other ids |
+| Stored messages (SMSG) | partial | Two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | The stores' id ranges from the report (ours: all store 0); messages to doors, characters and the player controller (1000); cutscene triggers (type 3) and events (CTEV 1001) |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
 | Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play |
@@ -56,7 +56,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu music done (track 24 on the title and menus when nothing plays; fade-out when a game starts, its time 0.75 until the report gives DAT_00613eb0's starting value). Story music: a 0x35 builder at 0x4479A0 (outside the export) is the lead; the report names its class next. Results screen: track 41, loop and fade still to read; Battle's level table once Battle exists |
+| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, menu music (track 24 on the title and menus, fade-out over 1 s when a game starts), level music from music cues (ENTI 0x18) fired by the level script | Check story levels in play (some start their music from cutscene events, not played yet). Results screen: track 41, no loop, fade 0.5, once it exists; Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow
@@ -64,6 +64,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
+| HUD | partial | Ours: health bar, ammo, messages (debug text) | The original's, traced in docs/HUD.md (panels, health and ammo bars, law meter, crosshair, damage arrows, messages, rap sheet, markers); positions and sprite names come from the next report |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
 | Cutscenes (CUTS) | missing | | Play in-engine cutscenes |

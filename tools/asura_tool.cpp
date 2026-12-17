@@ -31,6 +31,7 @@
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Logic.hpp"
 #include "formats/asura/Npc.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
@@ -2024,6 +2025,51 @@ void executableReport(const stdfs::path& root) {
     }
     print(std::format("{} entries, {} differ from game/CharacterNames.hpp\n", entries, mismatches));
 
+    // The HUD's sprite slots (FUN_004e06f0 fills them at start): 12-byte
+    // entries from 0x6158D0 to 0x615B64, {name hash, sprite index, name
+    // pointer}; the HUD code asks FUN_00407820 for slot +4 of an entry. The
+    // names come from the file; the hash and index are filled at run time.
+    // Then the words up to 0x615C40 (the HUD reads 0x615BF8..0x615C14 as
+    // pairs).
+    // Stored message lists: FUN_00443cd0 maps a list id to one of two
+    // stores by u16 ranges, low ends at 0x5E577C, high ends at 0x5E5780.
+    if (const auto at = fileOffset(0x5E577C); at != std::size_t(-1) && at + 8 <= b.size()) {
+        auto u16 = [&](std::size_t o) { return static_cast<unsigned>(b[o]) | (static_cast<unsigned>(b[o + 1]) << 8); };
+        print(std::format("\n=== stored list id ranges (0x5E577C): store 0 {}..{}, store 1 {}..{} ===\n", u16(at), u16(at + 4), u16(at + 2),
+                          u16(at + 6)));
+    }
+    print("\n=== HUD sprite slots at 0x006158D0 (entry: VA of its index word, name) ===\n");
+    for (std::uint32_t va = 0x6158D0; va < 0x615B64; va += 12) {
+        const auto off = fileOffset(va);
+        if (off == std::size_t(-1) || off + 12 > b.size()) break;
+        const auto ptr = pe::u32(b, off + 8);
+        const auto name = cstringAt(ptr);
+        print(std::format("  0x{:08X}: {}  (words 0x{:08X} 0x{:08X})\n", va + 4, name.empty() ? std::format("ptr 0x{:08X}", ptr) : name,
+                          pe::u32(b, off), pe::u32(b, off + 4)));
+    }
+    print("words 0x615B64..0x615D00 (the HUD's positions and sizes):");
+    for (std::uint32_t va = 0x615B64; va < 0x615D00; va += 4) {
+        const auto off = fileOffset(va);
+        if (off == std::size_t(-1) || off + 4 > b.size()) break;
+        const auto v = pe::u32(b, off);
+        float fv; std::memcpy(&fv, &v, 4);
+        const auto n = cstringAt(v);
+        print(std::format("{}0x{:08X}={}", (va - 0x615B64) % 32 ? " " : "\n  ", v,
+                          !n.empty() ? "\"" + n + "\"" : (std::isfinite(fv) && std::fabs(fv) > 1e-4f && std::fabs(fv) < 1e5f) ? std::format("{:g}f", fv) : std::to_string(v)));
+    }
+    print("\n");
+    // HUD int tables: 0x5F10E4, 0x5F1124 and the scope ticks at 0x5F1170.
+    print("ints 0x5F10E0..0x5F11C0 (HUD tables):");
+    for (std::uint32_t va = 0x5F10E0; va < 0x5F11C0; va += 4) {
+        const auto off = fileOffset(va);
+        if (off == std::size_t(-1) || off + 4 > b.size()) break;
+        const auto v = pe::u32(b, off);
+        float fv; std::memcpy(&fv, &v, 4);
+        print(std::format("{}{}", (va - 0x5F10E0) % 32 ? " " : std::format("\n  0x{:08X}:", va),
+                          (v > 0x10000 && std::isfinite(fv) && std::fabs(fv) > 1e-4f && std::fabs(fv) < 1e5f) ? std::format("{:g}f", fv) : std::to_string(static_cast<std::int32_t>(v))));
+    }
+    print("\n");
+
     // The music track table: pointers to "action\\*.wav" / "tension\\*.wav"
     // names. The level code plays a track by number (FUN_004271e0), so the
     // number is the index in this table. Every run of such pointers is shown.
@@ -2083,10 +2129,10 @@ void executableReport(const stdfs::path& root) {
     // pushed arguments: track, loop, fade) and 8 after.
     {
         print("\n=== music calls in the machine code (direct calls, address words, 0x35 messages) ===\n");
-        auto bytesAround = [&](std::size_t off) {
+        auto bytesAround = [&](std::size_t off, std::size_t after = 13) {
             std::string h;
             const std::size_t from = off >= 64 ? off - 64 : 0;
-            for (std::size_t k = from; k < off + 13 && k < b.size(); ++k)
+            for (std::size_t k = from; k < off + after && k < b.size(); ++k)
                 h += std::format("{}{:02X}", k == off ? " | " : " ", static_cast<unsigned>(b[k]));
             return h;
         };
@@ -2126,7 +2172,9 @@ void executableReport(const stdfs::path& root) {
                     }
                     if (music) {
                         ++messages;
-                        print(std::format("  message 0x35? call 0x43F630 at 0x{:08X}:{}\n", site, bytesAround(off)));
+                        // 48 bytes after: how the payload is filled (the music cue
+                        // entity at 0x4479A0 copies its fields here).
+                        print(std::format("  message 0x35? call 0x43F630 at 0x{:08X}:{}\n", site, bytesAround(off, 48)));
                         whereIs(sec.rawOff, off);
                     }
                 }
@@ -2745,6 +2793,116 @@ void menuMusicReport(const stdfs::path& root) {
 // Stored messages (SMSG) decoded: every message id with its payload sizes,
 // targets and examples, then every message carrying a music change (0x35,
 // with or without bit 0x8000) in full.
+// Music cues (ENTI 0x18, built at 0x447930): each decoded, and every
+// stored message aimed at it (3 enable, 4 disable, 5 trigger, by the base
+// entity's handler 0x446900), with the SMSG chunk and list that holds it.
+// Which entity or cutscene sends that list is the next step.
+void musicCueReport(const stdfs::path& root) {
+    std::size_t cues = 0, aimed = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        std::map<std::uint32_t, asura::Entity> found;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI") continue;
+            try {
+                auto e = asura::decodeENTI(c.payload);
+                if (e.type == asura::kMusicEntity) found[e.id] = e;
+            } catch (const std::exception&) {}
+        }
+        if (found.empty()) return;
+        std::map<std::uint32_t, std::vector<std::string>> messages;
+        std::size_t smsg = 0;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "SMSG") continue;
+            try {
+                const auto sm = asura::decodeSMSG(c);
+                for (std::size_t li = 0; li < sm.lists.size(); ++li)
+                    for (std::size_t k = 0; k < sm.lists[li].size(); ++k) {
+                        const auto& m = sm.lists[li][k];
+                        if (found.count(m.target))
+                            messages[m.target].push_back(std::format("msg 0x{:X} in SMSG {} list {} (message {} of {})", m.id, smsg, li, k,
+                                                                     sm.lists[li].size()));
+                    }
+            } catch (const std::exception&) {}
+            ++smsg;
+        }
+        for (const auto& [id, e] : found) {
+            ++cues;
+            print(std::format("  {} id {}: {} track {} fade {:g} loop {} enabled {} (flags 0x{:X})\n", file, id,
+                              e.musicCue ? "cue" : "UNDECODED", e.musicTrack, e.musicFade, e.musicLoop, e.musicEnabled, e.flags));
+            for (const auto& m : messages[id]) { ++aimed; print("      " + m + "\n"); }
+        }
+    });
+    print(std::format("{} music cues, {} stored messages aimed at them\n", cues, aimed));
+}
+
+// The HUD's files (graphics/HUD/hud.asr, hud2.asr): every chunk, the
+// sprite atlases (TTXT: u32 count, padded texture name, then count x {f32
+// u0, v0, u1, v1, sx, sy, padded sprite name}) and the textures' sizes.
+void hudFileReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = fs::toLower(path.filename().string());
+        if (file.rfind("hud", 0) != 0 || fs::toLower(path.parent_path().filename().string()) != "hud") return;
+        print(std::format("--- {} ({} chunks)\n", path.filename().string(), a.chunks.size()));
+        for (const auto& c : a.chunks) {
+            const auto p = c.payload;
+            print(std::format("  {} v{} [{} bytes] {}\n", c.tagString(), c.version, p.size(), c.hint()));
+            if (c.tagString() != "TTXT" || p.size() < 8) continue;
+            std::size_t at = 0;
+            auto u32 = [&](std::size_t o) { std::uint32_t v = 0; std::memcpy(&v, p.data() + o, 4); return v; };
+            auto str = [&]() {
+                std::string out;
+                std::size_t i = at;
+                while (i < p.size() && p[i] != std::byte{0}) out += static_cast<char>(p[i++]);
+                at = (i + 1 + 3) & ~std::size_t(3);
+                return out;
+            };
+            const auto count = u32(0);
+            at = 4;
+            const auto tex = str();
+            print(std::format("    texture {}, {} sprites\n", tex, count));
+            for (std::uint32_t k = 0; k < count && at + 24 <= p.size(); ++k) {
+                float v[6];
+                std::memcpy(v, p.data() + at, 24);
+                at += 24;
+                const auto name = str();
+                print(std::format("    {:<28} uv {:.4f} {:.4f} {:.4f} {:.4f}  size {:g} {:g}  ({:.1f} x {:.1f} px)\n", name, v[0], v[1], v[2], v[3], v[4],
+                                  v[5], (v[2] - v[0]) * v[4], (v[3] - v[1]) * v[5]));
+            }
+        }
+    });
+}
+
+// The level script as we read it (formats/asura/Logic.hpp): per file, the
+// logic records decoded and failed by type, and what starts the script:
+// timers enabled at load (duration, list C) and volumes enabled at load.
+void levelScriptReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        std::map<std::uint16_t, std::pair<std::size_t, std::size_t>> byType; // decoded, failed
+        std::vector<std::string> starts;
+        std::size_t volumesOn = 0;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
+            std::uint32_t tw = 0;
+            std::memcpy(&tw, c.payload.data() + 4, 4);
+            const auto t = static_cast<std::uint16_t>(tw & 0xFFFF);
+            if (t != 1 && t != 11 && t != 13 && t != 14 && t != 0x14 && t != 0x1C) continue;
+            const auto L = asura::decodeLogic(c.payload);
+            auto& n = byType[t];
+            if (!L) { ++n.second; continue; }
+            ++n.first;
+            if (L->type == asura::logic::kTimer && L->enabled && starts.size() < 12)
+                starts.push_back(std::format("timer {} {:g}s list C {}", L->id, L->remaining, L->lists[2]));
+            if (L->type == asura::logic::kVolume && L->enabled) ++volumesOn;
+        }
+        if (byType.empty()) return;
+        std::string types;
+        for (const auto& [t, n] : byType) types += std::format(" 0x{:X}:{}{}", t, n.first, n.second ? std::format("(+{} failed)", n.second) : std::string());
+        print(std::format("  {}:{}; {} volumes on at load\n", path.filename().string(), types, volumesOn));
+        for (const auto& st : starts) print("      " + st + "\n");
+    });
+}
+
 void storedMessageReport(const stdfs::path& root) {
     struct Seen {
         std::size_t count = 0;
@@ -3074,6 +3232,9 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
+    guarded("hud files: chunks and sprite atlases of graphics/HUD", [&] { hudFileReport(root); });
+    guarded("level script: logic records decoded, what starts each level", [&] { levelScriptReport(root); });
+    guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });

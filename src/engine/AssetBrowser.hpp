@@ -18,6 +18,7 @@
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
 #include "game/ActorClips.hpp"
+#include "game/Script.hpp"
 #include "game/Skinning.hpp"
 #include "formats/asura/Npc.hpp"
 #include "formats/image/Image.hpp"
@@ -73,6 +74,9 @@ public:
     // Music by track number (game/Music), as the original's FUN_004271e0.
     void music(std::uint32_t track, bool loop, float fade) { playMusic(track, loop, fade); }
     [[nodiscard]] std::uint32_t musicTrack() const { return music_ ? music_->current() : 0; }
+    // Feeds the music streams and runs the fades; the engine calls it every
+    // frame whether or not the browser draws (the title screen does not).
+    void updateMusic();
     [[nodiscard]] bool walking() const { return walk_; }
     // In the game view, walk mode reads the keys, mouse sensitivity and
     // invert from this profile (owned by the front end); null = browser keys.
@@ -175,12 +179,12 @@ private:
     std::uint32_t browseTrack_ = 0;
     bool playMusic(std::uint32_t track, bool loop, float fade);
     void stopMusic(float fade);
-    void updateMusic();
     // A stored message (SMSG) delivered to the level: only the music change
     // (0x35: f32 fade, u8 track, u8 loop; FUN_0043c9d0) is handled so far.
     void deliverMessage(const asura::StoredMessage& m);
     asura::SoundBank bank_; // speech ids, level sound ids and mappings
     std::vector<asura::SoundEmitter> emitters_;
+    std::vector<bool> emitterOff_; // switched off by the level script (ENTI 14)
     std::vector<int> emitterVoices_;
     bool ambience_ = false;
     // The level's environment effect (esfx): its points, drawn with X.
@@ -195,6 +199,8 @@ private:
     void gotoNextEntity();
     [[nodiscard]] bool entityShown(const asura::Entity& e) const;
     std::vector<asura::Entity> entities_;
+    game::Script script_; // the level's stored lists and scripted entities
+    std::vector<asura::LogicRecord> logic_; // the level's logic records (timers, volumes, relays, ...)
     std::vector<std::uint32_t> entityTypes_; // distinct placed types, sorted
     int entityFilter_ = -2;                  // -2 hidden, -1 all, else an index into entityTypes_
     std::size_t entityCursor_ = 0;

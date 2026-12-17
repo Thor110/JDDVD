@@ -634,6 +634,13 @@ for the shortest props is that the word right after the placement value,
 which is where the decoder used to read it, so most doors and other
 objects were missed. The decoder takes the hash only when the tail's 1 and
 0xFFFFFFFF are in place.
+**Music cues (type 0x18, 32 bytes).** Built by the executable at
+0x447930. After the id and type word: u32 base version (2), u32 starts
+enabled (1), u32 version (1), u32 track, f32 fade in seconds, u32 loop
+(only when the version is above 0; else loop is on). A cue plays its track
+when it gets message 5 while enabled (EXECUTABLE_MAP.md, Music). Decoded
+by `decodeENTI` (`musicCue`); the report lists all 106.
+
 **Movers (type 0x13).** Doors and lifts. After the header the record holds
 the words 1, 0 or 1, 4, then from +20 the start position (3 floats, equal to
 the placement), from +32 the end position, at +44 the speed (f32), at +48

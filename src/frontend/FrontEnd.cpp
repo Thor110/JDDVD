@@ -41,10 +41,11 @@ constexpr float kLoadingSeconds = 1.2f;
 // (tension\orchstr1), looped, fading over 0.5 s, whenever the page is
 // active or opening and no track is playing (FUN_00426cb0 returns 0).
 // Starting a game (FUN_00491880, action 100) fades the music out over
-// DAT_00613eb0; the only value the export stores there is 0.75
-// (FUN_0049e170), its starting value is still to be read (report).
+// DAT_00613eb0, which holds 1.0 in the file (report 36); FUN_0049e170
+// later stores 0.75 there (when is not traced), so the first game started
+// fades over 1 s.
 constexpr std::uint32_t kMenuTrack = 24;
-constexpr float kMenuTrackFade = 0.5f, kStartGameFade = 0.75f;
+constexpr float kMenuTrackFade = 0.5f, kStartGameFade = 1.0f;
 constexpr int kBlinkMs = 500;
 
 std::string percent(float v) { return std::format("{:.0f}%", v * 100.0f); }

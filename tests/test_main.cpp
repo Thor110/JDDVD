@@ -15,6 +15,8 @@
 #include "formats/bink/BinkVideo.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Logic.hpp"
+#include "game/Script.hpp"
 #include "frontend/Profile.hpp"
 #include "render/Rasterizer.hpp"
 #include "formats/asura/SoundBank.hpp"
@@ -1695,6 +1697,127 @@ void testMover() {
     CHECK(e.moverSounds[0] == 500 && e.moverSounds[5] == 502);
 }
 
+void testMusicCue() {
+    // ar_01's cue as the report shows it: id, type 0x18 (flags 0x41), 2, 1,
+    // 1, 35, 0.5f, 1.
+    auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
+    std::vector<std::uint32_t> w{100046, 0x410018, 2, 1, 1, 35, f(0.5f), 1};
+    std::vector<std::byte> p(w.size() * 4);
+    std::memcpy(p.data(), w.data(), p.size());
+    auto e = asura::decodeENTI(p);
+    CHECK(e.musicCue && e.musicEnabled && e.musicTrack == 35 && e.musicFade == 0.5f && e.musicLoop);
+    // Version 0: no loop word, loop defaults to on; disabled at the start.
+    w = {100030, 0x18, 2, 0, 0, 12, f(2.0f)};
+    p.resize(w.size() * 4);
+    std::memcpy(p.data(), w.data(), p.size());
+    e = asura::decodeENTI(p);
+    CHECK(e.musicCue && !e.musicEnabled && e.musicTrack == 12 && e.musicFade == 2.0f && e.musicLoop);
+}
+
+void testScript() {
+    // Store 1 holds ids 10..20 here; its list 0 enables then triggers the cue.
+    game::Script s;
+    s.setRanges({0, 9}, {10, 20});
+    asura::StoredMessages sm;
+    sm.flag = 1;
+    sm.lists.push_back({{3, 100015, {}}, {5, 100015, {}}});
+    s.setStore(sm);
+    s.add(std::make_unique<game::MusicCue>(100015, false, 14, 3.5f, true));
+    std::vector<game::ScriptMessage> out;
+    s.other = [&](const game::ScriptMessage& m) { out.push_back(m); };
+    s.sendList(10, 999);
+    s.step(0);
+    CHECK(out.size() == 1 && out[0].type == 0x35 && out[0].target == game::kMusicSystemTarget && out[0].sender == 100015);
+    CHECK(out[0].payload.size() == 8 && std::to_integer<int>(out[0].payload[4]) == 14 && std::to_integer<int>(out[0].payload[5]) == 1);
+    // Disabled: a trigger does nothing; no list for 0xFFFF or ids outside both ranges.
+    out.clear();
+    s.post({4, 100015, 0, {}});
+    s.post({5, 100015, 0, {}});
+    s.sendList(game::kNoList, 0);
+    s.sendList(30, 0);
+    s.step(0);
+    CHECK(out.empty());
+}
+
+std::vector<std::byte> words(std::initializer_list<std::uint32_t> w) {
+    std::vector<std::byte> p(w.size() * 4);
+    std::memcpy(p.data(), std::data(w), p.size());
+    return p;
+}
+
+std::uint32_t fbits(float v) {
+    std::uint32_t u;
+    std::memcpy(&u, &v, 4);
+    return u;
+}
+
+void testLogicRecords() {
+    // The report's samples (report 37).
+    auto t = asura::decodeLogic(words({100047, 0x36C0001, 2, 1, 4, 0xFFFFFFFFu, 0xFFFF0000u, 65535, 1, 0, 0}));
+    CHECK(t && t->type == 1 && t->enabled && t->lists[0] == 0xFFFF && t->lists[2] == 0 && t->lists[3] == 0xFFFF && t->lists[4] == 0xFFFF &&
+          t->duration == 0);
+    t = asura::decodeLogic(words({100002, 0x14, 2, 1, 4, 0xFFFFFFFFu, 0xFFFF0000u, 1, 1, fbits(-110.3f), fbits(-105.8f), fbits(-4.125f),
+                                  fbits(0.53f), fbits(-13.5f), fbits(-9.085f), 1, 65792, 999}));
+    CHECK(t && t->type == 0x14 && t->lists[2] == 0 && t->lists[4] == 1 && t->box[1] == -105.8f && t->who == 1 && t->volumeFlags == 65792 &&
+          t->volumeEntity == 999);
+    t = asura::decodeLogic(words({100070, 11, 2, 1, 2, 1, 2, 65545, 1, 65546, 1}));
+    CHECK(t && t->relayFlags == 1 && t->relay.size() == 2 && t->relay[0].list == 9 && t->relay[0].enabled && t->relay[1].list == 10);
+    t = asura::decodeLogic(words({100025, 13, 2, 1, 4, 0xFFFFFFFFu, 0xFFFF0002u, 65535, 1, 5, 5}));
+    CHECK(t && t->initial == 5 && t->current == 5 && t->lists[2] == 2);
+    t = asura::decodeLogic(words({100903, 14, 2, 0, 0, 100075}));
+    CHECK(t && !t->enabled && t->ambientId == 100075);
+    CHECK(!asura::decodeLogic(words({1, 7, 2, 1})));
+}
+
+void testLevelScript() {
+    // A timer of 0 that starts enabled triggers list 0 on the first frame;
+    // list 0 triggers the music cue; a volume sends list 1 on entering and
+    // list 2 (E) on leaving; a counter of 2 sends list 3 on its second trigger.
+    game::Script s;
+    s.setRanges({0, 100}, {});
+    asura::StoredMessages sm;
+    sm.lists.resize(4);
+    sm.lists[0] = {{5, 100046, {}}};
+    sm.lists[1] = {{5, 900, {}}};
+    sm.lists[2] = {{5, 901, {}}};
+    sm.lists[3] = {{5, 902, {}}};
+    s.setStore(sm);
+    std::vector<game::ScriptMessage> out;
+    s.other = [&](const game::ScriptMessage& m) { out.push_back(m); };
+    bool inside = false;
+    s.volumeTest = [&](const asura::LogicRecord&) { return inside; };
+    s.add(std::make_unique<game::MusicCue>(100046, true, 35, 0.5f, true));
+    asura::LogicRecord timer;
+    timer.id = 100047; timer.type = 1; timer.enabled = true; timer.lists[2] = 0;
+    s.add(game::makeLogicEntity(timer));
+    asura::LogicRecord vol;
+    vol.id = 100002; vol.type = 0x14; vol.enabled = true; vol.lists[2] = 1; vol.lists[4] = 2;
+    s.add(game::makeLogicEntity(vol));
+    asura::LogicRecord counter;
+    counter.id = 100025; counter.type = 13; counter.enabled = true; counter.lists[2] = 3; counter.initial = counter.current = 2;
+    s.add(game::makeLogicEntity(counter));
+    s.step(1.0f / 60);
+    CHECK(out.size() == 1 && out[0].type == 0x35 && std::to_integer<int>(out[0].payload[4]) == 35);
+    s.step(1.0f / 60); // a timer fires once
+    CHECK(out.size() == 1);
+    inside = true;
+    s.step(0.1f);
+    s.step(0.1f);
+    CHECK(out.size() == 2 && out[1].target == 900);
+    inside = false;
+    s.step(0.1f);
+    CHECK(out.size() == 3 && out[2].target == 901);
+    s.post({5, 100025, 0, {}});
+    CHECK(out.size() == 3);
+    s.post({5, 100025, 0, {}});
+    CHECK(out.size() == 4 && out[3].target == 902);
+    // Message 2 resets and kills: it then ignores everything.
+    s.post({2, 100002, 0, {}});
+    inside = true;
+    s.step(0.1f);
+    CHECK(out.size() == 4);
+}
+
 void testActors() {
     using game::Faction;
     const auto n = game::splitTemplateName("HoloHoodF_Pistol_Loiter");
@@ -1866,6 +1989,10 @@ int main() {
         {"Mover", testMover},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
+        {"MusicCue", testMusicCue},
+        {"Script", testScript},
+        {"LogicRecords", testLogicRecords},
+        {"LevelScript", testLevelScript},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

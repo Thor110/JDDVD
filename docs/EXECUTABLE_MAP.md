@@ -31,7 +31,7 @@ Where an area's job is not known yet, it says "unknown". The names are ours.
 | 484400–489600 | Saves, checkpoints, network and sentence statistics | 86 |
 | 489600–4A0000 | Front end | 265 |
 | 4A0000–4DE900 | Game objects: weapons, pickups, character types, the player (0x4AD5A0, 0x4AE5E0, 0x4C4C90, 0x4C7440) | 898 |
-| 4DE900–4EA000 | HUD | 93 |
+| 4DE900–4EA000 | HUD (docs/HUD.md) | 93 |
 | 4EA000–4F6000 | Unknown | 181 |
 | 4F6000–514700 | Effects and weapons: decals, cape, litter, muzzle flashes | 411 |
 | 514700–51F000 | Speech text (tannoy, scripted lines) | 52 |
@@ -157,6 +157,7 @@ what it is, where that is known.
 | 7 | 0x8C | prop: placement, then the rigid mesh's hash (2,441 placed) |
 | 8, 9, 0x11, 0x15, 0x17 | 0xEC, –, 0x154, 0xB4, 0xA8 | placed objects with a model |
 | 0x13 | 0xDC | movers (doors, lifts): start, end, speed, six sound ids (FORMATS.md) |
+| 0x18 | – | music cue (0x447930, vtable 0x5E5AD0): track, fade, loop; on message 5 it sends itself 0x35 (see Music) |
 | 0x8001 | 0x6A4 | character: names its NPC template |
 | 0x8002, 0x8003 | 0xD0, 0xD4 | grenades (load `stumm_grenade.asr`) |
 | 0x8005 | 0x14 | AI spawn group ("Hoods_subway", "Zombies") |
@@ -204,6 +205,31 @@ Who plays what:
 - Loading a save restores the saved track (`FUN_004ab960`).
 - Message 0x8035 (`FUN_00562590`) is something else: it carries an int
   from a character, not a track.
+
+**Report 37 and the level script.** The cue's message is f32 fade, then
+the track byte, then the loop bit, sent to target 8 (the music player)
+with the cue as sender. What fires the cues is the level script
+(docs/SCRIPTING.md): e.g. ar_01's timer 100047 (duration 0, enabled)
+sends list 0 on the first frame, and list 0 triggers cue 100046.
+
+**Story and arcade music (report 36): the music cue entity, ENTI type
+0x18.** The loader's factory builds it at 0x447930 (vtable 0x5E5AD0) on the
+base entity 0x446AC0. All entities of that base handle messages in
+0x446900: 2 resets, 3 enables, 4 disables, 5 triggers (vtable +0x28, only
+while enabled), 10 calls +0x2C. The cue's +0x28 method (0x4479A0, outside
+the export) makes message 0x35 of 8 bytes and copies its fields into it,
+so the cue plays its track. Its record (32 bytes, 106 in 37 files): id,
+type, base version 2, "starts enabled" 1, version 1, track, f32 fade, loop
+(ar_01: track 35, fade 0.5, loop 1). The stored messages hold the trigger:
+ar_01 list 0 sends message 5 to the cue 100046, and the same holds in
+ar_02..ar_04. Which entity or cutscene event sends that list, and when, is
+the next step: list senders include the trigger base class 0x4482F0
+(u16 list ids for its events), cutscene events (0x4674E0 sends one with
+sender 999) and characters (0x4D0CD0). The report lists every cue and the
+messages aimed at it, and prints the bytes after the 0x35 call to confirm
+which word is the track and which the loop.
+
+The older notes below came before the cue was found.
 
 Where story and arcade levels send 0x35 is still open. None of the 5,160
 stored messages (SMSG, report 32) is a 0x35. Stored message lists are sent

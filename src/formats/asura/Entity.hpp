@@ -59,9 +59,26 @@ struct Entity {
     float moverSpeed = 0;
     std::uint32_t moverFlags = 0;
     std::array<std::uint32_t, 6> moverSounds{};
+
+    // Music cues (type 0x18, 32 bytes, 106 in 37 files; built by 0x447930
+    // from the loader 0x435C70). After the id and type the original reads
+    // the base entity (0x446AC0): u32 version, then (unless the version is
+    // 1) u32 "starts enabled"; then u32 version, u32 track, f32 fade and,
+    // when that version is above 0, u32 loop (else loop = 1). On message 5
+    // ("trigger", 0x446900), when enabled, it sends itself message 0x35
+    // (0x4479A0): the fade is copied from the f32; track and loop from the
+    // other two words (their order in the message is read in report 37).
+    // Enable and disable are messages 3 and 4. Example, ar_01: track 35,
+    // fade 0.5, loop 1, enabled.
+    bool musicCue = false;
+    bool musicEnabled = false;
+    std::uint32_t musicTrack = 0;
+    float musicFade = 0;
+    bool musicLoop = true;
 };
 
 inline constexpr std::uint16_t kMoverEntity = 0x13;
+inline constexpr std::uint16_t kMusicEntity = 0x18;
 
 // Throws std::runtime_error when the chunk is shorter than 8 bytes.
 [[nodiscard]] Entity decodeENTI(std::span<const std::byte> payload);

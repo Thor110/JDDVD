@@ -1,0 +1,381 @@
+# Level scripting (the original's, from the executable)
+
+Implemented in `src/game/Script.hpp` (stores, delivery, entities) and
+`src/formats/asura/Logic.hpp` (records). What runs: timers (1), relays (11),
+counters (13), ambient switches (14, matched to PHON emitters by their unique id), trigger volumes (0x14), type 0x1C, music cues (0x18). Not yet:
+cutscene triggers (3, no cutscene player), effect emitters (10), messages to
+game objects other than music (doors, characters, the player controller
+1000). Store ranges are ours until the report reads 0x5E577C: every list id
+is taken as store 0, which the data supports (ar_01).
+
+
+Address notes: the export has **no vtable data**. It also leaves out most methods that are
+reached **only through a vtable**: no export function starts in the gaps between the listed
+functions. Methods that cannot be seen are marked *(missing)*. Their behaviour is inferred
+from callers, from sibling methods, and from the ENTI records in report 5111c758 (section
+"entities"). Field offsets are on the C++ object (`this+N`).
+
+## 0. Common entity machinery
+
+### 0.1 Object model, registration, ids
+* `FUN_00441a10` (vtable 0x5E56F8) is the root entity ctor. It sets `+4` = id (999 → takes
+  the next id from counter `0x63BE2C`, which starts at 200000), `+8` u16 class type and
+  `+0xC` bit0 = 0. It inserts the object into the hash table **0x63BE90** (buckets at
+  `0x63BE90`, size `0x63BE94`, bucket = `id & (size-1)`).
+* `FUN_004411e0(table, id)` looks an id up. It returns 0 for id 999 and **skips objects
+  whose `+0xC` bit0 is set** (dead).
+* `FUN_00440f10` / `FUN_00440eb0` (called by the factory 0x435C70 before each build) **only
+  bump the "next free id" counters** (`0x63BE38` below 150000, `0x63BDE0` for 150000..199999,
+  `0x63BE2C` for 200000+). They do no list registration.
+* Other tables: **0x63BE48** holds "proxy"/presentation objects (ctor `FUN_004416b0`,
+  vtable 0x5E5718). **0x63BE80** holds system objects (ctor `FUN_004409b0`, vtable
+  0x5E569C; the per-player controllers `FUN_004abd80` are built this way). **0x63BE74** holds
+  extra per-frame objects (particles and similar).
+* The vtable slots that the code shows:
+  * +0x00: scalar deleting dtor.
+  * +0x04: Kill, a deferred delete (see 0.4).
+  * +0x08: message handler `(msg*)`.
+  * +0x0C: per-frame update.
+  * +0x1C: periodic network sync (see 0.5).
+  * Logic slots: +0x20 Enable, +0x24 Disable, +0x28 Trigger, +0x2C Trigger-2, +0x30 Reset/Kill,
+    +0x34 Condition-1, +0x38 Condition-2, +0x3C Re-arm, +0x40 (volume) Inside-test.
+
+### 0.2 Base logic entity `FUN_00446ac0` (vtable 0x5E5908), stream header
+```
+u32 baseVersion   // the writer FUN_004468a0 always writes 2
+u32 enabled       // only present when baseVersion != 1; bit0 -> this+0x10 bit0
+```
+If the first word is **1**, the reader **rewinds** and consumes nothing: old records had no
+base header. The enabled default in that case is unclear (Ghidra shows garbage), so treat it
+as 0. A version-1 trigger stores its own enabled word (see 0.6).
+**Constructing an entity never calls Enable (+0x20).** The bit is only copied, so the
+"on enable" list is **not** sent for entities that start enabled.
+
+### 0.3 Message handlers (`msg+0x10` = u16 type, `msg+0x18` = payload ptr, `msg+0x14` = size)
+* Root `FUN_00441100`: on **2**, `FUN_00440cc0` calls vtable+4 (Kill), then sends message 2
+  on to the entity's proxy (mode 2, see 0.5).
+* Logic base `FUN_00446900`. It does nothing if `+0xC` bit0 (dead) is set.
+  * **2** → +0x30, then clear enabled.
+  * **3** → if disabled: +0x20, then set enabled.
+  * **4** → if enabled: +0x24, then clear enabled.
+  * **5** → if enabled: +0x28.
+  * **10** → if enabled: +0x2C.
+  * Other types are not handled (the function returns false).
+* Trigger base `FUN_00448260`: on **0xE**, **even while disabled**, it calls +0x3C (re-arm),
+  then sets enabled. **List A is not sent.** Other types go to `FUN_00446900`.
+* 0xD, 6, 7, 0x8002, 0x8007 and 0x8014 are **not handled by any of the engine logic types
+  above**, so they are meant for game-side classes (characters, movers, and so on). What
+  was found:
+  * 0x8007 (no payload): `FUN_004b8e10`. If the object's health float at its virtual base
+    +4 is greater than 0, it calls vtable+4. Reads as "kill this object". *uncertain*
+  * 0x8014 (20 bytes = vec3, f32, u32 flags): handled by the **player controller**
+    `FUN_004ac8b0`, the handler of the 0x5EEB88 class. It turns the vector into a velocity or
+    impulse on that player's character, using flags bits 0, 1 and 2 (bit0 = aim at a point,
+    scaled by the f32). Reads as a push or launch of the player. *uncertain*
+  * 0xD, 6, 7, 0x8002: not traced. 0xD and 6 share a branch in one game handler
+    (`FUN_0049f280`), but that is an object-type switch, not this message, so ignore it.
+
+### 0.4 Deletion
+vtable+4 (Kill) defers the delete. `FUN_004413b0` runs at the end of each update pass. It
+deletes every object with `+0xC` bit0 set, plus the queue at `0x63BDE8` (up to 16, filled by
+`FUN_004410d0`), by calling vtable+0 with 1. So **message 2 = destroy the entity**: the
+trigger base sends list D first.
+
+### 0.5 Message creation and routing
+* `FUN_0043f630(type, size, sub, buf)` takes a message from a pool and returns `uint m[8]`:
+  * m[0] = route: a target id, or a small mode < 12.
+  * m[1] = sender id.
+  * m[2] = time (`0x61F89C`).
+  * m[3] = 0.
+  * +0x10 u16 type, +0x12 u16 subtype.
+  * m[5] = size, m[6] = payload ptr, m[7] = flags.
+
+  The defaults are 999/999.
+* `FUN_0043fec0(m, free)` routes it.
+  * **m[0] >= 12, a target id:** on a server or in single player (`0x63BD21` != 0), the
+    message goes **synchronously** to `FUN_00441290`. That function looks the id up in the
+    **entity table 0x63BE90** and calls its vtable+8 there and then. The message is then
+    returned to the pool. With no entity, nothing happens. There is **no queue** in single
+    player: `FUN_00440360` only drains in network games. A network client instead
+    serialises the message (`FUN_0043da10`/`FUN_0043fa70`).
+  * **m[0] < 12, a mode:** a jump table at 0x4401C4 (data not in the export). The modes
+    that matter:
+    * **mode 0** → `FUN_00440af0`: game-level handler, i.e. the function pointer at
+      `0x63BD30` = `FUN_004def50`, passed in by `FUN_0043f330`. It handles 0x1A, 0x1B,
+      **0x1C (`FUN_004685c0`, cutscene by index)**, 0x8015, 0x8065, ...
+    * **mode 2** → `FUN_00441e50`: delivered to the **proxy object in table 0x63BE48 with
+      the sender's id**, which is created on demand through `FUN_00441ae0`. Entities use
+      mode 2 for presentation state: cutscene play (0x1E), sounds 0x20–0x29, enable/disable
+      echoes. In this engine the "logic" object and its client-side proxy are separate.
+    * Another mode (`*m = m[1]`) sends to the system object (table 0x63BE80) whose id is the
+      sender.
+* Single player calls `FUN_0043f330(net=0, server=1, cb=FUN_004def50, …, 4, …)` (the network-mode setup function that also calls `FUN_0043fb80`). That sets **`0x63BD21`=1** (authoritative) and **`0x63BD09`=0** (no
+  network). It also sets `0x63BD40`=1000, so system objects (the player controllers, created
+  per player by `FUN_00487100` → `FUN_004abd80` → `FUN_004409b0` → `FUN_0043ebd0(0)`) get
+  ids **1000, 1001, …**.
+* **Target 1000 = player 1's controller object** (class 0x5EEB88, handler `FUN_004ac8b0`,
+  which handles 0x8014, 0x802D, ...). *Uncertain:* the direct-id path above only searches
+  the entity table 0x63BE90, not 0x63BE80 where the controller is registered. I could not see
+  how the original delivers SMSG messages addressed to 1000. For a reimplementation: send
+  target 1000 to the player-1 controller.
+* **999 = "nobody"**: the lookup refuses it. As a sender it means "no entity", for example
+  cutscene events, which pass sender 999.
+
+### 0.6 Stored lists (SMSG) and `FUN_00443cd0(listId, sender)`
+* The loader `FUN_00436050` reads, when chunk version > 1, a u32 store index (0 or 1; more
+  than 1 is refused). List count comes from the chunk header. Then come per-list message
+  counts (u8), then per message:
+  * u16 type, u16 size, u32 target, and the payload padded to 4.
+  * In a **version 0** chunk, the size word is read and **thrown away** and no payload is
+    read, so every message has size 0.
+* Each message is stored as 12 bytes in memory. `FUN_004439e0` builds each message of a list
+  with m[0] = target, m[1] = sender, copies the payload and posts it, in list order. That
+  makes the messages synchronous and **re-entrant**: a message can trigger other lists
+  before the next one runs.
+* `FUN_00443d90` → `FUN_00443b50` frees a list, so it can never be sent again. It is used by
+  the cutscene event's "consume" method, see 4.
+
+## 1. Trigger base `FUN_004482f0` (vtable 0x5E5980). Base for types 1, 2, 13, 0x14, 0x1C
+Stream after the base header:
+```
+u32 trigVersion          // writer FUN_00448430 writes 4
+u16 listA  (+0x14)       // on Enable
+u16 listB  (+0x16)       // on Disable
+u16 listC  (+0x18)       // on Trigger (+0x28)
+u16 listD  (+0x1A)       // on Reset/Kill (+0x30)
+if trigVersion >= 3: u16 listE (+0x1C)     else listE = 0xFFFF
+if trigVersion >  3: u16 pad (skipped)     // v3 is 10 bytes, NOT 4-aligned; v4 is 12 bytes
+if trigVersion == 1: u32 enabled (bit0 overrides this+0x10 bit0)
+```
+0xFFFF = no list. The methods that can be seen:
+
+| slot | fn | does |
+|---|---|---|
+| +0x20 Enable | `FUN_004484b0` | sets enabled, sends listA, then calls +0x3C (re-arm) |
+| +0x24 Disable | `FUN_004484e0` | clears enabled, sends listB |
+| +0x28 Trigger | `FUN_00448510` | sends listC (does not change enabled) |
+| +0x30 Reset/Kill (msg 2) | `FUN_00448530` | sends listD, then `FUN_004469e0` = vtable+4 Kill and clears enabled |
+| +0x2C | *(missing)* | **probably sends listE**: no visible code sends +0x1C, and the volume data fits this (see 0x14) *inferred* |
+| +0x0C update | `FUN_004483a0` | if not dead and enabled: if +0x34() then +0x28(); else if +0x38() then +0x2C() |
+| msg handler +0x08 | `FUN_00448260` | 0xE handling as in 0.3 |
+
+All lists go out with sender = this entity's id (`+4`). The +0x0C slot is *inferred*: it is
+a one-argument `fastcall`, and the entity update pass calls +0x0C (see 3).
+
+## 2. Per type
+
+### Type 1: timer (`FUN_00448150`, vtable 0x5E5B88, object 0x28 bytes)
+```
+[base hdr][trigger v4 12B] u32 version(1)  f32 duration(+0x20)  [if version>0] f32 remaining(+0x24) else remaining=duration
+```
+Data: ar_01 id 100047 is enabled, listC=0 and duration 0. ar_02 has 2.0/2.0, ar_03 has
+277.5/277.5. The timer methods are *(missing)*. The likely gap is 0x4481C0–0x44821F, between
+the dtor `004481b0` and the serializer `00448220`. Inferred behaviour:
+* +0x34: while enabled, subtract the frame time (`DAT_0061f884`, the dt global used by the
+  other per-frame code) from `remaining`. Return true when `remaining <= 0`. The base update
+  then calls +0x28 → **listC**.
+* After firing: probably disables itself, or stops re-firing. *Unknown.* Firing once per
+  enable is the safe choice.
+* +0x3C (called by Enable and by msg 0xE): `remaining = duration`.
+* +0x38: false.
+
+**Level start:** an enabled timer with duration 0 fires listC on the first update frame.
+This is how ar_01 sends list 0, which sends msg 5 to music cue 100046. *Strongly inferred:*
+there is no other source.
+
+### Type 2 (`FUN_004485d0`, vtable 0x5E5BD8, 0x38 bytes)
+```
+[base hdr][trigger] u32 version(0)  6 x u32/f32 (+0x20..+0x34)
+```
+**No type-2 records exist in any level** (report: none among the 39 types). The methods are
+*(missing)*. The six words could be a second box (interleaved min/max) or timing values. Skip
+this type.
+
+### Type 3: cutscene trigger (`FUN_004459b0`, vtable 0x5E5840, 0x24 bytes). **Not** on the logic base
+Built on the root entity directly, so there is no base header and no enabled bit.
+```
+u32 version (writer FUN_00445c70 writes 4)
+cstring name, NUL, padded to 4      (+0x10; names: "flythrough", "hwagshotdown", "doorexplode", "traffic 3"...)
+if version != 0: u32 flags (+0x1C)  v1: flags &= 1   v2: flags &= ~4   (v0: flags = 1)
+if version > 3:  f32 time (+0x20)   else time = 0
+finally: flags bit4 = flags bit3
+```
+`FUN_00468590(name)` gives an index into the **cutscene** table `0x642BC8` (count
+`0x642B3C`). Cutscene events live next to it (0x4674E0).
+
+flags:
+* bit0 = play at level start.
+* bit1 = blocked.
+* bit2 = paired with bit1 by `FUN_00445830`.
+* bit3 = playing.
+* bit4 = resume request.
+* bit5 = stop instead of play.
+
+Methods that can be seen:
+* `FUN_00445790` (update, likely +0x0C):
+  * If playing, adds dt to +0x20.
+  * If bit0: clears it, and plays (`FUN_004456b0(1,0)`) only if the cutscene's own flags
+    (`+0x40` bit3) allow autoplay.
+  * If bit4: clears it and, while playing, restarts at the saved +0x20 (resume after load).
+* `FUN_004456b0(flag, time)` (play): does nothing if bit1.
+  * If bit5: stops the cutscene (`FUN_00463d50`).
+  * Otherwise, if the cutscene is not resident (`+0x44`==0): sends msg **0x1E** (8 bytes:
+    u16 index, u8 flag, f32 time) in mode 2 to the proxy, which loads and plays it.
+  * Otherwise, unless it is already running (`+0x84`), calls the cutscene's vtable+8.
+  * Then sets bit3 and stores the time.
+* `FUN_00445830(bool)`: set → bits1 and 2 on. Clear → if bit2, bits 1 and 2 off.
+* `FUN_00445870`: before saving, drops bit3 when the cutscene has ended (`FUN_00463d10`).
+* The message handler is *(missing)*. Assume msg 5 (trigger) → play(1,0). *inferred*
+
+**Level start:** bit0 entities autoplay an intro cutscene on the first update, when the
+cutscene allows it.
+
+### Type 10 (`FUN_00454670`, vtable 0x5E6310, 0xB0 bytes): particle or effect emitter, not logic
+Root entity, not the logic base. `version` (4: 0x40 words; 3: 0x3F words, last word = 0).
+The block holds:
+* position, a direction or rotation and several floats;
+* bools at +0x3C/+0x3D/+0x3F/+0x40/+0x51;
+* an optional 16-char name (+0x41) looked up in the effect-template table `0x633600`
+  (name at +0x48, probably `Misc\PcleTmps.asr`); without a name, an inline 0x48-byte
+  template (colours, rates, and flags packed into a bitfield);
+* 9 floats at +0x84;
+* +0xA8, which is only read in v4.
+
+At the end of the ctor it posts msg **3** (if `+0x3F`, starts on) or **4** in mode 2 with
+itself as sender. That only tells its proxy the on/off state. When `0x63BD29`==0 (true in
+single player), the factory also builds the proxy `FUN_00453900` (0xF4 bytes) with the same
+id. Particles it spawns (`FUN_00454b80`, table 0x63BE74) update in `FUN_00454d70`, using
+dt `0x61F884`. Takes part in scripting only through msgs 3/4/5 to its id.
+
+### Type 11 (0xB): list switch / random list (`FUN_00447e10`, vtable 0x5E5B48)
+Already documented by the caller. Data check: ar_10 = `2 1 | ver 2 | flags 1 | count 2 |
+(list 9, en 1, w 1) (list 10, en 1, w 1)`. For version < 2 only bit0 of the entry's enabled
+u16 is kept. Firing = `FUN_00447ff0`, almost certainly +0x28 (msg 5 while enabled):
+* flags bit0 clear: send **every** enabled entry's list.
+* flags bit0 set: pick one enabled entry at random, weighted (`rand % totalWeight`, using the
+  game's random `FUN_00404a70`).
+* flags bit1: the entry that fired is disabled.
+
+No per-frame behaviour.
+
+### Type 13 (0xD): counter (`FUN_00446ed0`, vtable 0x5E5A10, 0x28 bytes)
+```
+[base hdr][trigger v4] u32 version(1)  i32 initial(+0x24)  [ver>0] i32 current(+0x20) else current=initial
+```
+Data: SP_00 1/1, ar_11 5/5. `FUN_00446f80`, almost certainly the +0x28 override (msg 5):
+**decrements `current`, then if +0x34() sends listC**. +0x34 is *(missing)*; it is almost
+certainly `current <= 0` (or `== 0`). +0x3C (re-arm on Enable or msg 0xE) presumably sets
+`current = initial`. *inferred*
+
+Caveat: the base per-frame update also polls +0x34 and would call +0x28 again, so either
+the counter overrides +0x0C or +0x34 only matches exactly 0. Recommendation: fire listC once
+when a decrement takes it to 0, and ignore polling.
+
+### Type 14 (0xE): ambient sound switch (`FUN_00447af0`, vtable 0x5E5B0C, 0x18 bytes)
+```
+[base hdr] u32 version(0)  u32 ambientId (+0x14)
+```
+Data: ar_03 100039 → 100012; SP_01 starts disabled → 100075. The object is added to list
+`0x63C040`; `FUN_00447cf0(id)` finds a switch by its ambientId. The id is a **PHON** ambient
+emitter id: the PHON loader `FUN_00439b00` (chunk tag 0x4E4F4850) stores records in hash
+`0x6346F4`, looked up by `FUN_004278e0`.
+
+When `0x63BD29`==0 the factory also builds the proxy `FUN_004466f0` (vtable 0x5E58F0). It
+re-reads the record and **turns the emitter on (`+0x66`=1) when `enabled`, else off**.
+Proxy methods:
+* `FUN_004465f0(bool)`: emitter on or off.
+* `FUN_00446630(vec3*)`: move the emitter.
+
+The switch's own +0x20/+0x24 are *(missing)*. Presumably Enable and Disable send the on/off
+state to the proxy, so **msg 3 = ambient sound on and msg 4 = off**. *inferred*
+
+### Type 0x14: trigger volume (engine ctor `FUN_00446ca0`, vtable 0x5E59C0; built by the game factory `FUN_004dc200`, 0x4C bytes, virtual base)
+```
+[base hdr][trigger v4 12B]
+u32 volVersion (0 or 1; the writer writes 1)
+f32 box[6]   (+0x28..+0x3C)  = minX, maxX, minY, maxY, minZ, maxZ   (INTERLEAVED; checked against data)
+u32 who      (+0x20)  bitmask, see below
+u32 vflags   (+0x40)  bit0 = "currently inside" state (data: 0x10100; the other bits are unknown)
+[volVersion 1] u32 entityId (+0x24)   (else 999)
+```
+(The decompile of the ctor drops the `who` word, but the serializer `FUN_00446df0` writes it
+at this position, and the data fits.)
+
+Sample: ar_02 100002, enabled, listC=0, listD=FFFF, listE=1, box x[-110.3,-105.8]
+y[-4.125,0.53] z[-13.5,-9.085], who=1, vflags=0x10100, id 999. The 840 volumes all have
+size 72.
+
+Conditions:
+* +0x34 = `FUN_00446d90`: "entered". If not inside and +0x40() is true, set inside and
+  return true.
+* +0x38 = `FUN_00446db0`: "left". If inside and +0x40() is false, clear inside and return
+  true.
+
+The base update gives: enabled and entered → +0x28 → **listC**; enabled and left → +0x2C
+→ **listE (inferred)**.
+
++0x40 = `FUN_004dc280` (the game class). It tests bits 0..3 of `who` in order and returns
+true on the first that holds:
+* bit0: **any** object in list `0x67D7B4` (the player characters, *likely*) is inside the box.
+* bit1: any object in list `0x67D9A0` (all characters / NPCs) is inside.
+* bit2: **all** objects of `0x67D7B4` are inside (co-op "both players").
+* bit3: the entity `entityId` (looked up in `0x63C340`) is inside.
+
+Each candidate's position comes from its vtable (virtual base +4, slot 0). The box test
+`FUN_0041ba50` is `min <= p < max` on each axis.
+
+Related game classes on the same ctor: 0x801E (`FUN_004dc5d0`, plus u32; it **starts
+disabled** if vflags bit0) and 0x8017 (`FUN_004dd030`, plus u32). Type 0x16
+(`FUN_00447290`/`FUN_004dcaf0`) is a damage/force zone (box min/max interleaved at
++0x10..+0x24, applies a rate × dt to characters inside), not a list sender.
+
+**Level start:** a volume that starts enabled with the player spawned inside fires listC on
+the first update.
+
+### Type 0x1C (`FUN_004476e0`, vtable 0x5E5A88, 0x30 bytes). One record in the whole game (SP_05 101282)
+```
+[base hdr][trigger v4] u32 version(0)  u32 value(+0x2C)  cstring text(+0x20) padded to 4
+```
+SP_05: lists all 0xFFFF, value 2, text "5_2". +0x28 = `FUN_004476a0`:
+it calls `FUN_0056d180()`, **an empty function in this build** (probably a debug or console
+hook that was compiled out), then sends listC. So in practice: trigger → listC.
+
+## 3. Who runs the per-frame update, and what happens at level start
+* Game frame `FUN_00487790` → `FUN_00441ec0`. When `0x63BD30` (the message system is up) is
+  set, that function calls **vtable+0x0C on every object in 0x63BE90**, then on 0x63BE74,
+  then runs `FUN_004413b0` (deferred deletes). The order is the hash bucket order (id &
+  mask), so it is effectively arbitrary.
+* `FUN_0043fcf0` → `FUN_00440f40` calls vtable+0x1C on every live entity every
+  `_DAT_005e5240` seconds, on the server only. This is network state sync, not scripting.
+* Level load `FUN_00486fc0`:
+  * `FUN_00441de0` resets the entity tables; ids restart at 200000.
+  * `FUN_0046d8c0` → `FUN_00438d60` reads the chunks (ENTI → factory, SMSG → `FUN_00436050`).
+  * Then `FUN_00457780`, `FUN_00548ef0` (registers 0x8005 spawn groups, links characters)
+    and `FUN_00512d90` run.
+
+  **None of them sends a list or messages the entities.** Every `FUN_00443cd0` call in the
+  export passes a field (entity lists, the character death list at +0x63C in
+  `FUN_004d0cd0`, an AI list `FUN_00451170`, cutscene events). None passes a constant, so
+  **there is no "level start" list**.
+* So the level script starts through:
+  * (a) type-1 timers that start enabled, fired by the first update (duration 0 → frame 1);
+  * (b) volumes that start enabled with the player already inside;
+  * (c) type-3 cutscenes with the autoplay bit, whose cutscene events then send lists;
+  * (d) game-side objects (characters' death lists and so on).
+
+  Entities that start enabled do **not** send listA.
+
+## 4. Cutscene events and sender 999
+The cutscene event factory is `FUN_00467a70`. It tries `FUN_00563240` first, which handles
+event types 1000, 1001 and 1002. These type numbers are **not entity ids**: they are CTEV
+event kinds.
+* Kind **1001** (0x3E9): a 0x30-byte object, base `FUN_00467790`, vtable 0x5F7014. Its
+  `+0x2C` u16 list id defaults to 0xFFFF.
+* Its fire method `FUN_004674e0` sends the list with **sender 999**, then sets `+0x24`
+  (fired).
+* `FUN_004674c0` frees the list (`FUN_00443d90`) and sets the id to 0xFFFF, so a cutscene
+  list can run only once.
+
+Because the sender is 999, the lists cannot be traced back to an entity, and messages that
+reply to the sender go nowhere. In a reimplementation: when the cutscene timeline reaches a
+1001 event, call `sendList(id, 999)`.

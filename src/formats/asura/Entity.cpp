@@ -59,6 +59,14 @@ Entity decodeENTI(std::span<const std::byte> p) {
         for (std::size_t i = 0; i < 3; ++i) ok &= std::isfinite(e.moverStart[i]) && std::isfinite(e.moverEnd[i]);
         e.mover = ok;
     }
+    if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
+        e.musicEnabled = (u32(p, 12) & 1) != 0;
+        const auto version = u32(p, 16);
+        e.musicTrack = u32(p, 20);
+        e.musicFade = f32(p, 24);
+        e.musicLoop = (version > 0 && p.size() >= 32) ? (u32(p, 28) & 0xFF) != 0 : true;
+        e.musicCue = std::isfinite(e.musicFade) && e.musicTrack < 256;
+    }
     // Every placed object ends in a 40-byte tail that opens with its model
     // hash: hash, 0, 0, 0, 1, -1, 64 or 65, 2, 0, 0 (the round 29 report, across
     // types 7, 8, 0x13, 0x15, 0x17, 0x8004 and 0x8009).

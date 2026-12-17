@@ -500,12 +500,19 @@ The title screen and the menus play **track 24, `tension\orchstr1`**,
 looped, fading in over 0.5 s, whenever no track is playing: a page method
 at 0x490FE0 (not in the Ghidra export; found by the report's scan of the
 machine code) checks it while the page is active or opening. Starting a
-game fades it out over the transition time `DAT_00613eb0` (0.75 is the
-only value the export stores there; the report reads its starting value).
+game fades it out over the transition time `DAT_00613eb0`, which holds
+1.0 in the file (report 36); list pages later set it to 0.75.
 Ours: the check runs once per visit to the title and menus, not every
 frame, and on the title and every out-of-game page because the page
 classes that run it are not named yet. The results screen (0x15) plays
-track 41, `tension\complete` (loop and fade still to read).
+track 41, `tension\complete`, not looped, fade 0.5 (report 36; we have
+no results screen yet).
+
+The music player is fed (Bink audio decoded about a second ahead) once per
+frame. Until this round it was fed only while the menu backdrop or a level
+was drawn, so on the title screen, reached early by skipping the intro
+movie, the track played its first second and stopped. The engine now
+feeds it every frame on every screen.
 
 Until this round the game (unlike `--browse`) never listed the loose `.bik`
 files, so every music track, the credits' included, was "not found" in

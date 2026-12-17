@@ -103,6 +103,7 @@ void AssetBrowser::clearLoaded() {
     soundInfo_.clear();
     walk_ = false;
     entities_.clear();
+    logic_.clear();
     entityTypes_.clear();
     entityCursor_ = 0;
     startPoints_.clear();
@@ -228,6 +229,7 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
     for (const auto* c : index_.chunksIn(container, "ENTI")) {
         try {
             if (auto data = asura::ResourceIndex::readData(*c)) {
+                if (auto L = asura::decodeLogic(*data)) logic_.push_back(std::move(*L));
                 auto e = asura::decodeENTI(*data);
                 e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
                 entities_.push_back(std::move(e));
@@ -248,6 +250,63 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
         }
     }
     std::sort(startPoints_.begin(), startPoints_.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+    // The level script: its two stored list stores and the entities that
+    // take part (game/Script.hpp).
+    script_.clear();
+    // Ours until the report reads the two stores' ranges (0x5E577C): the
+    // data shows store 0 starts at 0 (ar_01's timer sends list 0, held by
+    // its store-0 chunk), so every id is taken as store 0.
+    script_.setRanges({0, 0xFFFE}, {});
+    for (const auto* c : index_.chunksIn(container, "SMSG")) {
+        try {
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                asura::Chunk chunk;
+                chunk.tag = {'S', 'M', 'S', 'G'};
+                chunk.version = c->chunkVersion;
+                chunk.payload = *data;
+                script_.setStore(asura::decodeSMSG(chunk));
+            }
+        } catch (const std::exception&) {
+            ++failed;
+        }
+    }
+    for (const auto& e : entities_)
+        if (e.musicCue) script_.add(std::make_unique<game::MusicCue>(e.id, e.musicEnabled, e.musicTrack, e.musicFade, e.musicLoop));
+    for (const auto& L : logic_)
+        if (auto e = game::makeLogicEntity(L)) script_.add(std::move(e));
+    // Ambient switches (type 14) name a PHON emitter by its unique id: the
+    // emitter starts on when its switch starts enabled, off when not
+    // (the switch's proxy, 0x4466F0); scripts turn it on and off.
+    emitterOff_.assign(emitters_.size(), false);
+    auto setEmitter = [this](std::uint32_t ambient, bool on) {
+        for (std::size_t i = 0; i < emitters_.size() && i < emitterOff_.size(); ++i)
+            if (emitters_[i].uniqueId == ambient) emitterOff_[i] = !on;
+    };
+    for (const auto& L : logic_)
+        if (L.type == asura::logic::kAmbientSwitch) setEmitter(L.ambientId, L.enabled);
+    script_.ambient = setEmitter;
+    // Trigger volumes test the player (bits 0 and 2: one or all players;
+    // there is one) and, for bit 1, any character too. Bit 3 (one named
+    // entity) tests the character placed with that id. Box: min <= p < max, in data space.
+    script_.volumeTest = [this](const asura::LogicRecord& L) {
+        auto in = [&](const std::array<float, 3>& enginePos) {
+            const auto d = world::fromData(enginePos);
+            return d[0] >= L.box[0] && d[0] < L.box[1] && d[1] >= L.box[2] && d[1] < L.box[3] && d[2] >= L.box[4] && d[2] < L.box[5];
+        };
+        const bool player = walk_ && !gamePlayer_.dead() && in(player_.position);
+        if ((L.who & 1) && player) return true;
+        if (L.who & 2) {
+            if (player) return true;
+            for (const auto& a : actors_)
+                if (a.alive() && in(a.position)) return true;
+        }
+        if ((L.who & 4) && player) return true;
+        if (L.who & 8)
+            for (const auto& a : actors_)
+                if (a.entityId == L.volumeEntity && a.alive() && in(a.position)) return true;
+        return false;
+    };
+    script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}); };
     for (const auto& e : entities_)
         if (e.placed && std::find(entityTypes_.begin(), entityTypes_.end(), e.type) == entityTypes_.end()) entityTypes_.push_back(e.type);
     std::sort(entityTypes_.begin(), entityTypes_.end());
@@ -417,7 +476,7 @@ void AssetBrowser::updateAmbience() {
         const float dx = e.position[0] - listener[0], dy = e.position[1] - listener[1], dz = e.position[2] - listener[2];
         const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
         float g = 1.0f;
-        if (d >= e.maxDistance) g = 0.0f;
+        if (d >= e.maxDistance || (i < emitterOff_.size() && emitterOff_[i])) g = 0.0f;
         else if (d > e.minDistance && e.maxDistance > e.minDistance) g = 1.0f - (d - e.minDistance) / (e.maxDistance - e.minDistance);
         const float volume = e.volume[0] > 0 ? std::min(e.volume[0], 1.0f) : 1.0f;
         mixer_->setGain(emitterVoices_[i], g * volume * sfxVolume());
