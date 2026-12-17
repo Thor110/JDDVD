@@ -13,24 +13,31 @@ namespace {
 
 // SDL scancodes are USB HID usage ids, so they are fixed numbers.
 namespace sc {
-constexpr std::uint32_t A = 4, C = 6, D = 7, E = 8, F = 9, Q = 20, R = 21, S = 22, T = 23, V = 25, W = 26, Z = 29;
-constexpr std::uint32_t Escape = 41, Tab = 43, Space = 44, Grave = 53, F1 = 58, F2 = 59, F3 = 60, LCtrl = 224;
+constexpr std::uint32_t A = 4, C = 6, D = 7, E = 8, F = 9, G = 10, Q = 20, R = 21, S = 22, T = 23, U = 24, W = 26, Y = 28;
+constexpr std::uint32_t One = 30, Two = 31, Escape = 41, Tab = 43, Space = 44, Grave = 53, CapsLock = 57, LShift = 225;
 } // namespace sc
+constexpr std::uint32_t kLeft = kMouseBase + 1, kMiddle = kMouseBase + 2, kRight = kMouseBase + 3;
 
-// Ours until the game's default table is confirmed (report 26 dumps it).
-constexpr std::array<std::uint32_t, kBindCount> kDefaultBindings{
-    0, 0, 0, 0,                                     // axes: mouse Y, mouse X, move, strafe
-    kMouseBase + 1, kMouseBase + 3, kMouseBase + 2, // fire, weapon actions
-    sc::R, kWheelUp, kWheelDown, sc::Q,             // reload, previous/next weapon, ammo mode
-    sc::W, sc::S, sc::A, sc::D, 0,                  // movement, unknown slot 15
-    sc::LCtrl, sc::F, sc::Space, sc::E, sc::Z, sc::V, // crouch, arrest, jump, use, zoom, melee
-    sc::Escape, sc::Tab, sc::F1, sc::F2, sc::F3, sc::T, sc::Grave};
+// The game's default tables, key for key (its codes are ASCII, Windows
+// virtual keys + 0x100 and DirectInput mouse buttons; here as SDL codes).
+// Slots 0..3 hold axis numbers, not keys. Slot 15 and slot 17 are both
+// Space in both tables, so one press of Space triggers both.
+constexpr std::array<std::uint32_t, kBindCount> kThreeButton{
+    2, 1, 0, 0,
+    kLeft, kWheelUp, kWheelDown, sc::R, sc::One, sc::Two, kMiddle,
+    sc::W, sc::S, sc::A, sc::D, sc::Space, sc::LShift, sc::Space, sc::F, sc::E, sc::Q, kRight,
+    sc::Escape, sc::Tab, sc::T, sc::Y, sc::U, sc::G, sc::Grave};
+constexpr std::array<std::uint32_t, kBindCount> kTwoButton{
+    2, 1, 0, 0,
+    kLeft, 0, kRight, sc::R, sc::One, sc::Two, sc::Q,
+    sc::W, sc::S, sc::A, sc::D, sc::Space, sc::LShift, sc::Space, sc::F, sc::E, sc::CapsLock, sc::C,
+    sc::Escape, sc::Tab, sc::T, sc::Y, sc::U, sc::G, sc::Grave};
 
 constexpr const char* kBindNames[kBindCount] = {
     "Look up/down", "Look left/right", "Move", "Strafe",
-    "Fire", "Weapon action 1", "Weapon action 2", "Reload", "Previous weapon", "Next weapon", "Ammo type",
-    "Forward", "Backward", "Strafe left", "Strafe right", "(slot 15)", "Crouch", "Arrest", "Jump", "Use", "Zoom", "Melee",
-    "Pause", "Multiplayer menu", "Objectives", "Scores", "Overlay 3", "Drop weapon", "Console"};
+    "Primary fire", "Prev ammo type", "Next ammo type", "Reload", "Weapon 1", "Weapon 2", "Toggle aim mode",
+    "Forward", "Backward", "Strafe left", "Strafe right", "Jump", "Crouch", "Challenge", "Grenade", "Action", "(slot 20)", "Melee",
+    "Pause", "Scores", "Talk", "Team talk", "Tell", "Drop weapon", "Toggle console"};
 
 bool parseBool(std::string_view v) { return v == "1" || v == "true" || v == "yes"; }
 
@@ -54,7 +61,7 @@ Profile::Profile() {
     arcadeUnlocked[0] = true;
 }
 
-void Profile::resetBindings() { bindings = kDefaultBindings; }
+void Profile::resetBindings(KeyPreset preset) { bindings = preset == KeyPreset::TwoButton ? kTwoButton : kThreeButton; }
 
 int Profile::chaptersAvailable() const {
     int last = -1;
@@ -73,6 +80,7 @@ std::string serialize(const Profile& p) {
     b("invert_mouse", p.invertMouse);
     b("look_spring", p.lookSpring);
     b("crouch_toggle", p.crouchToggle);
+    b("auto_aim", p.autoAim);
     f("mouse_sensitivity_y", p.mouseSensitivityY);
     f("mouse_sensitivity_x", p.mouseSensitivityX);
     i("screen_width", p.screenWidth);
@@ -103,6 +111,7 @@ std::string serialize(const Profile& p) {
 
 Profile parseProfile(std::string_view text) {
     Profile p;
+    int version = 0;
     std::istringstream in{std::string(text)};
     std::string line;
     while (std::getline(in, line)) {
@@ -121,6 +130,8 @@ Profile parseProfile(std::string_view text) {
         else if (key == "invert_mouse") p.invertMouse = parseBool(val);
         else if (key == "look_spring") p.lookSpring = parseBool(val);
         else if (key == "crouch_toggle") p.crouchToggle = parseBool(val);
+        else if (key == "auto_aim") p.autoAim = parseBool(val);
+        else if (key == "version") parseNum(val, version);
         else if (key == "mouse_sensitivity_y") parseNum(val, p.mouseSensitivityY);
         else if (key == "mouse_sensitivity_x") parseNum(val, p.mouseSensitivityX);
         else if (key == "screen_width") parseNum(val, p.screenWidth);
@@ -160,7 +171,10 @@ Profile parseProfile(std::string_view text) {
             for (std::size_t k = 0; k < p.cheats.size() && k < val.size(); ++k) p.cheats[k] = val[k] == '1';
         }
     }
+    if (version < 2) p.resetBindings(); // version 1 had our own defaults
     p.textureDetail = std::clamp(p.textureDetail, 0, 3);
+    p.mouseSensitivityX = std::clamp(p.mouseSensitivityX, 0.05f, 2.0f);
+    p.mouseSensitivityY = std::clamp(p.mouseSensitivityY, 0.05f, 2.0f);
     p.antiAlias = std::clamp(p.antiAlias, 0, 4);
     p.musicVolume = std::clamp(p.musicVolume, 0.0f, 1.0f);
     p.soundVolume = std::clamp(p.soundVolume, 0.0f, 1.0f);

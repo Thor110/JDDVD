@@ -16,17 +16,23 @@ namespace {
 
 // String ids (Misc/English.asr), from Dredd.exe (docs/FRONTEND.md).
 namespace txt {
-constexpr int kBack = 0x5D, kNoRank = 0x5F, kSelect = 0x5C;
-constexpr int kLoading = 0x208, kSinglePlayerTitle = 0x209, kNewProfile = 0x20B, kPauseTitle = 0x20D;
-constexpr int kMainTitle = 0x253, kProfileNamePrompt = 0x274, kProfilesTitle = 0x280, kProfileRow = 0x28F;
-constexpr int kYesNoTitle = 0x294, kMultiplayerTitle = 0x298, kControlsTitle = 0x2B7, kChapterName = 0x30E;
+constexpr int kBack = 0x5D, kNoRank = 0x5F, kSelect = 0x5C, kYes = 109, kNo = 110;
+constexpr int kExit = 0x1EA, kResume = 0x202, kRestart = 0x203, kSave = 0x204, kLoad = 0x205, kQuitGame = 0x206;
+constexpr int kLoading = 0x208, kStoryTitle = 0x209, kSelectProfile = 0x20A, kNewProfile = 0x20B, kPauseTitle = 0x20D;
+constexpr int kMainTitle = 0x253, kProfilesTitle = 0x280;
+constexpr int kYesNoTitle = 0x294, kBattleTitle = 0x298, kControlsTitle = 0x2B7, kChapterName = 0x30E;
 constexpr int kArcadeName = 0x2DE, kArcadeTitle = 0x32A, kBestRank = 0x336, kPressKey = 0x337, kKeysTitle = 0x33C;
-constexpr int kSoundDisplayTitle = 0x34B, kOptionsTitle = 0x352, kQuitQuestion = 0x359, kLoadSaveTitle = 0x35E;
-constexpr int kEmptySlot = 0x37B, kCreditsTitle = 0x3D2, kGraphicsTitle = 0x3FF, kQuit = 0x1EA;
+constexpr int kAudioVideoTitle = 0x34B, kOptionsTitle = 0x352, kAreYouSure = 0x359, kLoadSaveTitle = 0x35E;
+constexpr int kEmptySlot = 0x37B, kCreditsTitle = 0x3D2, kGraphicsTitle = 0x3FF, kOptions = 0x115;
+constexpr int kDifficulty[3] = {597, 598, 599}; // table 0x614798
+constexpr int kRank = 729;                      // 729..733 Cadet .. Judge Dredd (table 0x5ECB8C)
 constexpr int kTextureDetail[4] = {0x432, 0x3F9, 0x433, 0x3FA};
-constexpr int kOff = 0x3FB, kOn = 0x3FC;
+constexpr int kBilinear = 0x3FB, kTrilinear = 0x3FC;
 constexpr int kAntiAlias[5] = {0x3F7, 0x434, 0x435, 0x436, 0x437};
 } // namespace txt
+
+// Arcade index -> level number (table 0x5E9FC4).
+constexpr int kArcadeLevel[12] = {11, 9, 5, 6, 4, 2, 3, 0, 8, 10, 7, 1};
 
 constexpr float kLoadingSeconds = 1.2f;
 constexpr int kBlinkMs = 500;
@@ -145,8 +151,7 @@ void FrontEnd::selectProfile(int index) {
     }
 }
 
-void FrontEnd::confirm(const std::string& question, std::function<void()> yes) {
-    yesNoQuestion_ = question;
+void FrontEnd::confirm(std::function<void()> yes) {
     yesAction_ = std::move(yes);
     menus_.open(screen::kYesNo);
 }
@@ -155,7 +160,12 @@ std::string FrontEnd::keyName(std::uint32_t code) const {
     if (code == 0) return str(300, "None");
     if (code == kWheelUp) return str(0x358, "Wheel up");
     if (code == kWheelDown) return str(0x357, "Wheel down");
-    if (code >= kMouseBase && code < kMouseBase + 8) return fmt(0x12A, std::to_string(code - kMouseBase), "Mouse");
+    if (code >= kMouseBase && code < kMouseBase + 8) {
+        // The game numbers DirectInput buttons: 1 left, 2 right, 3 middle.
+        const std::uint32_t b = code - kMouseBase;
+        const std::uint32_t n = b == 2 ? 3 : b == 3 ? 2 : b;
+        return fmt(0x12A, std::to_string(n), "Mouse button");
+    }
     const auto s = static_cast<SDL_Scancode>(code);
     switch (s) {
     case SDL_SCANCODE_BACKSPACE: return str(0x118, "Backspace");
@@ -177,12 +187,12 @@ std::string FrontEnd::keyName(std::uint32_t code) const {
     case SDL_SCANCODE_DELETE: return str(0x129, "Delete");
     case SDL_SCANCODE_SCROLLLOCK: return str(0x3EE, "Scroll Lock");
     case SDL_SCANCODE_NUMLOCKCLEAR: return str(0x3EF, "Num Lock");
-    case SDL_SCANCODE_LSHIFT: return str(0x3E7, "Left Shift");
-    case SDL_SCANCODE_RSHIFT: return str(0x3E8, "Right Shift");
-    case SDL_SCANCODE_LCTRL: return str(0x3E9, "Left Ctrl");
-    case SDL_SCANCODE_RCTRL: return str(0x3EA, "Right Ctrl");
-    case SDL_SCANCODE_LALT: return str(0x3EB, "Left Alt");
-    case SDL_SCANCODE_RALT: return str(0x3EC, "Right Alt");
+    case SDL_SCANCODE_RALT: return str(0x3E7, "Right alt");
+    case SDL_SCANCODE_RSHIFT: return str(0x3E8, "Right shift");
+    case SDL_SCANCODE_RCTRL: return str(0x3E9, "Right control");
+    case SDL_SCANCODE_LSHIFT: return str(0x3EA, "Left shift");
+    case SDL_SCANCODE_LCTRL: return str(0x3EB, "Left ctrl");
+    case SDL_SCANCODE_LALT: return str(0x3EC, "Left alt");
     default: break;
     }
     if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F12) {
@@ -198,10 +208,6 @@ std::string FrontEnd::keyName(std::uint32_t code) const {
 
 void FrontEnd::build() {
     auto changed = [this] { saveProfile(); };
-    auto applied = [this] {
-        saveProfile();
-        if (hooks_.applyVideo) hooks_.applyVideo(profile_);
-    };
     auto button = [](std::string label, std::function<void()> action) {
         Item it;
         it.label = std::move(label);
@@ -240,148 +246,201 @@ void FrontEnd::build() {
         return it;
     };
 
-    // Main menu (screen 0): five rows, no Back row. Row labels are ours until
-    // the game's item table is read (report 26).
+    // Main menu (screen 0): the game's five rows, no Back row.
     {
         auto& p = menus_.add(screen::kMain);
-        p.title = str(txt::kMainTitle, "Main menu");
+        p.title = str(txt::kMainTitle, "Dredd vs Death");
         p.layout = Page::kNoBackRow;
         p.backAllowed = false;
-        p.items.push_back(button("Single player", [this] { menus_.open(screen::kSinglePlayer); }));
-        auto mp = button("Multiplayer", nullptr);
-        mp.enabled = false; // not rebuilt yet
-        p.items.push_back(mp);
-        p.items.push_back(button("Options", [this] { menus_.open(screen::kOptions); }));
-        p.items.push_back(button("Profiles", [this] { firstRun_ = false; menus_.open(screen::kProfiles); }));
-        p.items.push_back(button(str(txt::kQuit, "Quit"), [this] { confirm(str(txt::kQuitQuestion, "Quit the game?"), [this] {
+        p.items.push_back(button(str(486, "Story"), [this] { menus_.open(screen::kStory); }));
+        p.items.push_back(button(str(487, "Arcade"), [this] { gameType_ = 2; menus_.open(screen::kLevelSelect); }));
+        p.items.push_back(button(str(488, "Battle"), [this] { menus_.open(screen::kBattle); }));
+        p.items.push_back(button(str(489, "Options"), [this] { menus_.open(screen::kOptions); }));
+        p.items.push_back(button(str(txt::kExit, "Exit"), [this] { confirm([this] {
                                      if (hooks_.quitApp) hooks_.quitApp();
                                  }); }));
     }
-    // Single player (screen 2).
+    // Story options (screen 2): single player, load, and the two co-op rows
+    // (not rebuilt yet).
     {
-        auto& p = menus_.add(screen::kSinglePlayer);
-        p.title = str(txt::kSinglePlayerTitle, "Single player");
-        p.items.push_back(button("Story", [this] { gameType_ = 0; menus_.open(screen::kLevelSelect); }));
-        p.items.push_back(button("Arcade", [this] { gameType_ = 2; menus_.open(screen::kLevelSelect); }));
-        p.items.push_back(button("Load game", [this] { menus_.open(screen::kLoadSave); }));
+        auto& p = menus_.add(screen::kStory);
+        p.title = str(txt::kStoryTitle, "Story options");
+        p.items.push_back(button(str(503, "Single player"), [this] { gameType_ = 0; menus_.open(screen::kLevelSelect); }));
+        p.items.push_back(button(str(517, "Load"), [this] { menus_.open(screen::kLoadSave); }));
+        for (int id : {685, 686}) {
+            auto it = button(str(id, id == 685 ? "Host co-op game" : "Join co-op game"), nullptr);
+            it.enabled = false;
+            p.items.push_back(it);
+        }
+    }
+    // Battle options (screen 7): multiplayer, not rebuilt yet.
+    {
+        auto& p = menus_.add(screen::kBattle);
+        p.title = str(txt::kBattleTitle, "Battle options");
+        for (auto [id, fallback] : {std::pair{683, "1 player vs. bots"}, {75, "Host multiplayer"}, {76, "Join multiplayer"}}) {
+            auto it = button(str(id, fallback), nullptr);
+            it.enabled = false;
+            p.items.push_back(it);
+        }
     }
     buildLevelSelect();
     // Options (screen 0x0D): seven rows and Back.
     {
         auto& p = menus_.add(screen::kOptions);
         p.title = str(txt::kOptionsTitle, "Options");
-        p.items.push_back(button("Controls", [this] { menus_.open(screen::kControls); }));
-        p.items.push_back(button("Sound and display", [this] { menus_.open(screen::kSoundDisplay); }));
-        p.items.push_back(button("Graphics", [this] { menus_.open(screen::kGraphics); }));
-        p.items.push_back(toggle("Subtitles", &profile_.subtitles));
-        p.items.push_back(button("Change profile", [this] { firstRun_ = false; menus_.open(screen::kProfiles); }));
-        p.items.push_back(button("Save profile", [this] { saveProfile(); playSound(sound::kChange, 1.0f); }));
-        p.items.push_back(button("Credits", [this] { menus_.open(screen::kCredits); }));
-    }
-    // Sound and display (screen 0x11): values in a right-hand column.
-    {
-        auto& p = menus_.add(screen::kSoundDisplay);
-        p.title = str(txt::kSoundDisplayTitle, "Sound and display");
         p.layout = Page::kValueColumn;
-        p.items.push_back(percentage("Music volume", &profile_.musicVolume, 0.1f, 10));
-        p.items.push_back(percentage("Sound volume", &profile_.soundVolume, 0.1f, 10));
-        p.items.push_back(choice("Speakers", &profile_.speakerMode, {"Stereo", "Mono"}, changed));
-        p.items.push_back(percentage("Head bob", &profile_.headBob, 0.1f, 10));
+        p.items.push_back(button(str(276, "Control options"), [this] { menus_.open(screen::kControls); }));
+        p.items.push_back(button(str(278, "Adjust audio/video"), [this] { menus_.open(screen::kAudioVideo); }));
+        auto gamespy = toggle(str(1045, "GameSpy default profile"), &profile_.gamespyDefault);
+        gamespy.enabled = false; // online play is gone
+        p.items.push_back(gamespy);
         {
             Item it;
-            it.label = "Resolution";
+            it.label = str(628, "Change Profile name");
+            it.type = Widget::TextEntry;
+            it.text = &renameText_;
+            it.maxLength = 31;
+            it.prompt = it.label;
+            it.action = [this] {
+                if (!renameText_.empty()) {
+                    profile_.name = renameText_;
+                    saveProfile();
+                }
+                renameText_ = profile_.name;
+            };
+            p.items.push_back(it);
+        }
+        p.items.push_back(button(str(696, "Change Profile"), [this] { firstRun_ = false; menus_.open(screen::kProfiles); }));
+        p.items.push_back(button(str(524, "Save Profile"), [this] { saveProfile(); playSound(sound::kChange, 1.0f); }));
+        p.items.push_back(button(str(184, "Credits"), [this] { menus_.open(screen::kCredits); }));
+        p.onOpen = [this] { renameText_ = profile_.name; };
+    }
+    // Adjust audio/video (screen 0x11). Sound applies at once; the
+    // resolution and full screen wait for "Accept changes".
+    {
+        auto& p = menus_.add(screen::kAudioVideo);
+        p.title = str(txt::kAudioVideoTitle, "Adjust audio/video");
+        p.layout = Page::kValueColumn;
+        p.onOpen = [this] {
+            videoWidth_ = profile_.screenWidth;
+            videoHeight_ = profile_.screenHeight;
+            videoFullscreen_ = profile_.fullscreen;
+        };
+        p.items.push_back(percentage(str(301, "Music volume:"), &profile_.musicVolume, 0.05f, 20));
+        p.items.push_back(percentage(str(302, "SFX volume:"), &profile_.soundVolume, 0.05f, 20));
+        {
+            std::vector<std::string> modes;
+            for (auto [id, fallback] : {std::pair{304, "Stereo"}, {303, "Mono"}, {890, "Surround"}}) modes.push_back(str(id, fallback));
+            p.items.push_back(choice(str(305, "Sound output:"), &profile_.speakerMode, modes, changed));
+        }
+        p.items.push_back(toggle(str(809, "Enable subtitles"), &profile_.subtitles));
+        {
+            Item it;
+            it.label = str(306, "Resolution:");
             it.type = Widget::List;
             it.max = static_cast<int>(resolutions_.size()) - 1;
             it.get = [this] {
                 for (std::size_t i = 0; i < resolutions_.size(); ++i)
-                    if (resolutions_[i].first == profile_.screenWidth && resolutions_[i].second == profile_.screenHeight) return static_cast<int>(i);
+                    if (resolutions_[i].first == videoWidth_ && resolutions_[i].second == videoHeight_) return static_cast<int>(i);
                 return 0;
             };
             it.set = [this](int i) {
-                profile_.screenWidth = resolutions_[static_cast<std::size_t>(i)].first;
-                profile_.screenHeight = resolutions_[static_cast<std::size_t>(i)].second;
+                videoWidth_ = resolutions_[static_cast<std::size_t>(i)].first;
+                videoHeight_ = resolutions_[static_cast<std::size_t>(i)].second;
             };
             it.valueText = [this](int i) {
                 const auto& r = resolutions_[static_cast<std::size_t>(std::clamp(i, 0, static_cast<int>(resolutions_.size()) - 1))];
                 return std::format("{} x {}", r.first, r.second);
             };
-            it.action = applied;
             p.items.push_back(it);
         }
-        auto full = toggle("Full screen", &profile_.fullscreen);
-        full.action = applied;
-        p.items.push_back(full);
-        p.items.push_back(percentage("Mouse speed (left/right)", &profile_.mouseSensitivityX, 0.1f, 30, 1));
-        p.items.push_back(percentage("Mouse speed (up/down)", &profile_.mouseSensitivityY, 0.1f, 30, 1));
+        // Ours: the original always ran full screen. Not in the string table.
+        p.items.push_back(toggle("Full screen", &videoFullscreen_));
+        p.items.back().action = nullptr;
+        p.items.push_back(button(str(1022, "Advanced video options"), [this] { menus_.open(screen::kGraphics); }));
+        p.items.push_back(button(str(691, "Accept changes"), [this] {
+            profile_.screenWidth = videoWidth_;
+            profile_.screenHeight = videoHeight_;
+            profile_.fullscreen = videoFullscreen_;
+            saveProfile();
+            if (hooks_.applyVideo) hooks_.applyVideo(profile_);
+            menus_.back();
+        }));
+        p.items.push_back(button(str(692, "Reject changes"), [this] { menus_.back(); }));
     }
-    // Graphics (screen 0x25): five rows, value names from the string table.
+    // Advanced video options (screen 0x25): five rows, value names from the
+    // string table.
     {
         auto& p = menus_.add(screen::kGraphics);
-        p.title = str(txt::kGraphicsTitle, "Graphics");
+        p.title = str(txt::kGraphicsTitle, "Advanced video options");
         p.layout = Page::kValueColumn;
-        std::vector<std::string> detail, aa;
-        const char* detailFallback[4] = {"Low", "Medium", "High", "Full"};
-        const char* aaFallback[5] = {"None", "2x", "4x", "6x", "8x"};
+        std::vector<std::string> detail, filter, aa;
+        const char* detailFallback[4] = {"Very low", "Low", "Medium", "High"};
+        const char* aaFallback[5] = {"Off", "2x", "4x", "6x", "8x"};
         for (int i = 0; i < 4; ++i) detail.push_back(str(txt::kTextureDetail[i], detailFallback[i]));
         for (int i = 0; i < 5; ++i) aa.push_back(str(txt::kAntiAlias[i], aaFallback[i]));
-        p.items.push_back(choice("Texture detail", &profile_.textureDetail, detail, changed));
+        filter = {str(txt::kBilinear, "Bilinear"), str(txt::kTrilinear, "Trilinear")};
+        p.items.push_back(choice(str(1008, "Texture resolution:"), &profile_.textureDetail, detail, changed));
         {
             Item it;
-            it.label = "Trilinear filtering";
+            it.label = str(1010, "Texture filtering:");
             it.type = Widget::List;
             it.max = 1;
             it.get = [this] { return profile_.trilinear ? 1 : 0; };
             it.set = [this](int i) { profile_.trilinear = i != 0; };
-            it.valueText = [this](int i) { return i ? str(txt::kOn, "On") : str(txt::kOff, "Off"); };
+            it.valueText = [filter](int i) { return filter[static_cast<std::size_t>(std::clamp(i, 0, 1))]; };
             it.action = changed;
             p.items.push_back(it);
         }
         {
             Item it;
-            it.label = "Anisotropic filtering";
+            it.label = str(1011, "Anisotropic filtering:");
             it.type = Widget::Value;
             it.max = 4;
             it.get = [this] { return profile_.anisotropy; };
             it.set = [this](int i) { profile_.anisotropy = i; };
-            it.valueText = [this](int i) { return i < 1 ? str(txt::kOff, "Off") : std::format("{}x", 1 << i); };
+            it.valueText = [this](int i) { return i < 1 ? str(txt::kAntiAlias[0], "Off") : std::format("{}x", 1 << i); };
             it.action = changed;
             p.items.push_back(it);
         }
-        p.items.push_back(choice("Anti-aliasing", &profile_.antiAlias, aa, changed));
-        p.items.push_back(percentage("Brightness", &profile_.brightness, 0.05f, 20));
+        p.items.push_back(choice(str(1014, "Anti-aliasing:"), &profile_.antiAlias, aa, changed));
+        p.items.push_back(percentage(str(1068, "Gamma:"), &profile_.brightness, 0.05f, 20));
     }
-    // Controls (screen 0x0F): seven rows.
+    // Control options (screen 0x0F): seven rows.
     {
         auto& p = menus_.add(screen::kControls);
-        p.title = str(txt::kControlsTitle, "Controls");
+        p.title = str(txt::kControlsTitle, "Control options");
         p.layout = Page::kValueColumn;
-        p.items.push_back(button("Configure keys", [this] { menus_.open(screen::kKeyBindings); }));
-        p.items.push_back(toggle("Invert mouse", &profile_.invertMouse));
-        p.items.push_back(percentage("Mouse speed (left/right)", &profile_.mouseSensitivityX, 0.1f, 30, 1));
-        p.items.push_back(percentage("Mouse speed (up/down)", &profile_.mouseSensitivityY, 0.1f, 30, 1));
-        p.items.push_back(toggle("Look spring", &profile_.lookSpring));
-        p.items.push_back(toggle("Crouch toggles", &profile_.crouchToggle));
-        p.items.push_back(button("Default keys", [this] {
-            confirm("Restore the default keys?", [this] {
-                profile_.resetBindings();
-                saveProfile();
-                menus_.back();
-            });
-        }));
+        p.items.push_back(button(str(693, "Adjust controls"), [this] { menus_.open(screen::kKeyBindings); }));
+        p.items.push_back(toggle(str(626, "Invert up/down"), &profile_.invertMouse));
+        p.items.push_back(toggle(str(869, "Automatic look ahead"), &profile_.lookSpring));
+        // 1..40 steps, shown as a percentage (the game formats "%.0f%%").
+        p.items.push_back(percentage(str(985, "Horizontal sensitivity"), &profile_.mouseSensitivityX, 0.05f, 40, 1));
+        p.items.push_back(percentage(str(986, "Vertical sensitivity"), &profile_.mouseSensitivityY, 0.05f, 40, 1));
+        {
+            Item it;
+            it.label = str(870, "Crouch mode");
+            it.type = Widget::List;
+            it.max = 1;
+            it.wrap = true; // the game's row has the wrap flag
+            it.get = [this] { return profile_.crouchToggle ? 0 : 1; };
+            it.set = [this](int i) { profile_.crouchToggle = i == 0; };
+            it.valueText = [this](int i) { return i == 0 ? str(871, "Toggle") : str(872, "Hold"); };
+            it.action = changed;
+            p.items.push_back(it);
+        }
+        p.items.push_back(toggle(str(893, "Auto aim"), &profile_.autoAim));
     }
     buildKeyBindings();
     buildProfiles();
-    // Yes/No (screen 0x1A): the question replaces the title; no Back row.
+    // Yes/No (screen 0x1A): "ARE YOU SURE?" over Yes and No; no Back row.
     {
         auto& p = menus_.add(screen::kYesNo);
         p.layout = Page::kNoBackRow;
-        p.onOpen = [this] {
-            auto* pg = menus_.page(screen::kYesNo);
-            pg->title = yesNoQuestion_.empty() ? str(txt::kYesNoTitle, "Are you sure?") : yesNoQuestion_;
-            pg->focus = 1; // No
-        };
-        p.items.push_back(button("Yes", [this] { if (yesAction_) yesAction_(); }));
-        p.items.push_back(button("No", [this] { menus_.back(); }));
+        p.title = str(txt::kAreYouSure, "Are you sure?");
+        p.onOpen = [this] { menus_.page(screen::kYesNo)->focus = 1; }; // No
+        p.items.push_back(button(str(txt::kYes, "Yes"), [this] { if (yesAction_) yesAction_(); }));
+        p.items.push_back(button(str(txt::kNo, "No"), [this] { menus_.back(); }));
     }
     // Load / save (screen 0x23): ten slots.
     {
@@ -401,28 +460,33 @@ void FrontEnd::build() {
             u.text(u.itemFont, "The credits are not rebuilt yet.", 0.5f, 0.45f, 0.6f, kItemColour, ui::kTextCentre | ui::kTextVCentre, alpha);
         };
     }
-    // Pause (screen 0x1B): over the game; Escape resumes.
+    // Pause (screen 0x1B): over the game; Escape resumes. The game builds
+    // these rows at run time; the labels are its own.
     {
         auto& p = menus_.add(screen::kPause);
-        p.title = str(txt::kPauseTitle, "Paused");
+        p.title = str(txt::kPauseTitle, "Game paused");
         p.layout = Page::kNoBackRow;
         p.onBack = [this] {
             menus_.closeAll();
             if (hooks_.resume) hooks_.resume();
         };
-        p.items.push_back(button("Resume", [this] {
+        p.items.push_back(button(str(txt::kResume, "Resume"), [this] {
             menus_.closeAll();
             if (hooks_.resume) hooks_.resume();
         }));
-        p.items.push_back(button("Options", [this] { menus_.open(screen::kOptions); }));
-        p.items.push_back(button("Restart level", [this] {
-            confirm("Restart the level?", [this] {
+        p.items.push_back(button(str(txt::kRestart, "Restart"), [this] {
+            confirm([this] {
                 menus_.closeAll();
                 if (hooks_.startLevel) hooks_.startLevel(loadingLevel_);
             });
         }));
-        p.items.push_back(button("Quit to main menu", [this] {
-            confirm("Quit to the main menu?", [this] {
+        auto save = button(str(txt::kSave, "Save"), nullptr);
+        save.enabled = false; // save games are not rebuilt yet
+        p.items.push_back(save);
+        p.items.push_back(button(str(txt::kLoad, "Load"), [this] { menus_.open(screen::kLoadSave); }));
+        p.items.push_back(button(str(txt::kOptions, "Options"), [this] { menus_.open(screen::kOptions); }));
+        p.items.push_back(button(str(txt::kQuitGame, "Quit game"), [this] {
+            confirm([this] {
                 if (hooks_.quitToMenu) hooks_.quitToMenu();
                 returnToMenus();
             });
@@ -431,13 +495,24 @@ void FrontEnd::build() {
 }
 
 void FrontEnd::buildKeyBindings() {
+    // Adjust controls (screen 0x10): the game's 24 rows (table 0x6141B8),
+    // 22 actions and the two default layouts. The slot behind each row is
+    // matched by name and default key (docs/FRONTEND.md).
+    static constexpr std::pair<int, Bind> kRows[] = {
+        {258, Bind::Fire},      {676, Bind::PrevAmmo},    {677, Bind::NextAmmo},    {260, Bind::Reload},
+        {261, Bind::ToggleAim}, {678, Bind::Weapon1},     {679, Bind::Weapon2},     {263, Bind::Forward},
+        {264, Bind::Backward},  {265, Bind::StrafeLeft},  {266, Bind::StrafeRight}, {268, Bind::Crouch},
+        {269, Bind::Jump},      {270, Bind::Action},      {271, Bind::Challenge},   {272, Bind::Grenade},
+        {273, Bind::Melee},     {1064, Bind::Talk},       {1065, Bind::TeamTalk},   {1066, Bind::Tell},
+        {1067, Bind::DropWeapon}, {1125, Bind::Console}};
     auto& p = menus_.add(screen::kKeyBindings);
-    p.title = str(txt::kKeysTitle, "Configure keys");
+    p.title = str(txt::kKeysTitle, "Adjust controls");
     p.layout = Page::kValueColumn;
     p.onOpen = [this] { rebinding_ = -1; };
-    for (int slot = kFirstButtonBind; slot < kFirstButtonBind + 24; ++slot) {
+    for (auto [label, bind] : kRows) {
+        const int slot = static_cast<int>(bind);
         Item it;
-        it.label = bindName(slot);
+        it.label = str(label, bindName(slot));
         it.action = [this, slot] { rebinding_ = slot; };
         it.rightText = [this, slot] {
             if (rebinding_ == slot) return (SDL_GetTicks() / kBlinkMs) % 2 ? std::string("...") : std::string();
@@ -445,11 +520,23 @@ void FrontEnd::buildKeyBindings() {
         };
         p.items.push_back(it);
     }
+    for (auto [label, preset] : {std::pair{1049, KeyPreset::ThreeButton}, {1050, KeyPreset::TwoButton}}) {
+        Item it;
+        it.label = str(label, preset == KeyPreset::ThreeButton ? "Set to 3 button default" : "Set to 2 button default");
+        it.action = [this, preset] {
+            confirm([this, preset] {
+                profile_.resetBindings(preset);
+                saveProfile();
+                menus_.back();
+            });
+        };
+        p.items.push_back(it);
+    }
 }
 
 void FrontEnd::buildProfiles() {
     auto& p = menus_.add(screen::kProfiles);
-    p.title = str(txt::kProfilesTitle, "Profiles");
+    p.title = str(txt::kProfilesTitle, "Profile");
     p.layout = Page::kNoBackRow;
     p.onOpen = [this] {
         auto* pg = menus_.page(screen::kProfiles);
@@ -466,7 +553,7 @@ void FrontEnd::buildProfiles() {
         };
         for (const auto& s : store_.list()) {
             Item it;
-            it.label = fmt(txt::kProfileRow, s.name, "");
+            it.label = s.name;
             if (s.index == profileIndex_) it.label += " *";
             it.action = [chosen, i = s.index] { chosen(i); };
             pg->items.push_back(it);
@@ -476,7 +563,7 @@ void FrontEnd::buildProfiles() {
         add.type = Widget::TextEntry;
         add.text = &newProfileName_;
         add.maxLength = 31;
-        add.prompt = str(txt::kProfileNamePrompt, "Enter your name");
+        add.prompt = add.label;
         add.enabled = store_.freeIndex() >= 0;
         newProfileName_.clear();
         add.action = [this, chosen] {
@@ -491,8 +578,8 @@ void FrontEnd::buildProfiles() {
         if (firstRun_) {
             pg->items.push_back({});
             auto& q = pg->items.back();
-            q.label = str(txt::kQuit, "Quit");
-            q.action = [this] { confirm(str(txt::kQuitQuestion, "Quit the game?"), [this] { if (hooks_.quitApp) hooks_.quitApp(); }); };
+            q.label = str(txt::kExit, "Exit");
+            q.action = [this] { confirm([this] { if (hooks_.quitApp) hooks_.quitApp(); }); };
         } else {
             pg->items.push_back({});
             auto& b = pg->items.back();
@@ -554,12 +641,12 @@ void FrontEnd::buildLevelSelect() {
             const auto card = std::format("\\frontend\\loading\\ch{}.dds", chapter_);
             if (!u.stretch(card, 0.33f, 0.14f, 0.67f, 0.48f, 0xFFFFFFFF, alpha)) u.brackets(0.33f, 0.14f, 0.67f, 0.48f, kItemColour, alpha);
             u.text(u.titleFont, str(txt::kChapterName + 2 * chapter_, ""), 0.5f, 0.53f, 1.0f, kItemColour, ui::kTextCentre | ui::kTextVCentre, alpha);
-            static const char* diff[3] = {"Easy", "Normal", "Hard"}; // ours until the game's labels are read
+            static const char* diff[3] = {"Easy", "Normal", "Hard"};
             for (int d = 0; d < 3; ++d)
-                u.text(u.itemFont, diff[d], 0.5f, 0.6f + 0.05f * static_cast<float>(d), 0.77f, rowColour(d), ui::kTextCentre | ui::kTextVCentre, alpha);
+                u.text(u.itemFont, str(txt::kDifficulty[d], diff[d]), 0.5f, 0.6f + 0.05f * static_cast<float>(d), 0.77f, rowColour(d), ui::kTextCentre | ui::kTextVCentre, alpha);
             const int rank = profile_.storyRank[static_cast<std::size_t>(chapter_)][static_cast<std::size_t>(std::clamp(levelFocus_, 0, 2))];
             u.text(u.itemFont, str(txt::kBestRank, "Best rank:"), 0.3f, 0.76f, 0.6f, kItemColour, ui::kTextLeft | ui::kTextVCentre, alpha);
-            u.text(u.itemFont, rank < 0 ? str(txt::kNoRank, "-") : std::format("{}", rank), 0.7f, 0.76f, 0.6f, 0xFFFFFFFF,
+            u.text(u.itemFont, rank < 0 ? str(txt::kNoRank, "-") : str(txt::kRank + std::clamp(rank, 0, 4), ""), 0.7f, 0.76f, 0.6f, 0xFFFFFFFF,
                    ui::kTextRight | ui::kTextVCentre, alpha);
             u.text(u.itemFont, str(txt::kBack, "Back"), 0.5f, 0.825f, 0.77f, rowColour(3), ui::kTextCentre | ui::kTextVCentre, alpha);
         } else {
@@ -590,7 +677,10 @@ void FrontEnd::startArcade(int level) {
     loadingImage_ = "\\frontend\\loading\\loading.dds";
     loadingHeader_ = str(txt::kArcadeName + 2 * level, "");
     loadingBody_ = str(txt::kArcadeName + 1 + 2 * level, "");
-    loadingLevel_ = std::format("ar_{:02}.", level + 1); // the game maps arcade index to level through a table (report 26)
+    // The game maps the arcade index to a level number (0x5E9FC4); the
+    // level files are ar_01 .. ar_12. Which number goes with which file is
+    // not confirmed yet.
+    loadingLevel_ = std::format("ar_{:02}.", kArcadeLevel[std::clamp(level, 0, 11)] + 1);
     playSound(sound::kStart, 1.0f);
     menus_.closeAll();
     state_ = State::Loading;
@@ -605,6 +695,13 @@ void FrontEnd::start() {
 void FrontEnd::openPause() {
     if (state_ != State::Game || menus_.active()) return;
     menus_.open(screen::kPause, false);
+}
+
+void FrontEnd::toggleFullscreen() {
+    profile_.fullscreen = !profile_.fullscreen;
+    videoFullscreen_ = profile_.fullscreen;
+    saveProfile();
+    if (hooks_.applyVideo) hooks_.applyVideo(profile_);
 }
 
 void FrontEnd::returnToMenus() {
@@ -648,7 +745,9 @@ void FrontEnd::handleEvent(const SDL_Event& e) {
         if (e.type == SDL_EVENT_KEY_DOWN) {
             const auto s = e.key.scancode;
             if (s == SDL_SCANCODE_ESCAPE) cancel = true;
-            else if (s != SDL_SCANCODE_TAB && s != SDL_SCANCODE_LGUI && s != SDL_SCANCODE_RGUI && s != SDL_SCANCODE_APPLICATION)
+            // the game refuses Tab, Ctrl, Alt and the Windows keys
+            else if (s != SDL_SCANCODE_TAB && s != SDL_SCANCODE_LGUI && s != SDL_SCANCODE_RGUI && s != SDL_SCANCODE_APPLICATION &&
+                     s != SDL_SCANCODE_LCTRL && s != SDL_SCANCODE_RCTRL && s != SDL_SCANCODE_LALT && s != SDL_SCANCODE_RALT)
                 code = static_cast<std::uint32_t>(s);
             else return;
         } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
@@ -659,8 +758,8 @@ void FrontEnd::handleEvent(const SDL_Event& e) {
             return;
         }
         if (!cancel) {
-            for (auto& b : profile_.bindings)
-                if (b == code) b = 0; // one action per key
+            for (std::size_t k = kFirstButtonBind; k < profile_.bindings.size(); ++k)
+                if (profile_.bindings[k] == code) profile_.bindings[k] = 0; // one action per key
             profile_.bindings[static_cast<std::size_t>(rebinding_)] = code;
             saveProfile();
             playSound(sound::kChange, 1.0f);

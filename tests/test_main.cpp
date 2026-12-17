@@ -420,6 +420,16 @@ void testProfile() {
     CHECK(q.chaptersAvailable() == 4);
     const auto r = frontend::parseProfile("texture_detail = 9\nbrightness = 7\nnonsense\nscreen_width = 10\n");
     CHECK(r.textureDetail == 3 && r.brightness == 1.0f && r.screenWidth == 640);
+    // The game's default layouts; a version-1 profile (our old defaults) gets the 3-button one.
+    using frontend::Bind;
+    auto bind = [](const frontend::Profile& x, Bind b) { return x.bindings[static_cast<std::size_t>(b)]; };
+    CHECK(bind(p, Bind::Fire) == frontend::kMouseBase + 1 && bind(p, Bind::Forward) == 26 /* W */ && bind(p, Bind::Console) == 53);
+    frontend::Profile two;
+    two.resetBindings(frontend::KeyPreset::TwoButton);
+    CHECK(bind(two, Bind::PrevAmmo) == 0 && bind(two, Bind::NextAmmo) == frontend::kMouseBase + 3 && bind(two, Bind::Melee) == 6 /* C */);
+    const auto old = frontend::parseProfile("version = 1\nbind4 = 77\n");
+    CHECK(bind(old, Bind::Fire) == frontend::kMouseBase + 1);
+    CHECK(bind(frontend::parseProfile("version = 2\nbind4 = 77\n"), Bind::Fire) == 77);
 
     const auto dir = stdfs::temp_directory_path() / "jddvd_profile_test";
     stdfs::remove_all(dir);

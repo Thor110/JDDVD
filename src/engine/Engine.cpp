@@ -135,6 +135,7 @@ void Engine::applyVideo(const frontend::Profile& p) {
     } else {
         SDL_SetWindowFullscreen(window_, false);
         SDL_SetWindowSize(window_, p.screenWidth, p.screenHeight);
+        SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     }
 }
 
@@ -201,6 +202,13 @@ int Engine::run() {
     while (!input_.quitRequested()) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            // Alt+Enter: full screen or a window, in every mode
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) &&
+                (e.key.mod & SDL_KMOD_ALT)) {
+                if (frontend_) frontend_->toggleFullscreen();
+                else SDL_SetWindowFullscreen(window_, (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) == 0);
+                continue;
+            }
             if (frontend_) {
                 if (frontend_->wantsInput()) frontend_->handleEvent(e);
                 else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) frontend_->openPause();

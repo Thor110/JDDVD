@@ -27,32 +27,87 @@ run time. Text, fonts and sprites come from your own game data
 | Main, single player, level select (chapter card, difficulty, best rank), load game, options, sound/display, graphics, controls, key bindings, yes/no, credits, pause | `FrontEnd.cpp` | done; see "Provisional" |
 | Key rebinding: keys, mouse buttons and the wheel; Esc cancels; a key already in use is taken from its old action | `FrontEnd.cpp` | done |
 | Loading screen: chapter image, header and body text, red progress bar at (0.1, 0.9) | `FrontEnd.cpp` | done (the bar is timed, there is nothing slow to load yet) |
-| Video: resolution list (4:3 modes at 640×480 or more, as the original), full screen, brightness | `Engine.cpp` | done |
+| Video: resolution list (4:3 modes at 640×480 or more, as the original) and full screen on "Adjust audio/video", applied with "Accept changes"; Alt+Enter switches full screen at any time | `Engine.cpp` | done |
+
+## Report 27: the menu tables
+
+The front-end section of the report read the item tables, default keys and
+value names from Dredd.exe and English.asr. The menus now use them:
+
+| Page | Rows (string id) |
+|---|---|
+| Main menu, screen 0 (0x614838), title 0x253 | Story 486 → screen 2; Arcade 487 → level select (arcade); Battle 488 → screen 7; Options 489; Exit 490 → "ARE YOU SURE?" 0x359 |
+| Story options, screen 2 (0x614938), title 0x209 | Single player 503 → level select (story); Load 517; Host co-op 685, Join co-op 686 (shown disabled) |
+| Battle options, screen 7 (0x614E38), title 0x298 | 1 player vs. bots 683, Host multiplayer 75, Join multiplayer 76 (shown disabled) |
+| Options, screen 0x0D (0x614A08), title 0x352 | Control options 276 → 0x0F; Adjust audio/video 278 → 0x11; GameSpy default profile 1045 (toggle, disabled: online play is gone); Change Profile name 628 (text entry, 32 characters); Change Profile 696 → 0x12; Save Profile 524; Credits 184 → 0x24 |
+| Adjust audio/video, screen 0x11, title 0x34B | Music volume 301, SFX volume 302, Sound output 305 (Stereo 304, Mono 303, Surround 890: table 0x5ED078), Enable subtitles 809, Resolution 306 ("%i x %i"), Full screen (ours), Advanced video options 1022 → 0x25, Accept changes 691, Reject changes 692 (row records 0x614EF0 and 0x614F1C) |
+| Advanced video options, screen 0x25 (0x617990), title 0x3FF | Texture resolution 1008 (4 values), Texture filtering 1010 (Bilinear 0x3FB, Trilinear 0x3FC), Anisotropic filtering 1011 (maximum from the device), Anti-aliasing 1014, Gamma 1068 (0..20 steps) |
+| Control options, screen 0x0F (0x6145D8), title 0x2B7 | Adjust controls 693 → 0x10; Invert up/down 626; Automatic look ahead 869; Horizontal 985 and Vertical 986 sensitivity (1..40 steps, shown as "%.0f%%", `FUN_00489640`); Crouch mode 870 (Toggle 871 / Hold 872, wraps); Auto aim 893 |
+| Adjust controls, screen 0x10 (0x6141B8), title 0x33C | 22 actions, then Set to 3 button default 1049 and Set to 2 button default 1050 |
+| Yes/No, screen 0x1A (0x614B40) | Yes 109, No 110 |
+| Pause, screen 0x1B, title 0x20D | built at run time; we use Resume 0x202, Restart 0x203, Save 0x204 (disabled), Load 0x205, Options 0x115, Quit game 0x206 |
+
+Other tables: difficulty names 597–599 (0x614798); rank names 729–733,
+Cadet to Judge Dredd (0x5ECB8C); arcade index → level number
+`11 9 5 6 4 2 3 0 8 10 7 1` (0x5E9FC4); rank score thresholds, four per
+level, at 0x5EA1A0 (story) and 0x5EA260 (arcade); splash screens "vug",
+"sierra" and "rebel", all movies (0x5ECBF0); text spacing S0 = S1 = 0.
+
+### Default keys
+
+Two English layouts, 29 slots each (0x5F7740 and 0x5F77B4; the French
+AZERTY ones follow at 0x5F7828). Slots 0–3 are axes (2 1 0 0).
+
+| Slot | 3 button | 2 button | Menu row |
+|---|---|---|---|
+| 4 | left mouse | left mouse | Primary fire |
+| 5, 6 | wheel up, wheel down | none, right mouse | Prev / Next ammo type |
+| 7 | R | R | Reload |
+| 8, 9 | 1, 2 | 1, 2 | Weapon 1, Weapon 2 |
+| 10 | middle mouse | Q | Toggle aim mode |
+| 11–14 | W S A D | W S A D | Forward, Backward, Strafe left, Strafe right |
+| 15 | Space | Space | Jump (not confirmed) |
+| 16 | Shift | Shift | Crouch |
+| 17 | Space | Space | Challenge (confirmed: see below) |
+| 18 | F | F | Grenade (not confirmed) |
+| 19 | E | E | Action |
+| 20 | Q | Caps Lock | no row found yet |
+| 21 | right mouse | C | Melee |
+| 22, 23 | Esc, Tab | Esc, Tab | pause, scores (no row) |
+| 24–26 | T, Y, U | T, Y, U | Talk, Team talk, Tell |
+| 27 | G | G | Drop weapon |
+| 28 | ` | ` | Toggle console |
+
+The code that ties each row of 0x6141B8 to its slot runs at start-up and is
+not in the Ghidra export. The next report lists every store into the
+tables, which should settle the "not confirmed" rows.
+
+**Space is bound twice.** In `FUN_004ad5a0` (Ghidra line ~135897), a press
+of slot 17 plays one of the speech lines 0xBBA–0xBBC (0xBC0–0xBC2 in
+another state), at most once a second: Dredd's challenge shout. Both default
+layouts put Space on slot 17 *and* on slot 15. Slot 18 (F) calls
+`FUN_004ab6f0`, which works out a direction from the view angles (a throw).
+So with the defaults, every press of Space shouts, which matches "the jump
+key makes a noise". Why the jump itself fails is the frame-rate bug; our
+key rebinding clears a key from its old action, so the same key can't be on
+two actions.
 
 ## Provisional
 
-These need the `front end` section of the next `asura-tool report`, which
-reads them from your Dredd.exe and English.asr:
-
-- **Row labels.** The page titles already use the real string ids. The
-  rows of the static tables (main menu 0x614838, options 0x614A08,
-  controls 0x6145D8, key bindings 0x6141B8, graphics 0x617990 …) use our
-  own wording until the report lists the label id of each row.
-- **Default keys.** The original's defaults are in two tables at 0x5F7740
-  and 0x5F7828. Ours are a WASD layout until the report prints them.
-- **Layout constants.** Row spacing and item size are read through
-  constants at 0x5ED9xx that the export doesn't show. The report prints them.
-- **Splash screens** before the title are not shown: their names are in
-  .rdata (0x5ECBF0).
-- **The menu backdrop** uses the first start point of `sp_menu`; the camera
-  the original uses there is not found yet.
 - **Profiles** are saved in our own text format (`profile<N>.cfg` in the
   user's settings folder, or `--profile-dir`), not the original's
-  `save<N>.dsg`. They hold the same settings.
-- **Multiplayer** is shown disabled. **Load game** lists empty slots. The
-  **credits** are not rebuilt yet.
-- Whether rebinding a key that is in use clears the old action (ours does)
-  is not confirmed.
+  `save<N>.dsg`. They hold the same settings. Profiles from the last
+  version get the game's 3-button keys.
+- **Layout constants** from 0x5ED95C onwards are printed in the report but
+  not yet matched to the drawing code; rows use our spacing.
+- **Splash screens** are Bink movies, not shown yet.
+- **The menu backdrop** uses the first start point of `sp_menu`; the camera
+  the original uses there is not found yet.
+- **Multiplayer**, **co-op** and **saving** are shown disabled; **Load**
+  lists empty slots; the **credits** are not rebuilt yet.
+- **Arcade levels**: which `ar_NN` file goes with each level number of the
+  arcade table is not confirmed.
+- The defaults of Auto aim and the GameSpy row are not known; ours are off.
 
 ## Appendix A: menu behaviour notes
 

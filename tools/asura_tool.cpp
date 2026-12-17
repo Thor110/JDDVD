@@ -1988,6 +1988,56 @@ void frontendReport(const stdfs::path& root) {
     items("yes/no (screen 0x1A)", 0x614B40, 2);
     items("graphics (screen 0x25)", 0x617990, 5);
     items("accept row", 0x614F1C, 1);
+    // Rows whose action is set by code at start-up (static initialisers):
+    // every "mov dword [addr], imm32" (C7 05) and "mov [addr], reg" (A3 /
+    // 89 05..3D) into the tables, as record index and field offset. The
+    // key-binding rows' message {kind, handler, slot} is written this way.
+    auto stores = [&](const char* what, std::uint32_t va, int count) {
+        const std::uint32_t end = va + static_cast<std::uint32_t>(count) * 0x2C;
+        print(std::format("\n-- code stores into {} @0x{:08X}..0x{:08X} --\n", what, va, end));
+        static const char* regs[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+        int found = 0;
+        for (const auto& sec : secs) {
+            const std::size_t lo = sec.raw, hi = std::min<std::size_t>(b.size(), static_cast<std::size_t>(sec.raw) + sec.rawSize);
+            for (std::size_t o = lo; o + 10 <= hi; ++o) {
+                const auto op = static_cast<std::uint8_t>(b[o]);
+                std::size_t at = 0;
+                std::string value;
+                if (op == 0xC7 && static_cast<std::uint8_t>(b[o + 1]) == 0x05) {
+                    at = o + 2;
+                    value = std::format("0x{:X}", pe::u32(b, o + 6));
+                } else if (op == 0xA3) {
+                    at = o + 1;
+                    value = "eax";
+                } else if (op == 0x89 && (static_cast<std::uint8_t>(b[o + 1]) & 0xC7) == 0x05) {
+                    at = o + 2;
+                    value = regs[(static_cast<std::uint8_t>(b[o + 1]) >> 3) & 7];
+                } else if (op == 0xC7 && (static_cast<std::uint8_t>(b[o + 1]) & 0xF8) == 0x80 && (static_cast<std::uint8_t>(b[o + 1]) & 7) != 4) {
+                    // mov dword [reg + table], imm32 (a loop over rows)
+                    at = o + 2;
+                    value = std::format("0x{:X} (indexed by {})", pe::u32(b, o + 6), regs[static_cast<std::uint8_t>(b[o + 1]) & 7]);
+                } else if (op == 0xC7 && static_cast<std::uint8_t>(b[o + 1]) == 0x84 && o + 11 <= hi) {
+                    at = o + 3;
+                    value = std::format("0x{:X} (indexed, sib 0x{:02X})", pe::u32(b, o + 7), static_cast<std::uint8_t>(b[o + 2]));
+                } else {
+                    continue;
+                }
+                const std::uint32_t dst = pe::u32(b, at);
+                if (dst < va || dst >= end) continue;
+                const std::uint32_t codeVa = static_cast<std::uint32_t>(o - sec.raw) + sec.va + imageBase;
+                const std::uint32_t rel = dst - va;
+                print(std::format("  code 0x{:08X}: row {} +0x{:02X} = {}\n", codeVa, rel / 0x2C, rel % 0x2C, value));
+                if (++found > 400) { print("  (more)\n"); return; }
+            }
+        }
+        if (!found) print("  none\n");
+    };
+    stores("key bindings (screen 0x10)", 0x6141B8, 24);
+    stores("main menu (screen 0)", 0x614838, 5);
+    stores("screen 2", 0x614938, 4);
+    stores("screen 7", 0x614E38, 3);
+    stores("controls (screen 0x0F)", 0x6145D8, 7);
+    stores("graphics (screen 0x25)", 0x617990, 5);
     items("cancel row", 0x614EF0, 1);
     print("\n-- 16-byte messages (kind, a, b, chain) --\n");
     for (std::uint32_t va : {0x613EB4u, 0x614F48u, 0x614758u, 0x6147B4u}) {

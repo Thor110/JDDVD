@@ -23,9 +23,11 @@ namespace jddvd::frontend {
 // (mouse look and movement), the rest are buttons.
 enum class Bind : int {
     LookY = 0, LookX, MoveAxis, StrafeAxis,
-    Fire = 4, WeaponActionA, WeaponActionB, Reload, PrevWeapon, NextWeapon, AmmoMode,
-    Forward, Backward, StrafeLeft, StrafeRight, Unknown15, Crouch, Arrest, Jump, Use, Zoom, Melee,
-    Pause, MultiplayerMenu, Overlay1, Overlay2, Overlay3, DropOrTaunt, Console,
+    Fire = 4, PrevAmmo, NextAmmo, Reload, Weapon1, Weapon2, ToggleAim,
+    // Slot 17 is confirmed (the challenge shout); Jump on 15 and Grenade on
+    // 18 are matched from the default keys and are not confirmed yet.
+    Forward, Backward, StrafeLeft, StrafeRight, Jump, Crouch, Challenge, Grenade, Action, Slot20, Melee,
+    Pause, Scores, Talk, TeamTalk, Tell, DropWeapon, Console,
     Count
 };
 constexpr int kBindCount = static_cast<int>(Bind::Count);
@@ -34,11 +36,16 @@ constexpr int kFirstButtonBind = 4;
 constexpr std::uint32_t kMouseBase = 1000; // + SDL button index (1 left, 2 middle, 3 right, 4, 5)
 constexpr std::uint32_t kWheelUp = 1010, kWheelDown = 1011;
 
-// Our names for the slots until the game's own labels are confirmed.
+// The game's two default layouts ("Set to 3 button default" and "Set to 2
+// button default", tables at 0x5F7740 and 0x5F77B4, report 27).
+enum class KeyPreset { ThreeButton = 0, TwoButton = 1 };
+
+// English names for the slots (the menu shows the game's own labels).
 const char* bindName(int slot);
 
 struct Profile {
-    static constexpr int kVersion = 1;
+    // 2: bindings follow the game's default tables (version 1 had our own).
+    static constexpr int kVersion = 2;
     static constexpr int kChapters = 12, kDifficulties = 3, kArcadeLevels = 12;
 
     std::string name = "Judge Dredd";
@@ -47,6 +54,8 @@ struct Profile {
     bool invertMouse = false;
     bool lookSpring = false;   // re-centre the view when moving
     bool crouchToggle = false; // crouch toggles instead of being held
+    bool autoAim = false;
+    bool gamespyDefault = false; // options row; online play is gone      // "Auto aim" (controls page; default not confirmed)
     float mouseSensitivityY = 1.0f, mouseSensitivityX = 1.0f;
     int screenWidth = 800, screenHeight = 600;
     bool fullscreen = false;   // ours: the original was always full screen
@@ -66,7 +75,7 @@ struct Profile {
     std::array<bool, 64> cheats{};
 
     Profile();
-    void resetBindings();
+    void resetBindings(KeyPreset preset = KeyPreset::ThreeButton);
     // Chapters the level select offers: up to one past the last completed.
     [[nodiscard]] int chaptersAvailable() const;
 };

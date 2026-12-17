@@ -27,8 +27,8 @@ namespace jddvd::frontend {
 
 // Screen ids, as the game numbers them.
 namespace screen {
-constexpr int kMain = 0x00, kLevelSelect = 0x01, kSinglePlayer = 0x02, kMultiplayer = 0x07, kOptions = 0x0D,
-              kControls = 0x0F, kKeyBindings = 0x10, kSoundDisplay = 0x11, kProfiles = 0x12, kYesNo = 0x1A, kPause = 0x1B,
+constexpr int kMain = 0x00, kLevelSelect = 0x01, kStory = 0x02, kBattle = 0x07, kOptions = 0x0D,
+              kControls = 0x0F, kKeyBindings = 0x10, kAudioVideo = 0x11, kProfiles = 0x12, kYesNo = 0x1A, kPause = 0x1B,
               kLoadSave = 0x23, kCredits = 0x24, kGraphics = 0x25;
 }
 
@@ -60,6 +60,8 @@ public:
     /// True while a page transition or the loading screen is running; scripted input waits for it.
     [[nodiscard]] bool busy() const { return menus_.transitioning() || state_ == State::Loading; }
     [[nodiscard]] const Profile& profile() const { return profile_; }
+    // Alt+Enter: switch between full screen and a window, and remember it.
+    void toggleFullscreen();
     // The game ended the level (or failed to load it): back to the menus.
     void returnToMenus();
 
@@ -78,7 +80,8 @@ private:
     void buildLevelSelect();
     void buildProfiles();
     void buildKeyBindings();
-    void confirm(const std::string& question, std::function<void()> yes);
+    // "ARE YOU SURE?" with Yes and No; Yes runs `yes`.
+    void confirm(std::function<void()> yes);
     void startChapter(int chapter);
     void startArcade(int level);
     void saveProfile();
@@ -122,8 +125,9 @@ private:
 
     // options work copies
     std::vector<std::pair<int, int>> resolutions_;
-    std::string newProfileName_;
-    std::string yesNoQuestion_;
+    std::string newProfileName_, renameText_;
+    int videoWidth_ = 800, videoHeight_ = 600; // audio/video page, applied on "Accept changes"
+    bool videoFullscreen_ = false;
     std::function<void()> yesAction_;
 
     std::unique_ptr<AudioMixer> mixer_;

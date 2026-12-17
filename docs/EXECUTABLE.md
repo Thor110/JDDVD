@@ -101,6 +101,13 @@ lists the float constants in the timer and movement code so we can find
 that tolerance. Our engine avoids the whole class of bug with fixed 1/60 s
 steps (see above).
 
+**A second lead (report 27).** The game's default key layouts put Space on
+two binding slots, 15 and 17. Slot 17 is the challenge shout: a press plays
+speech 0xBBA–0xBBC with a one-second cooldown (`FUN_004ad5a0`). So with the
+default keys every press of Space shouts, whether or not a jump happens.
+The "noise" players hear may be that shout, not a jump sound. See
+FRONTEND.md, "Default keys".
+
 **Animation states.** The player's animation state names (PRIMARY STAND,
 WALK, RUN, ..., JUMP AIR) are looked up by name in a table (0x42D560); in
 string order JUMP AIR would be state 16.
