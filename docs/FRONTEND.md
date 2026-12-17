@@ -1,7 +1,8 @@
 # Front end: menus, profiles and settings
 
-`jddvd --data <game>` now starts the way the original does: the title screen,
-then the profile page on first run or the main menu, with the `sp_menu`
+`jddvd --data <game>` now starts the way the original does: the startup
+movies, the title screen, then the profile page (every start: the PC game
+loads no profile before it), with the `sp_menu`
 level slowly panning behind the menus. Starting a story or arcade chapter
 shows the loading screen and then drops you into the level in walk mode.
 Esc in a level opens the pause menu.
@@ -323,8 +324,9 @@ Widget behaviour (`FUN_0049c480` input, `FUN_0049beb0` draw, `FUN_0049c230` refr
    * Three entries from the `.rdata` table **0x5ECBF0**. Each entry is 16 bytes: {name ptr, width, height, isMovie byte at +0xC}.
    * An image entry is shown full-screen with letterboxing for its aspect (`FUN_00490490`) and fades in and out (fade constants in `.rdata` 0x5ecbd4..0x5ecc58).
    * A movie entry plays `FMVs//<name>.bik` (`FUN_00565ff0`).
-   * Any key shortens the current entry. A key during a movie skips the rest of the sequence (`DAT_00671900`).
-   * After the third entry, `FUN_00492820` runs. **The entry names are in `.rdata` and are not visible here** (expected: publisher/developer logos and the intro movie).
+   * Any key shortens an image entry and skips the rest of the sequence (`DAT_00671900`). A key during a movie ends that movie only: the skip check compares the movie function's result with 3, and it returns only 0, 1 (could not open) or 2 (ended by a key).
+   * After the third entry, `FUN_00492820` runs. The entries (read from the user's exe by the report) are **"vug", "sierra" and "rebel", all movies**; a movie that will not open is passed over.
+   * Ours: the window keeps its size and the movie is drawn centred and scaled (the original resizes its window to the movie). A movie our decoder cannot decode is passed over like a missing one; today that is every movie, until the Bink format tables are added (docs/REMAINING.md).
 4. **Title / "press start"** (`FUN_00492820` second call):
    * Sets title mode `DAT_00671bbb = 1`.
    * Draws the loading screen with `titl_512.dds` while it loads `graphics\frontend\levels.asr` and `graphics\frontend\skins.asr`.
@@ -332,6 +334,7 @@ Widget behaviour (`FUN_0049c480` input, `FUN_0049beb0` draw, `FUN_0049c230` refr
    * In state 0x71 (`FUN_004926b0`), the title image stays up and string **0x337** blinks at (0.5, 0.92), white, flags 0xC5. The blink toggles every `_DAT_005ecd70` s (`FUN_004914e0`).
 5. **Any key** (`FUN_00491ed0`, state 0x71):
    * If no profile is loaded, open the **profile page (slot 0x12)** in "first run" mode (`DAT_00676eb0 = 1`). Its Back is disabled, and the last row is "Quit" (string 0x1EA) instead of Back.
+   * On the PC nothing loads a profile before this point (`DAT_0061415c` is set only by the profile page, `FUN_004846e0`; the start-up path that loads one, `FUN_00564f40`, runs only when `DAT_00614122` is set, which the PC game leaves clear), so the profile page comes up at every start. We used to pick the last profile instead; that is gone. The window still opens with the last profile's video settings (ours).
    * Otherwise, open **screen 0** (main menu). Exceptions: after finishing the game (chapter 0xC) open **0x24 (credits)**; after a level result request open 0x15; network sessions open 8 or 0x20.
 6. The 3D background level `envs\sp_menu.pc` is returned by `FUN_00566f90` (the menu level name). The PC export has no direct caller and no "cam N" strings, so **how cameras are picked per screen could not be determined**.
 

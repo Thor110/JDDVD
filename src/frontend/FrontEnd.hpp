@@ -11,6 +11,7 @@
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "frontend/Menu.hpp"
+#include "frontend/Movie.hpp"
 #include "frontend/Profile.hpp"
 #include "frontend/UiFont.hpp"
 
@@ -72,7 +73,7 @@ public:
     void render(int width, int height);
 
 private:
-    enum class State { Title, Menus, Loading, Game };
+    enum class State { Splash, Title, Menus, Loading, Game };
     std::string str(int id, const char* fallback = "") const;
     std::string fmt(int id, const std::string& arg, const char* fallback) const;
     void loadText();
@@ -90,6 +91,7 @@ private:
     void playSound(std::uint32_t id, float volume);
     std::string keyName(std::uint32_t code) const;
     [[nodiscard]] Ui ui() const;
+    void nextSplash();
     void renderTitle(const Ui& u) const;
     void renderLoading(const Ui& u) const;
     void renderBrightness(int width, int height) const;
@@ -108,6 +110,9 @@ private:
     int profileIndex_ = -1;
     bool firstRun_ = false;
     State state_ = State::Title;
+    // startup movies (FUN_004905a0): the entry playing, and its movie
+    int splash_ = -1;
+    std::unique_ptr<Movie> movie_;
     float time_ = 0;
     SDL_FRect area_{};
 

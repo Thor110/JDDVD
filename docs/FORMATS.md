@@ -326,7 +326,7 @@ reports which one matched.
 
 Bink 1, the `BIKi` revision. Used for the music (`Sounds/Music/...`) and the
 cutscene speech (`Sounds/Spch_En/Cutscene/...`), plus `FMVs/rebel.bik`. The
-audio has its own decoder (see *Bink audio* below); video is not decoded yet.
+audio has its own decoder (see *Bink audio* below); video has one too (*Bink video* below), still missing the format's constant tables.
 
 ### Animation (HCAN v1) — `src/formats/asura/Animation.cpp`
 
@@ -391,6 +391,22 @@ Levels, props, entity and start-point positions are y-down too. The engine
 turns them 180° about x on load ((x, y, z) to (x, −y, −z)); see "World
 space" in EXECUTABLE_MAP.md. Before report 28 the levels were drawn upside
 down, which is why walls and floors seemed to be missing.
+
+### Bink video (startup movies) — `src/formats/bink/BinkVideo.cpp`
+
+Our own decoder for revision `i`, described in the header in our own words:
+per frame a skipped 32-bit word, then luma, Cr and Cb planes (an alpha plane
+first when the flags have 0x100000), each in rows of 8 x 8 blocks fed by
+nine value "bundles" with 16-symbol Huffman trees, ten block types (skip,
+scaled 16 x 16, motion, run, residue, intra DCT, fill, inter DCT, pattern,
+raw) and an AAN inverse DCT. Tested on synthetic two-frame files (fill,
+pattern, raw, motion, skip, the chroma order and a missing-table error).
+
+Not in the repository: the format's constant tables (Huffman code tables 1-15,
+the run-length table, the 16 run scan patterns, the DCT scan and the
+dequantisation tables). The decoder takes them as a parameter and reports
+the first one a file needs; the report's "movies" section shows that per
+FMV.
 
 ### Bink audio (music, cutscene speech) — `src/formats/bink/Bink.cpp`
 

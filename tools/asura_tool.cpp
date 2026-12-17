@@ -27,13 +27,16 @@
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Skeleton.hpp"
 #include "formats/bink/Bink.hpp"
+#include "formats/bink/BinkVideo.hpp"
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/Npc.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
+#include "game/ActorClips.hpp"
 #include "game/Music.hpp"
+#include "game/Skinning.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -1334,6 +1337,133 @@ void animationNameReport(const stdfs::path& root) {
         }
         if (n) print(std::format("--- {}: {} clips\n   {}\n", path.filename().string(), n, line));
     });
+}
+
+// Character animation as the game view does it (game/ActorClips): per
+// skinned model in each character file, its skeleton, the clips the tables
+// give it and whether they move it. "moves" is the largest distance any
+// vertex travels between the clip's start and half way through; 0 means
+// the clip leaves the model in one pose.
+void actorAnimationReport(const stdfs::path& root) {
+    struct Model {
+        std::string file, name;
+        std::vector<asura::MeshVertex> verts;
+        std::vector<asura::Skeleton> skeletons;
+    };
+    std::vector<Model> models;
+    std::vector<std::vector<std::byte>> clipData;
+    game::ClipLibrary lib;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto ext = fs::toLower(path.extension().string());
+        const auto stem = fs::toLower(path.stem().string());
+        std::vector<asura::Skeleton> skeletons;
+        std::vector<std::pair<std::string, std::vector<asura::MeshVertex>>> meshes;
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            if (tag == "HCAN") {
+                try {
+                    const auto an = asura::decodeHCAN(c.payload);
+                    lib.names.push_back(fs::toLower(an.name));
+                    clipData.emplace_back(c.payload.begin(), c.payload.end());
+                } catch (const std::exception&) {}
+            } else if (tag == "ATBL") {
+                try { lib.tables.push_back({stem, asura::decodeATBL(c)}); } catch (const std::exception&) {}
+            } else if (ext == ".asr" && tag == "HSKN") {
+                try { skeletons.push_back(asura::decodeHSKN(c.version, c.payload)); } catch (const std::exception&) {}
+            } else if (ext == ".asr" && tag == "RSCF") {
+                auto res = asura::parseResource(c);
+                if (!res.resource || res.resource->type != 0 || res.resource->unknown != asura::kMeshIdSkinned) continue;
+                try { meshes.emplace_back(res.resource->name, asura::decodeMesh(res.resource->unknown, res.resource->data).vertices); } catch (const std::exception&) {}
+            }
+        }
+        for (auto& [name, verts] : meshes) models.push_back({path.filename().string(), name, std::move(verts), skeletons});
+    });
+    lib.load = [&](std::size_t i) -> std::optional<asura::Animation> {
+        try { return asura::decodeHCAN(clipData.at(i)); } catch (const std::exception&) { return std::nullopt; }
+    };
+    print(std::format("{} clips, {} tables, {} skinned models in .asr files\n", lib.names.size(), lib.tables.size(), models.size()));
+    std::size_t animated = 0;
+    for (const auto& m : models) {
+        const auto maxBone = game::maxBoneUsed(m.verts);
+        auto stem = fs::toLower(stdfs::path(m.file).stem().string());
+        auto modelLower = fs::toLower(stdfs::path(m.name).stem().string());
+        std::string line = std::format("--- {} \"{}\": {} vertices, bones used up to {}; skeletons:", m.file, m.name, m.verts.size(), maxBone);
+        for (const auto& sk : m.skeletons) line += std::format(" '{}'({})", sk.name, sk.bones.size());
+        const int k = game::pickSkeleton(m.skeletons, maxBone, modelLower);
+        if (k < 0) {
+            print(line + "\n    no skeleton with enough bones: drawn rigid\n");
+            continue;
+        }
+        const auto& sk = m.skeletons[static_cast<std::size_t>(k)];
+        const auto clips = game::findActorClips(lib, stem, sk.bones.size());
+        line += std::format("\n    skeleton '{}', clips from {}", sk.name, clips.source.empty() ? "nothing" : clips.source);
+        const auto bind = game::bindPose(sk);
+        std::vector<game::Vec3> base, rest, moved;
+        game::skin(m.verts, bind, bind, rest);
+        float restErr = 0;
+        for (std::size_t i = 0; i < rest.size(); ++i)
+            for (std::size_t j = 0; j < 3; ++j) restErr = std::max(restErr, std::abs(rest[i][j] - m.verts[i].pos[j]));
+        line += std::format("; bind pose skins back within {:.3g}", restErr);
+        auto describe = [&](const char* what, int idx) {
+            if (idx < 0) { line += std::format("\n      {}: none", what); return; }
+            const auto& c = clips.clips[static_cast<std::size_t>(idx)];
+            game::skin(m.verts, bind, game::animationPose(sk, c, 0, true), base);
+            game::skin(m.verts, bind, game::animationPose(sk, c, c.duration * 0.5f, true), moved);
+            float far = 0, fromBind = 0;
+            for (std::size_t i = 0; i < base.size(); ++i) {
+                float d = 0, e = 0;
+                for (std::size_t j = 0; j < 3; ++j) {
+                    d += (base[i][j] - moved[i][j]) * (base[i][j] - moved[i][j]);
+                    e += (base[i][j] - rest[i][j]) * (base[i][j] - rest[i][j]);
+                }
+                far = std::max(far, std::sqrt(d));
+                fromBind = std::max(fromBind, std::sqrt(e));
+            }
+            line += std::format("\n      {}: {} ({:.3g}s) moves {:.3g}, start is {:.3g} from bind", what, c.name, c.duration, far, fromBind);
+        };
+        describe("stand", clips.unarmed.stand);
+        describe("walk", clips.unarmed.walk);
+        describe("death", clips.unarmed.death);
+        describe("surrender", clips.unarmed.surrender);
+        describe("armed stand", clips.armed.stand);
+        describe("armed walk", clips.armed.walk);
+        for (std::size_t i = 0; i < clips.misses.size() && i < 6; ++i) line += "\n      missed " + clips.misses[i];
+        if (clips.misses.size() > 6) line += std::format("\n      ... {} more missed", clips.misses.size() - 6);
+        animated += clips.unarmed.stand >= 0 ? 1 : 0;
+        print(line + "\n");
+    }
+    print(std::format("{} of {} models have a standing clip\n", animated, models.size()));
+}
+
+// The movies (FMVs/*.bik): header, and how far our video decoder gets on
+// the first frames with the tables this build has.
+void movieReport(const stdfs::path& root) {
+    const auto dir = fs::resolveCaseInsensitive(root, "FMVs");
+    if (!dir) { print("no FMVs folder\n"); return; }
+    std::error_code ec;
+    std::vector<stdfs::path> files;
+    for (const auto& e : stdfs::directory_iterator(*dir, ec))
+        if (fs::toLower(e.path().extension().string()) == ".bik") files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    for (const auto& f : files) {
+        auto data = fs::readFile(f);
+        if (!data) continue;
+        try {
+            const auto b = bink::parse(*data);
+            std::string line = std::format("{}: BIK{} {} x {}, {} frames at {}/{} fps, flags 0x{:X}, {} audio track(s)", f.filename().string(), b.version,
+                                           b.width, b.height, b.frameCount, b.fpsNumerator, b.fpsDenominator, b.videoFlags, b.tracks.size());
+            for (const auto& t : b.tracks) line += std::format(" [{} Hz, flags 0x{:X}]", t.sampleRate, t.flags);
+            bink::VideoDecoder d(b, bink::videoTables());
+            std::size_t ok = 0;
+            for (std::size_t i = 0; i < b.frameCount && i < 3; ++i) {
+                if (!d.decode(bink::videoPacket(b, *data, i))) { line += "\n    " + d.error(); break; }
+                ++ok;
+            }
+            print(std::format("{}\n    first frames decoded: {}\n", line, ok));
+        } catch (const std::exception& e) {
+            print(std::format("{}: {}\n", f.filename().string(), e.what()));
+        }
+    }
 }
 
 void resourceSamples(const stdfs::path& root) {
@@ -2790,6 +2920,8 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("navigation: NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"NAV1", "MLIN"}, 1, 4096); });
     guarded("animation tables: ATBL decoded, rows and columns per stance", [&] { animationTableReport(root); });
     guarded("animation names: every HCAN with bone count and duration", [&] { animationNameReport(root); });
+    guarded("movies: FMVs headers and what the video decoder needs", [&] { movieReport(root); });
+    guarded("character animation: skeleton, clips and motion per model (as the game view does it)", [&] { actorAnimationReport(root); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",
                            "WTHR", "CUTS", "ATBL", "PTXT", "TTXT", "SMSG", "SNDN", "MTNM", "FRAG", "STPS", "FNFO",

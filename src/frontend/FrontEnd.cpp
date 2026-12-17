@@ -711,13 +711,53 @@ void FrontEnd::startArcade(int level) {
     loadingTime_ = 0;
 }
 
-void FrontEnd::start() {
+// The startup sequence (FUN_004905a0) plays three entries from a table in
+// the executable (0x5ECBF0): "vug", "sierra" and "rebel", all movies, each
+// FMVs/<name>.bik (FUN_00565ff0). A movie that will not open is passed
+// over. A key ends the movie playing; the sequence then goes on with the
+// next entry (the check that would skip the rest compares the movie's
+// result with 3, which the movie function never returns). After the third
+// entry comes the title screen (FUN_00492820). A movie our decoder cannot
+// decode is passed over like a missing one (ours).
+void FrontEnd::nextSplash() {
+    static constexpr const char* kSplash[3] = {"vug", "sierra", "rebel"};
+    movie_.reset();
+    while (++splash_ < 3) {
+        const std::string name = std::string("FMVs/") + kSplash[splash_] + ".bik";
+        const auto path = fs::resolveCaseInsensitive(dataRoot_, name);
+        if (!path) continue;
+        auto data = fs::readFile(*path);
+        if (!data) continue;
+        auto movie = std::make_unique<Movie>();
+        std::string error;
+        if (!movie->open(std::move(*data), renderer_, 1.0f, error)) {
+            log::warn("{}: {}", name, error);
+            continue;
+        }
+        movie_ = std::move(movie);
+        return;
+    }
     state_ = State::Title;
     time_ = 0;
-    // First launch: no profile yet, so start at the desktop's resolution.
+}
+
+void FrontEnd::start() {
+    state_ = State::Splash;
+    splash_ = -1;
+    time_ = 0;
+    // No profile is loaded until the profile page (as in the original). The
+    // window starts with the video settings of the profile used last, or at the desktop's
+    // resolution on the first launch (ours: where the original keeps video
+    // settings between runs is not traced).
     if (profileIndex_ < 0) {
-        useDesktopIfUnset();
-        applyVideo();
+        const int last = store_.lastUsed();
+        const auto p = last >= 0 ? store_.load(last) : std::nullopt;
+        if (p && p->screenWidth > 0 && p->screenHeight > 0) {
+            if (hooks_.applyVideo) hooks_.applyVideo(*p);
+        } else {
+            useDesktopIfUnset();
+            applyVideo();
+        }
     }
 }
 
@@ -764,15 +804,22 @@ Ui FrontEnd::ui() const {
 
 void FrontEnd::handleEvent(const SDL_Event& e) {
     if (state_ == State::Loading) return;
+    if (state_ == State::Splash) {
+        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) nextSplash();
+        return;
+    }
     if (state_ == State::Title) {
         if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             state_ = State::Menus;
-            const int last = store_.lastUsed();
-            if (last < 0) {
+            // The original (FUN_00491ed0) opens the profile page whenever no
+            // profile is loaded, and on the PC nothing loads one before the
+            // title screen: so the page comes up at every start, with Quit
+            // in place of Back. Choosing or creating a profile goes on to the
+            // main menu. With a profile loaded it goes to the main menu.
+            if (profileIndex_ < 0) {
                 firstRun_ = true;
                 menus_.open(screen::kProfiles, false);
             } else {
-                selectProfile(last);
                 menus_.open(screen::kMain, false);
             }
         }
@@ -821,6 +868,7 @@ void FrontEnd::update(float dt) {
         if (wantText) SDL_StartTextInput(window_);
         else SDL_StopTextInput(window_);
     }
+    if (state_ == State::Splash && (!movie_ || !movie_->update(dt))) nextSplash();
     if (state_ == State::Loading) {
         loadingTime_ += dt;
         if (loadingTime_ >= kLoadingSeconds) {
@@ -874,6 +922,9 @@ void FrontEnd::render(int width, int height) {
     const Ui u = ui();
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     switch (state_) {
+    case State::Splash:
+        if (movie_) movie_->render(renderer_, width, height);
+        return;
     case State::Title: renderTitle(u); break;
     case State::Loading: renderLoading(u); break;
     case State::Menus:
@@ -890,7 +941,7 @@ void FrontEnd::render(int width, int height) {
     // the game's own pointer while a menu takes the mouse
     float mx = 0, my = 0;
     SDL_GetMouseState(&mx, &my);
-    const bool pointer = wantsInput() && state_ != State::Loading && state_ != State::Title;
+    const bool pointer = wantsInput() && state_ != State::Loading && state_ != State::Title && state_ != State::Splash;
     SDL_Texture* arrow = pointer ? const_cast<ui::TextureCache&>(textures_).get("\\frontend\\arrow.dds") : nullptr;
     if (arrow) {
         SDL_HideCursor();

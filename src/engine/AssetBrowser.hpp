@@ -17,6 +17,7 @@
 #include "engine/MusicPlayer.hpp"
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
+#include "game/ActorClips.hpp"
 #include "game/Skinning.hpp"
 #include "formats/asura/Npc.hpp"
 #include "formats/image/Image.hpp"
@@ -233,7 +234,7 @@ private:
         game::Pose bind;
         float feet = 0;                                   // engine y of the lowest bind vertex
         std::vector<asura::Animation> clips;
-        struct ClipSet { int stand = -1, walk = -1, death = -1, surrender = -1; };
+        using ClipSet = game::ClipSet;
         ClipSet unarmed, armed;                           // HANDS EMPTY; ONE HANDED WEAPON NEUTRAL
         std::string clipSource;                           // the ATBL table the clips came from, if any
     };
@@ -288,9 +289,7 @@ private:
     void updateActorGeometry();
     void findActorClips(ActorMesh& mesh, const std::filesystem::path& container);
     std::vector<const asura::ResourceEntry*> hcanEntries_;  // every HCAN, for actor clips
-    std::vector<std::string> hcanNames_;
-    struct FileTable { std::string file; asura::AnimationTable table; }; // file: lower-case stem
-    std::vector<FileTable> animationTables_; // every ATBL, loaded with hcanEntries_
+    game::ClipLibrary clipLibrary_;                        // names, loader and every ATBL, for actor clips
     Uint64 actorAnimTicks_ = 0;
     std::size_t skinnedActors_ = 0;
     void loadViewWeapon();

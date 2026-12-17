@@ -35,7 +35,11 @@ How we use it:
   (else crumple; held on its last frame), surrender_fidget. Which cells the
   original reads in each state is not traced (ours). Without a table the
   clips are found by name; without a skeleton the rigid model tips over
-  when it dies.
+  when it dies. The lookup lives in src/game/ActorClips and the report
+  tool runs the same code ("character animation" section): per model, the
+  skeleton chosen, the clips found, clips the tables named but that did not
+  fit (and why), and how far each clip moves the mesh. Characters were
+  reported not to animate in play; that section is how we find out why.
 - Who is hostile is read from the template name (ours): hoods, punks,
   suits, cyber goths, inmates, cultists, graffiti artists and sentry guns
   are perps. Vampires, the undead, zombies and skeletons are undead. Judges

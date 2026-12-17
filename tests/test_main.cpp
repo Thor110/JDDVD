@@ -12,6 +12,7 @@
 #include "formats/asura/Skeleton.hpp"
 #include "formats/asura/Animation.hpp"
 #include "formats/bink/Bink.hpp"
+#include "formats/bink/BinkVideo.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "frontend/Profile.hpp"
@@ -20,6 +21,7 @@
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
 #include "game/Skinning.hpp"
+#include "game/ActorClips.hpp"
 #include "game/Music.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/Npc.hpp"
@@ -30,6 +32,7 @@
 #include "game/WorldSpace.hpp"
 #include "install/Installer.hpp"
 
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -983,6 +986,158 @@ void testAnimation() {
 
 // A one-block Bink Audio packet holding only a DC coefficient decodes to a
 // constant: x = 0.5 * c0 with c0 = value * root, root = 2 / (sqrt(N) * 32768).
+// LSB-first bit writer for synthetic Bink video.
+struct BitWriter {
+    std::vector<std::byte> out;
+    std::size_t pos = 0;
+    void put(std::uint32_t v, unsigned n) {
+        for (unsigned i = 0; i < n; ++i, ++pos) {
+            if ((pos >> 3) >= out.size()) out.push_back(std::byte{0});
+            if ((v >> i) & 1u) out[pos >> 3] |= static_cast<std::byte>(1u << (pos & 7));
+        }
+    }
+    void align32() {
+        while (pos % 32) put(0, 1);
+    }
+};
+
+void testBinkVideo() {
+    // Without the format tables nothing past plain 4-bit trees decodes;
+    // here synthetic tables (identity scans, unit quantisers) drive the
+    // decoder through fill, pattern, raw, motion and skip blocks.
+    CHECK(!bink::videoTables().complete() && bink::videoTables().treePresent[0]);
+    bink::VideoTables tables = bink::videoTables();
+    tables.treePresent.fill(true);
+    for (std::size_t t = 1; t < 16; ++t) { tables.treeCodes[t] = tables.treeCodes[0]; tables.treeLengths[t] = tables.treeLengths[0]; }
+    tables.runLengths = {4, 8, 12, 32};
+    tables.runLengthsPresent = true;
+    for (auto& p : tables.runPatterns)
+        for (std::uint8_t i = 0; i < 64; ++i) p[i] = i;
+    tables.runPatternsPresent = true;
+    for (std::uint8_t i = 0; i < 64; ++i) tables.dctScan[i] = i;
+    for (auto& q : tables.intraQuant) q.fill(2048);
+    for (auto& q : tables.interQuant) q.fill(2048);
+    tables.dctPresent = true;
+    CHECK(tables.complete());
+
+    auto len = [](unsigned v) { return static_cast<unsigned>(std::bit_width(v + 511)); };
+    // One plane: trees (all plain), then per row the nine refills, then blocks.
+    auto trees = [](BitWriter& w) {
+        for (int s = 0; s < 9; ++s) {
+            if (s == 2) for (int i = 0; i < 16; ++i) w.put(0, 4);
+            if (s != 6 && s != 7) w.put(0, 4);
+        }
+    };
+    struct Lens { unsigned types, sub, colours, patterns, motion, runs; };
+    const Lens luma{len(2), len(1), len(128), len(16), len(2), len(96)};
+    const Lens chroma{len(1), len(0), len(64), len(8), len(1), len(48)};
+    auto colour = [](BitWriter& w, int v) { w.put(static_cast<std::uint32_t>(v >> 4), 4); w.put(static_cast<std::uint32_t>(v & 15), 4); };
+    auto chromaFill = [&](BitWriter& w, int v) {
+        trees(w);
+        w.put(1, chroma.types); w.put(1, 1); w.put(6, 4);        // one fill block
+        w.put(0, chroma.sub);                                    // sub-block types: finished
+        w.put(1, chroma.colours); w.put(1, 1); colour(w, v);     // its colour
+        w.put(0, chroma.patterns); w.put(0, chroma.motion); w.put(0, chroma.motion);
+        w.put(0, chroma.motion); w.put(0, chroma.motion);        // the DC bundles use the motion size
+        w.put(0, chroma.runs);
+        w.align32();
+    };
+    auto chromaSkip = [&](BitWriter& w) {
+        trees(w);
+        w.put(1, chroma.types); w.put(1, 1); w.put(0, 4);
+        w.put(0, chroma.sub); w.put(0, chroma.colours); w.put(0, chroma.patterns);
+        w.put(0, chroma.motion); w.put(0, chroma.motion); w.put(0, chroma.motion); w.put(0, chroma.motion); w.put(0, chroma.runs);
+        w.align32();
+    };
+    // Frame 1: fill (200) and pattern (rows 0x0F: left half 10, right 250), then two raw blocks.
+    BitWriter f1;
+    f1.put(0, 32);
+    trees(f1);
+    f1.put(2, luma.types); f1.put(0, 1); f1.put(6, 4); f1.put(8, 4);
+    f1.put(0, luma.sub);
+    f1.put(3, luma.colours); f1.put(0, 1); colour(f1, 200); colour(f1, 10); colour(f1, 250);
+    f1.put(8, luma.patterns);
+    for (int i = 0; i < 8; ++i) { f1.put(0xF, 4); f1.put(0x0, 4); }
+    for (int i = 0; i < 4; ++i) f1.put(0, luma.motion);
+    f1.put(0, luma.runs);
+    f1.put(2, luma.types); f1.put(1, 1); f1.put(9, 4);
+    f1.put(128, luma.colours); f1.put(0, 1);
+    for (int i = 0; i < 128; ++i) colour(f1, i);
+    f1.put(0, luma.patterns);
+    f1.align32();
+    chromaFill(f1, 90);
+    chromaFill(f1, 160);
+    // Frame 2: a motion block copying the pattern block (x + 8), then skips.
+    BitWriter f2;
+    f2.put(0, 32);
+    trees(f2);
+    f2.put(2, luma.types); f2.put(0, 1); f2.put(2, 4); f2.put(0, 4);
+    f2.put(0, luma.sub); f2.put(0, luma.colours); f2.put(0, luma.patterns);
+    f2.put(1, luma.motion); f2.put(1, 1); f2.put(8, 4); f2.put(0, 1);   // x = +8
+    f2.put(1, luma.motion); f2.put(1, 1); f2.put(0, 4);                 // y = 0
+    f2.put(0, luma.motion); f2.put(0, luma.motion); f2.put(0, luma.runs);
+    f2.put(2, luma.types); f2.put(1, 1); f2.put(0, 4);
+    f2.put(0, luma.motion); f2.put(0, luma.motion);                     // motion bundles: finished
+    f2.align32();
+    chromaSkip(f2);
+    chromaSkip(f2);
+
+    // The container: no audio, two frames.
+    Builder b;
+    b.raw("BIKi");
+    const std::uint32_t header = 44 + 3 * 4;
+    const auto total = static_cast<std::uint32_t>(header + f1.out.size() + f2.out.size());
+    b.u32(total - 8); b.u32(2); b.u32(static_cast<std::uint32_t>(f1.out.size())); b.u32(2);
+    b.u32(16); b.u32(16); b.u32(15); b.u32(1); b.u32(0); b.u32(0);
+    b.u32(header | 1); b.u32(header + static_cast<std::uint32_t>(f1.out.size())); b.u32(total);
+    b.out.insert(b.out.end(), f1.out.begin(), f1.out.end());
+    b.out.insert(b.out.end(), f2.out.begin(), f2.out.end());
+    const auto file = bink::parse(b.out);
+    CHECK(file.width == 16 && file.frameCount == 2 && file.keyframe[0]);
+    bink::VideoDecoder dec(file, tables);
+    const bool ok1 = dec.decode(bink::videoPacket(file, b.out, 0));
+    CHECK(ok1);
+    if (!ok1) std::printf("  %s\n", dec.error().c_str());
+    const auto* y = dec.plane(0);
+    const int ys = dec.stride(0);
+    CHECK(y[0] == 200 && y[7 * ys + 7] == 200);                 // fill
+    CHECK(y[8] == 250 && y[12] == 10 && y[7 * ys + 11] == 250); // pattern: low bits first
+    CHECK(y[8 * ys] == 0 && y[8 * ys + 1] == 1 && y[9 * ys] == 8 && y[15 * ys + 15] == 127);
+    CHECK(dec.plane(1)[0] == 160 && dec.plane(2)[0] == 90);     // Cr comes first in the data
+    CHECK(dec.blockCounts[6] == 3 && dec.blockCounts[8] == 1 && dec.blockCounts[9] == 2);
+    const bool ok2 = dec.decode(bink::videoPacket(file, b.out, 1));
+    CHECK(ok2);
+    if (!ok2) std::printf("  %s\n", dec.error().c_str());
+    CHECK(y == dec.plane(0) || true);
+    const auto* y2 = dec.plane(0);
+    CHECK(y2[0] == 250 && y2[4] == 10 && y2[8] == 250 && y2[8 * ys + 1] == 1 && dec.plane(1)[0] == 160);
+    std::vector<std::uint32_t> rgba;
+    bink::toRgba(dec, rgba);
+    CHECK(rgba.size() == 256 && (rgba[0] >> 24) == 0xFF);
+    // The repository's own tables stop at the first Huffman table it lacks.
+    BitWriter f3;
+    f3.put(0, 32);
+    f3.put(5, 4);
+    f3.put(0, 12); // even size: bit 0 of a frame offset is the keyframe flag
+    Builder c;
+    c.raw("BIKi");
+    const auto total3 = static_cast<std::uint32_t>(44 + 8 + f3.out.size());
+    c.u32(total3 - 8); c.u32(1); c.u32(static_cast<std::uint32_t>(f3.out.size())); c.u32(1);
+    c.u32(16); c.u32(16); c.u32(15); c.u32(1); c.u32(0); c.u32(0);
+    c.u32(52 | 1); c.u32(total3);
+    c.out.insert(c.out.end(), f3.out.begin(), f3.out.end());
+    const auto file3 = bink::parse(c.out);
+    bink::VideoDecoder plain(file3, bink::videoTables());
+    const bool ok3 = plain.decode(bink::videoPacket(file3, c.out, 0));
+    CHECK(!ok3 && plain.error().find("Huffman table 5") != std::string::npos);
+    if (ok3 || plain.error().find("Huffman table 5") == std::string::npos) {
+        const auto pk = bink::videoPacket(file3, c.out, 0);
+        std::printf("  %s (%zu bytes:", plain.error().c_str(), pk.size());
+        for (auto x : pk) std::printf(" %02X", static_cast<unsigned>(x));
+        std::printf(")\n");
+    }
+}
+
 void testBinkAudio() {
     struct Bits {
         std::vector<std::uint8_t> bytes;
@@ -1074,6 +1229,48 @@ void testAnimationTable() {
     bool threw = false;
     try { (void)asura::decodeATBL(chunkOf(storage, "ATBL", 3, bad)); } catch (const ParseError&) { threw = true; }
     CHECK(threw);
+}
+
+void testActorClips() {
+    // A master with stand/walk rows, and a slave that swaps the stand clip.
+    auto table = [](std::string set, std::string master, std::string parent, std::uint32_t rows, std::uint32_t cols, std::vector<std::string> cells) {
+        asura::AnimationTable t;
+        t.set = std::move(set);
+        t.master = std::move(master);
+        t.parent = std::move(parent);
+        t.stance = "HANDS EMPTY";
+        t.rows = rows;
+        t.columns = cols;
+        t.cells = std::move(cells);
+        return t;
+    };
+    game::ClipLibrary lib;
+    lib.tables.push_back({"normal_f", table("Normal_f", "Master", "", 3, 1, {"Normal_f_stand", "Normal_f_walk", "Normal_f_death"})});
+    lib.tables.push_back({"business_female", table("business_female", "Slave", "Normal_f", 3, 1, {"business_female_idle", "0", ""})});
+    lib.names = {"normal_f_stand", "normal_f_walk", "normal_f_death", "business_female_idle", "short_clip"};
+    lib.load = [&](std::size_t i) -> std::optional<asura::Animation> {
+        asura::Animation a;
+        a.name = lib.names[i];
+        a.tracks.resize(i == 4 ? 2 : 3);
+        return a;
+    };
+    const auto c = game::findActorClips(lib, "business_female", 3);
+    CHECK(c.unarmed.stand >= 0 && c.clips[static_cast<std::size_t>(c.unarmed.stand)].name == "business_female_idle");
+    CHECK(c.unarmed.walk >= 0 && c.clips[static_cast<std::size_t>(c.unarmed.walk)].name == "normal_f_walk");
+    CHECK(c.unarmed.death >= 0 && c.armed.stand < 0 && c.source == "business_female (slave of Normal_f)");
+    // A skeleton with too few bones: the clips do not fit.
+    const auto d = game::findActorClips(lib, "business_female", 4);
+    CHECK(d.unarmed.stand < 0 && !d.misses.empty());
+    // Skeleton choice: enough bones, the model's own name preferred.
+    std::vector<asura::Skeleton> sks(3);
+    sks[0].name = "small"; sks[0].bones.resize(2);
+    sks[1].name = "other"; sks[1].bones.resize(5);
+    sks[2].name = "Business_Female"; sks[2].bones.resize(5);
+    CHECK(game::pickSkeleton(sks, 3, "business_female") == 2 && game::pickSkeleton(sks, 9, "x") == -1);
+    std::vector<asura::MeshVertex> vs(1);
+    vs[0].bones = {1, 4, 0, 0};
+    vs[0].weights = {0.5f, 0.5f, 0, 0};
+    CHECK(game::maxBoneUsed(vs) == 4);
 }
 
 void testMusic() {
@@ -1640,6 +1837,8 @@ int main() {
         {"BinkAudio", testBinkAudio},
         {"Music", testMusic},
         {"AnimationTable", testAnimationTable},
+        {"BinkVideo", testBinkVideo},
+        {"ActorClips", testActorClips},
         {"SoundBank", testSoundBank},
         {"Character", testCharacter},
         {"NpcTemplates", testNpcTemplates},

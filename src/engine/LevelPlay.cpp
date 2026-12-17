@@ -6,6 +6,7 @@
 
 #include "core/FileSystem.hpp"
 #include "formats/asura/Chunks.hpp"
+#include "game/ActorClips.hpp"
 #include "game/CharacterNames.hpp"
 #include "game/WorldSpace.hpp"
 
@@ -251,14 +252,8 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
     }
     // Its skeleton: one in the same file with a bone for every index the
     // vertices use; the one named after the model if there are several.
-    std::size_t maxBone = 0;
-    for (const auto& v : m.verts)
-        for (std::size_t j = 0; j < 4; ++j)
-            if (v.weights[j] > 0) maxBone = std::max(maxBone, static_cast<std::size_t>(v.bones[j]));
-    for (const auto& sk : skeletonsIn(entry->container)) {
-        if (sk.bones.size() <= maxBone) continue;
-        if (!m.skeleton || lowerName(sk.name) == key) m.skeleton = sk;
-    }
+    const auto& skeletons = skeletonsIn(entry->container);
+    if (const int k = game::pickSkeleton(skeletons, game::maxBoneUsed(m.verts), key); k >= 0) m.skeleton = skeletons[static_cast<std::size_t>(k)];
     if (m.skeleton) {
         m.bind = game::bindPose(*m.skeleton);
         findActorClips(m, entry->container);
@@ -360,22 +355,19 @@ void AssetBrowser::spawnActors() {
                              noModel ? std::format(", {} without a model", noModel) : "");
 }
 
-// The clips a character plays, from the animation tables (ATBL) the way
-// the data links them: the model's own file holds a slave table per stance
-// naming its master set ("business_female" -> "Normal_f"); a cell is the
-// slave's clip, or the master's where the slave has "0". Files with no
-// slave (Walter, vampire_m) hold a master table themselves. Masters differ
-// in size, so a state's row is found by its clip name in column 0: "_stand"
-// (else row 0), "_walk", "_death" (else "_crumple"), "_surrender_fidget".
-// Unarmed characters use the HANDS EMPTY stance, armed ones ONE HANDED
-// WEAPON NEUTRAL when there is one. Which cell the original reads in each
-// state is not traced (ours); with no table, clips are found by name.
+// The clips a character plays: game/ActorClips, shared with the report.
 void AssetBrowser::findActorClips(ActorMesh& m, const std::filesystem::path& container) {
-    if (hcanEntries_.empty()) {
+    if (clipLibrary_.names.empty()) {
         for (const auto* e : animations_) {
             hcanEntries_.push_back(e);
-            hcanNames_.push_back(fs::toLower(animationName(*e)));
+            clipLibrary_.names.push_back(fs::toLower(animationName(*e)));
         }
+        clipLibrary_.load = [this](std::size_t i) -> std::optional<asura::Animation> {
+            if (i >= hcanEntries_.size()) return std::nullopt;
+            auto data = asura::ResourceIndex::readData(*hcanEntries_[i]);
+            if (!data) return std::nullopt;
+            try { return asura::decodeHCAN(*data); } catch (const std::exception&) { return std::nullopt; }
+        };
         for (const auto& c : index_.chunks()) {
             if (c.chunkTag != "ATBL") continue;
             if (auto data = asura::ResourceIndex::readData(c)) {
@@ -384,89 +376,16 @@ void AssetBrowser::findActorClips(ActorMesh& m, const std::filesystem::path& con
                     chunk.tag = {'A', 'T', 'B', 'L'};
                     chunk.version = c.chunkVersion;
                     chunk.payload = *data;
-                    animationTables_.push_back({lowerStem(c.container), asura::decodeATBL(chunk)});
+                    clipLibrary_.tables.push_back({lowerStem(c.container), asura::decodeATBL(chunk)});
                 } catch (const std::exception&) {}
             }
         }
     }
-    const std::size_t bones = m.skeleton->bones.size();
-    // A clip by its exact name, if it fits the skeleton.
-    auto exact = [&](const std::string& name) -> int {
-        if (name.empty() || name == "0") return -1;
-        const auto want = fs::toLower(name);
-        for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
-            if (hcanNames_[i] != want) continue;
-            auto data = asura::ResourceIndex::readData(*hcanEntries_[i]);
-            if (!data) continue;
-            try {
-                auto anim = asura::decodeHCAN(*data);
-                if (anim.tracks.size() != bones || !anim.hasKeys()) continue;
-                m.clips.push_back(std::move(anim));
-                return static_cast<int>(m.clips.size() - 1);
-            } catch (const std::exception&) {}
-        }
-        return -1;
-    };
-    const auto file = lowerStem(container);
-    auto tableIn = [&](const std::string& f, const std::string& stance, bool slave) -> const asura::AnimationTable* {
-        for (const auto& [where, t] : animationTables_)
-            if (where == f && t.stance == stance && t.slave() == slave && !t.cells.empty()) return &t;
-        return nullptr;
-    };
-    auto masterOf = [&](const std::string& set, const std::string& stance) -> const asura::AnimationTable* {
-        const auto want = fs::toLower(set);
-        for (const auto& [where, t] : animationTables_)
-            if (!t.slave() && t.stance == stance && fs::toLower(t.set) == want && !t.cells.empty()) return &t;
-        return nullptr;
-    };
-    auto resolve = [&](const std::string& stance, ActorMesh::ClipSet& out) {
-        const auto* slave = tableIn(file, stance, true);
-        const auto* master = slave ? masterOf(slave->parent, stance) : tableIn(file, stance, false);
-        if (!master) return;
-        auto cell = [&](std::uint32_t row, std::uint32_t col) -> std::string {
-            if (slave) {
-                const auto& v = slave->cell(row, col);
-                if (!v.empty() && v != "0") return v;
-            }
-            return master->cell(row, col);
-        };
-        auto rowEnding = [&](std::string_view suffix) -> int {
-            for (std::uint32_t r = 0; r < master->rows; ++r)
-                if (fs::toLower(master->cell(r, 0)).ends_with(suffix)) return static_cast<int>(r);
-            return -1;
-        };
-        auto clipFor = [&](int row) { return row < 0 ? -1 : exact(cell(static_cast<std::uint32_t>(row), 0)); };
-        int standRow = rowEnding("_stand");
-        if (standRow < 0) standRow = 0;
-        out.stand = clipFor(standRow);
-        out.walk = clipFor(rowEnding("_walk"));
-        out.death = clipFor(rowEnding("_death"));
-        if (out.death < 0) out.death = clipFor(rowEnding("_crumple"));
-        out.surrender = clipFor(rowEnding("_surrender_fidget"));
-        m.clipSource = slave ? std::format("{} (slave of {})", slave->set, slave->parent) : master->set;
-    };
-    resolve("HANDS EMPTY", m.unarmed);
-    resolve("ONE HANDED WEAPON NEUTRAL", m.armed);
-    if (m.unarmed.stand >= 0) return;
-
-    // No table fits: find clips by name among every HCAN for the skeleton.
-    auto find = [&](std::initializer_list<std::string_view> words, std::initializer_list<std::string_view> avoid = {}) -> int {
-        for (const auto word : words)
-            for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
-                const auto& n = hcanNames_[i];
-                if (n.find(word) == std::string::npos) continue;
-                bool skip = false;
-                for (const auto bad : avoid) skip = skip || n.find(bad) != std::string::npos;
-                if (skip) continue;
-                const int k = exact(n);
-                if (k >= 0) return k;
-            }
-        return -1;
-    };
-    m.unarmed.stand = find({"_stand", "idle", "fidget"}, {"hud", "crouch"});
-    m.unarmed.walk = find({"_walk", "run"}, {"hud", "crouch", "back"});
-    m.unarmed.death = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
-    m.unarmed.surrender = find({"surrender_fidget", "surrender"}, {"hud", "scared"});
+    auto found = game::findActorClips(clipLibrary_, lowerStem(container), m.skeleton->bones.size());
+    m.clips = std::move(found.clips);
+    m.unarmed = found.unarmed;
+    m.armed = found.armed;
+    m.clipSource = std::move(found.source);
 }
 
 // Writes each actor's vertices: its model turned to its yaw and posed by

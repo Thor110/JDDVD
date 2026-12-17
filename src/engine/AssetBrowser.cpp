@@ -110,8 +110,7 @@ void AssetBrowser::clearLoaded() {
     actorDraws_.clear();
     actorMeshes_.clear();
     hcanEntries_.clear();
-    hcanNames_.clear();
-    animationTables_.clear();
+    clipLibrary_ = {};
     actorInfo_.clear();
     pickups_.clear();
     actorDropped_.clear();

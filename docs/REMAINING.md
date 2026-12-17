@@ -43,7 +43,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Placement and models | done | ENTI 0x8001 → NPC template → PCChars model | |
-| Skinned animation | partial | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours) | Which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
+| Skinned animation | blocked | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours), in game/ActorClips. Characters are reported not to move in play | The report's "character animation" section shows per model the skeleton, the clips found and how far each moves the mesh; fix whatever it shows. Then: which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
 | Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
 | AI | partial | Idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
@@ -56,16 +56,17 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); Battle's level table once Battle exists |
+| Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where story and arcade levels send 0x35 (not in SMSG); menu music (no music call in the front-end code: the only front-end call is the credits page; the menus' music likely comes from the same unknown source as the levels', the sp_menu level); Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow
 
 | Item | Status | Now | Needed |
 |---|---|---|---|
-| Front end and profiles | done | | |
+| Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
-| Cutscenes (CUTS) and Bink video | missing | | Play in-engine cutscenes; Bink videos need a decoder of our own |
+| Startup movies (FMVs) | blocked | The sequence (vug, sierra, rebel) is in place and a Bink video decoder of our own is written and tested on synthetic files; it stops at the format's constant tables, so the movies are passed over | The Bink format's constant tables: 15 Huffman code tables, the run-length table, 16 run scan patterns, the DCT scan and the intra/inter dequantisation tables. Where they come from is the user's call (see the round's question) |
+| Cutscenes (CUTS) | missing | | Play in-engine cutscenes |
 | Level end and level order | missing | | Exits, next level, scoring screen |
 | Save and load | missing | Save files found | Decode the save format; write it |
 | Multiplayer | missing | Per-level music table found (FUN_00484ba0) | Modes, bots, split screen |

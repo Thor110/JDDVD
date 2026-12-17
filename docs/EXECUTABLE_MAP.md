@@ -224,3 +224,25 @@ rows of movement (stand, walk, walkback, run, runback, sprint, runleft, ...)
 and columns of clips layered on it (Fettle, throwgrenade, fidget,
 shot_torso, melee, onfire). Which row and column the code asks for in each
 state is not traced; the report lists every table's rows and columns.
+
+## Start-up: movies and the profile page
+
+- `FUN_004905a0` (update of the splash page, global `DAT_00671b74`) steps
+  through three 16-byte entries at 0x5ECBF0 (name, width, height, movie
+  flag): "vug", "sierra", "rebel", all movies. `FUN_00565ff0` plays
+  `FMVs//<name>.bik` with RAD's library and returns 1 when the file will not
+  open, 2 when a key ended it, else 0. The page compares the result with 3
+  to skip the rest, which never matches, so a key ends one movie only.
+- After the third entry, `FUN_00492820` loads the front end's levels and
+  skins and shows the title (state 0x71).
+- `FUN_00491ed0`, state 0x71: any key opens the profile page (slot 0x12, Quit
+  in place of Back) when no profile is loaded (`DAT_0061415c == 0`), else the
+  main menu. The PC path loads none before this: `FUN_004846e0`, which sets
+  it, is called from the profile page (`FUN_004941f0`, `FUN_00489c70`) and
+  from `FUN_00569670`, reached only from `FUN_00564f40` when `DAT_00614122`
+  is set.
+- Music: `FUN_004271e0` (play) is called only from the 0x35 message
+  handler, the credits page, Battle's level table and a versioned state loader
+  (`FUN_004ab960`, likely save games: it restores the track and its loop
+  flag). No front-end
+  page other than the credits starts music.

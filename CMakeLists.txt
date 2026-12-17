@@ -54,11 +54,13 @@ add_library(jddvd_core STATIC
     src/game/Character.cpp
     src/game/Actors.cpp
     src/game/Skinning.cpp
+    src/game/ActorClips.cpp
     src/game/Music.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp
     src/formats/bink/Bink.cpp
+    src/formats/bink/BinkVideo.cpp
     src/formats/image/Dds.cpp
     src/formats/image/Tga.cpp
     src/install/Installer.cpp
@@ -84,6 +86,7 @@ if(JDDVD_BUILD_GAME)
         src/frontend/UiFont.cpp
         src/frontend/Menu.cpp
         src/frontend/FrontEnd.cpp
+        src/frontend/Movie.cpp
     )
     target_link_libraries(jddvd PRIVATE jddvd_core SDL3::SDL3 jddvd_warnings)
     if(WIN32)
