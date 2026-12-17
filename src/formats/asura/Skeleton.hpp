@@ -9,15 +9,18 @@
 //   v3, v5: boneCount x {cstring boneName (pad 4), collision body (see Collision.hpp)}
 //           v5 EXACT on "credit" (816 bytes); v3 checked by `asura-tool validate`
 //
-// Report 6: the first u32 is a count of 72-byte skin records ("soft" vertices
-// weighted to up to 4 bones). When it is nonzero, the name is followed by
-//   f32 a[3], f32 b[3], 24 bytes the exporter left uninitialised (stray text),
-//   count x {u16 bone[4], f32 weight[4] (-1 = unused slot, the rest sum to 1),
-//            f32 vec[6], u16 data[12]}
-// and then the skeleton as above. 678/684 records with 27 bones fit both
-// v4 sizes exactly; v2/v3/v4/v5 all carry it.
+// Report 6/7: the first u32 is a count of skin records ("soft" vertices
+// weighted to up to 4 bones), which follow the name directly; the skeleton
+// comes after them.
+//   v4, v5: 72 bytes  {f32 vec[6], u16 data[12], u16 bone[4], f32 weight[4]}
+//   v2, v3: 160 bytes {f32 vec[6], 72 bytes ?, u32 bone[4], 16 bytes ?, f32 weight[4], 16 bytes ?}
+// weight -1 = unused slot; the used weights sum to 1. The first record's
+// unknown bytes often hold stray exporter text. Sizes fit exactly: 678/684
+// (v4) and 983 (v5) records leave the same 27-bone skeleton; 821/770 (v2)
+// records leave the same 26-bone skeleton.
 // The per-bone tail (names only, or names + bodies) is chosen by which one
-// consumes the chunk exactly; the version only sets the order tried.
+// consumes the chunk exactly; a body of size 0 means "no body". A 24-byte
+// trailer after the bodies is accepted (see Skeleton::trailer).
 
 #include "formats/asura/Collision.hpp"
 
@@ -40,18 +43,20 @@ struct Bone {
 };
 
 struct SkinRecord {
-    std::array<std::uint16_t, 4> bone{};
+    std::array<std::uint32_t, 4> bone{};
     std::array<float, 4> weight{};
     std::array<float, 6> vec{};
-    std::array<std::uint16_t, 12> data{};
 };
 
 struct Skeleton {
     std::string name;
     std::vector<Bone> bones;
-    std::array<float, 6> skinVectors{};
+    std::uint32_t skinRecordSize = 0; // 72 or 160 bytes
     std::vector<SkinRecord> skin;
     bool bodies = false; // bones carry collision bodies
+    // Two v5 skeletons ('mall_lock', 'Psi_Cage') end with a bounding box
+    // after the last body: minX, maxX, minY, maxY, minZ, maxZ (report 9).
+    std::vector<float> trailer;
 };
 
 // Throws ParseError for unsupported versions or a payload that is not

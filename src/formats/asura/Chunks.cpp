@@ -1,6 +1,7 @@
 #include "formats/asura/Chunks.hpp"
 
 #include "core/BinaryReader.hpp"
+#include "formats/asura/Resources.hpp"
 
 #include <format>
 #include <utility>
@@ -13,7 +14,8 @@ void requireTag(const Chunk& c, const char* tag) {
 }
 void requireEnd(const BinaryReader& r, const Chunk& c) {
     if (r.remaining() != 0)
-        throw ParseError(std::format("{} v{}: {} trailing bytes", c.tagString(), c.version, r.remaining()));
+        throw ParseError(std::format("{} v{}: {} trailing bytes after 0x{:X}:\n      {}", c.tagString(), c.version, r.remaining(), r.tell(),
+                                     hexPreview(c.payload.subspan(r.tell()), 160)));
 }
 std::uint32_t boundedCount(BinaryReader& r, std::size_t minEntryBytes) {
     const std::uint32_t n = r.u32();
@@ -108,6 +110,16 @@ ResourceList decodeRSFL(const Chunk& c) {
         e.b = r.u32();
         e.c = r.u32();
         out.entries.push_back(std::move(e));
+    }
+    // Some lists end in 0xDEADBEEF fill (the exporter's unused space; report 9).
+    if (r.remaining() % 4 == 0) {
+        BinaryReader probe = r;
+        bool fill = true;
+        while (fill && probe.remaining() != 0) fill = probe.u32() == 0xDEADBEEFu;
+        if (fill) {
+            out.fillBytes = r.remaining();
+            r = probe;
+        }
     }
     requireEnd(r, c);
     return out;

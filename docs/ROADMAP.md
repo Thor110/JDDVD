@@ -13,8 +13,8 @@
    on all data (148 / 811 / 321). The textured level mesh ("Env") decodes on
    all 38 levels and shows in the browser's Levels tab with baked lighting and
    a fly camera (G); E switches to the EMOD structure. Collision hulls (SHAP)
-   811/811. EMOD 38/38 and the texture mapping are confirmed. Next: the
-   remaining HSKN variants, animation (HCAN), then a real 3D renderer (SDL3 GPU) with
+   811/811. EMOD 38/38 and the texture mapping are confirmed. Skeletons
+   decode on all 469. Next: animation (HCAN), then a real 3D renderer (SDL3 GPU) with
    a depth buffer in place of the painter's sort.
 6. **Audio** — sound banks and music through SDL3 audio.
 7. **Gameplay** — player controller (movement and jumping on the fixed-step

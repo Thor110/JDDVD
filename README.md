@@ -27,7 +27,7 @@ Early groundwork. What works today:
 | Level structure (EMOD) and collision hulls (SHAP), with OBJ export | done, confirmed on game data (38/38, 811/811) |
 | AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, confirmed on game data |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
-| Skeleton decoding (HSKN), including skin records | 72/469 confirmed; the rest pending a check |
+| Skeleton decoding (HSKN), including skin records | done, confirmed on game data (469/469) |
 | Animation, music (Bink), scripting, gameplay | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format

@@ -50,7 +50,10 @@ struct ResourceListEntry {
     std::string name;
     std::uint32_t a = 0, b = 0, c = 0; // meaning unknown (size? timestamp? flag?)
 };
-struct ResourceList { std::vector<ResourceListEntry> entries; };
+struct ResourceList {
+    std::vector<ResourceListEntry> entries;
+    std::size_t fillBytes = 0; // trailing 0xDEADBEEF fill (exporter's unused space)
+};
 
 struct Glyph { float u = 0, v = 0, width = 0; };
 struct Font {

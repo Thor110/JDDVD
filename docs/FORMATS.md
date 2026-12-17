@@ -46,7 +46,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | Tag | Chunks | Files | Guess |
 |---|---|---|---|
 | `RSCF` | 8805 | 141 | **Confirmed** resource file, see below. |
-| `RSFL` | 140 | 140 | Export manifest: count, then {name (pad 4), u32, u32, u32}. Fits 136/140; not needed by the engine. |
+| `RSFL` | 140 | 140 | Export manifest: count, then {name (pad 4), u32, u32, u32}; some end in 0xDEADBEEF fill (report 9). Not needed by the engine. |
 | `TXFL` | 1004 | 131 | **Confirmed 1004/1004**: u32 count, then count × u32 texture flags |
 | `TEXT` | 1066 | 131 | **Confirmed 1066/1066**: u32 count, then count × texture name (pad 4). The names omit the `\graphics` prefix that RSCF names carry. |
 | `PTXT` / `TTXT` / `HTXT` / `LTXT` | 292 / 23 / 1 / 1 | | Text tables or texture variants (?) |
@@ -204,23 +204,28 @@ v4 is different (it starts u32 678, u32 27, then a name). The exporter left
 stray memory in some v4 records (text with a 2003 timestamp), so a decoder
 must not rely on padding there.
 
-Report 5/6 results: v2 7 OK / 10 fail, v3 0/18, v4 0/341, v5 65 OK / 28 fail.
+Report 8: v2 17/17, v3 18/18, v4 341/341, v5 91/93. The last two ('mall_lock',
+'Psi_Cage') end with a bounding box after the last body (minX, maxX, minY,
+maxY, minZ, maxZ; report 9), kept in `Skeleton::trailer`. All 469 decode.
 Worked out from report 6:
 
-- **The first u32 is a count of skin records**, not a version marker. When it
-  is nonzero, the name is followed by f32 a[3], f32 b[3], 24 uninitialised
-  bytes (stray exporter text), then `count` records of 72 bytes:
-  `{u16 bone[4], f32 weight[4] (-1 = unused; the rest sum to 1), f32 vec[6],
-  u16 data[12]}`. All 224 records in the two v4 samples pass this check, and
-  678 or 684 records leave exactly the same 1,372-byte skeleton for a
-  27-bone character (the v5 "female_psi_judge", 983 records, too). The
-  skeleton (parents, bones, names) follows.
+- **The first u32 is a count of skin records**, not a version marker. The
+  records follow the name directly, and the skeleton (parents, bones,
+  names) follows them (report 7 corrected the offsets):
+  - v4, v5: 72 bytes `{f32 vec[6], u16 data[12], u16 bone[4], f32 weight[4]}`
+  - v2, v3: 160 bytes `{f32 vec[6], 72 bytes, u32 bone[4], 16 bytes, f32 weight[4], 16 bytes}`
+
+  weight -1 marks an unused slot; the used weights sum to 1. The first
+  record's unknown bytes often hold stray exporter text. 678/684 (v4) and
+  983 (v5) records leave the same 27-bone skeleton; 821/770 (v2) records
+  leave the same 26-bone skeleton with exactly 364 bytes of names.
 - **v3 bodies use a second layout** (exact on "Bike Body", 11,064 bytes):
   `{size, 0, nv, np, nVec, arrays}`, then the bounds WITHOUT the u16 pair (7
   floats), vertices, polygons `{a, b, c, material}`, `nVec` vec3 (normals?),
   then `arrays` u16 arrays.
 - The tail (names only, or names + bodies) is chosen by which one consumes
-  the chunk exactly.
+  the chunk exactly. A body of size 0 means the bone has none ('obj_root'
+  in 'door_button').
 
 ## FONT (v2, 2916 bytes)
 

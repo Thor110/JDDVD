@@ -13,13 +13,17 @@ namespace jddvd::asura {
 
 namespace {
 
-// Reads boneCount x {name, [body]} and requires the payload to end exactly.
-void readTail(BinaryReader r, std::vector<Bone>& bones, bool bodies) {
+// Reads boneCount x {name, [body]} and requires the payload to end exactly
+// (after bodies, a 24-byte trailer is also accepted).
+void readTail(BinaryReader r, std::vector<Bone>& bones, bool bodies, std::vector<float>& trailer) {
     for (auto& b : bones) {
         b.name = r.cString(4);
         if (bodies) b.shape = readCollisionBody(r);
         else b.shape.reset();
     }
+    trailer.clear();
+    if (bodies && r.remaining() == 24)
+        while (r.remaining() != 0) trailer.push_back(r.f32());
     if (r.remaining() != 0) throw ParseError(std::format("{} bytes left after the last bone", r.remaining()));
 }
 
@@ -35,16 +39,22 @@ Skeleton decodeHSKN(std::uint32_t version, std::span<const std::byte> payload) {
         throw ParseError(std::format("HSKN: unexpected header {} / {} bones", skinCount, count));
     s.name = r.cString(4);
     if (skinCount != 0) {
-        for (auto& f : s.skinVectors) f = r.f32();
-        r.skip(24);
+        const bool wide = version <= 3;
+        s.skinRecordSize = wide ? 160 : 72;
+        const std::size_t boneAt = wide ? 96 : 48, weightAt = wide ? 128 : 56;
+        if (std::uint64_t{skinCount} * s.skinRecordSize > r.remaining())
+            throw ParseError(std::format("HSKN: {} skin records of {} bytes exceed the {} bytes left", skinCount, s.skinRecordSize,
+                                         r.remaining()));
         s.skin.resize(skinCount);
         for (std::uint32_t i = 0; i < skinCount; ++i) {
             const std::size_t at = r.tell();
             auto& k = s.skin[i];
-            for (auto& v : k.bone) v = r.u16();
-            for (auto& v : k.weight) v = r.f32();
             for (auto& v : k.vec) v = r.f32();
-            for (auto& v : k.data) v = r.u16();
+            r.seek(at + boneAt);
+            for (auto& v : k.bone) v = wide ? r.u32() : r.u16();
+            r.seek(at + weightAt);
+            for (auto& v : k.weight) v = r.f32();
+            r.seek(at + s.skinRecordSize);
             float sum = 0;
             bool ok = true;
             for (std::size_t j = 0; j < 4; ++j) {
@@ -52,10 +62,10 @@ Skeleton decodeHSKN(std::uint32_t version, std::span<const std::byte> payload) {
                 sum += k.weight[j];
                 if (k.bone[j] >= count) ok = false;
             }
-            if (!ok || std::fabs(sum - 1.0f) > 0.01f)
-                throw ParseError(std::format("HSKN: skin record {} of {} at 0x{:X} does not fit (bones {} {} {} {}, weight sum {})\n      {}",
-                                             i, skinCount, at, k.bone[0], k.bone[1], k.bone[2], k.bone[3], sum,
-                                             hexPreview(payload.subspan(at), 96)));
+            if (!ok || !(std::fabs(sum - 1.0f) <= 0.01f))
+                throw ParseError(std::format("HSKN: skin record {} of {} ({} bytes) at 0x{:X} does not fit (bones {} {} {} {}, weight sum {})\n      {}",
+                                             i, skinCount, s.skinRecordSize, at, k.bone[0], k.bone[1], k.bone[2], k.bone[3], sum,
+                                             hexPreview(payload.subspan(at), 2 * s.skinRecordSize > 192 ? 192 : 2 * s.skinRecordSize)));
         }
     }
     const std::size_t skeletonAt = r.tell();
@@ -77,7 +87,7 @@ Skeleton decodeHSKN(std::uint32_t version, std::span<const std::byte> payload) {
     std::string errors;
     for (const bool bodies : {first, !first}) {
         try {
-            readTail(r, s.bones, bodies);
+            readTail(r, s.bones, bodies, s.trailer);
             s.bodies = bodies;
             return s;
         } catch (const ParseError& e) {

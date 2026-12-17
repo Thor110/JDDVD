@@ -26,6 +26,7 @@ CollisionMesh readCollisionBody(BinaryReader& r) {
     if (size > r.remaining()) throw ParseError(std::format("collision body size {} exceeds the {} bytes left", size, r.remaining()));
     const std::size_t end = r.tell() + size;
     CollisionMesh m;
+    if (size == 0) return m; // no body (e.g. HSKN v5 'door_button' bone 'obj_root')
     m.unknown = r.u32();
     const std::uint64_t nv = r.u32();
     const std::uint64_t np = r.u32();

@@ -515,6 +515,7 @@ int cmdValidate(const stdfs::path& root) {
     std::vector<std::string> envNotes;
     std::map<std::string, int> hskn;
     std::map<int, int> bodyLayouts;
+    std::vector<std::string> hsknNotes;
 
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
@@ -532,10 +533,15 @@ int cmdValidate(const stdfs::path& root) {
                 else if (tag == "SHAP") (void)asura::decodeSHAP(c.payload);
                 else if (tag == "HSKN") {
                     auto sk = asura::decodeHSKN(c.version, c.payload);
-                    ++hskn[std::format("v{} {}{}", c.version, sk.skin.empty() ? "plain" : "with skin records",
+                    ++hskn[std::format("v{} {}{}", c.version, sk.skin.empty() ? std::string("plain") : std::format("skin x{}B", sk.skinRecordSize),
                                        sk.bodies ? ", bodies" : ", names only")];
                     for (const auto& b : sk.bones)
                         if (b.shape) ++bodyLayouts[b.shape->layout];
+                    if (!sk.trailer.empty() && hsknNotes.size() < 12) {
+                        std::string n = std::format("{} '{}' ({} bones) ends with bounds:", path.filename().string(), sk.name, sk.bones.size());
+                        for (float f : sk.trailer) n += std::format(" {:.4g}", f);
+                        hsknNotes.push_back(std::move(n));
+                    }
                 }
                 else if (tag == "RSCF") {
                     auto res = asura::parseResource(c);
@@ -611,6 +617,7 @@ int cmdValidate(const stdfs::path& root) {
     print("\n  bone collision-body layouts:");
     for (const auto& [k, n] : bodyLayouts) print(std::format("  [{}] x{}", k, n));
     print("\n");
+    for (const auto& n : hsknNotes) print("    " + n + "\n");
     for (const auto& n : envNotes) print("    " + n + "\n");
     print("other resource kinds:");
     for (const auto& [k, n] : otherKinds) print(std::format("  [{}] x{}", k, n));

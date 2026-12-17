@@ -312,6 +312,12 @@ void testChunkDecoders() {
         auto l = asura::decodeRSFL(chunkOf(store, "RSFL", 1, p));
         CHECK(l.entries.size() == 1 && l.entries[0].name == "a\\b.asr" && l.entries[0].c == 3);
     }
+    {   // RSFL ending in 0xDEADBEEF fill
+        Builder p; p.u32(1); p.raw(std::string("a\\b.asr\0", 8)); p.u32(1); p.u32(2); p.u32(3);
+        p.u32(0xDEADBEEFu); p.u32(0xDEADBEEFu);
+        auto l = asura::decodeRSFL(chunkOf(store, "RSFL", 1, p));
+        CHECK(l.entries.size() == 1 && l.fillBytes == 8);
+    }
     {   // trailing bytes must be rejected
         Builder p; p.u32(1); p.u32(7); p.u32(99);
         bool threw = false;
@@ -546,6 +552,12 @@ void testSkeleton() {
     CHECK(v2.name == "Rig" && v2.bones.size() == 2 && v2.bones[1].name == "Head" && v2.bones[1].pos[1] == 1.0f && !v2.bones[0].shape);
     auto v3 = asura::decodeHSKN(3, build(true).out);
     CHECK(v3.bones[1].shape && v3.bones[1].shape->extraArrays == 1);
+    // A 24-byte trailer after the bodies is kept as 6 floats.
+    Builder tr = build(true);
+    for (int i = 0; i < 6; ++i) putF(tr, static_cast<float>(i));
+    auto v5t = asura::decodeHSKN(5, tr.out);
+    CHECK(v5t.trailer.size() == 6 && v5t.trailer[5] == 5.0f && v5t.bodies);
+    CHECK(asura::decodeHSKN(5, build(true).out).trailer.empty());
     // The tail is chosen by fit: a v2 chunk with bodies still decodes.
     auto v2b = asura::decodeHSKN(2, build(true).out);
     CHECK(v2b.bodies && !v3.skin.size());
@@ -555,23 +567,39 @@ void testSkeleton() {
     try { (void)asura::decodeHSKN(2, bad.out); } catch (const ParseError&) { threw = true; }
     CHECK(threw);
 
-    // Skin records: count in the first u32, then 2 vec3, 24 junk bytes, 72-byte records.
-    Builder k;
-    k.u32(2); k.u32(2);
-    k.raw(std::string("Coat\0\0\0\0", 8));
-    for (int i = 0; i < 6; ++i) putF(k, 0.5f);
-    k.raw(std::string(24, 'x'));
-    for (int rec = 0; rec < 2; ++rec) {
-        putU16(k, 1); putU16(k, 0); putU16(k, 0x3A34); putU16(k, 0x3538);
-        putF(k, 2.0f / 3); putF(k, 1.0f / 3); putF(k, -1); putF(k, -1);
-        for (int i = 0; i < 6; ++i) putF(k, 0.1f);
-        for (int i = 0; i < 12; ++i) putU16(k, static_cast<std::uint16_t>(i));
-    }
-    k.u32(0); k.u32(0);
-    for (int b2 = 0; b2 < 2; ++b2) { for (int i = 0; i < 6; ++i) putF(k, 0); putF(k, 1); }
-    k.raw(std::string("Root\0\0\0\0Hip\0", 12));
+    // Skin records: count in the first u32; records follow the name directly.
+    auto skinned = [](bool wide) {
+        Builder k;
+        k.u32(2); k.u32(2);
+        k.raw(std::string("Coat\0\0\0\0", 8));
+        for (int rec = 0; rec < 2; ++rec) {
+            for (int i = 0; i < 6; ++i) putF(k, 0.1f);
+            if (wide) {
+                k.raw(std::string(72, 'x'));
+                k.u32(1); k.u32(0); k.u32(20); k.u32(5);
+                k.raw(std::string(16, '\0'));
+            } else {
+                k.raw(std::string(24, 'x'));
+                putU16(k, 1); putU16(k, 0); putU16(k, 0x3A34); putU16(k, 0x3538);
+            }
+            putF(k, 2.0f / 3); putF(k, 1.0f / 3); putF(k, -1); putF(k, -1);
+            if (wide) k.raw(std::string(16, '\0'));
+        }
+        k.u32(0); k.u32(0);
+        for (int b2 = 0; b2 < 2; ++b2) { for (int i = 0; i < 6; ++i) putF(k, 0); putF(k, 1); }
+        k.raw(std::string("Root\0\0\0\0Hip\0", 12));
+        return k;
+    };
+    auto sk2 = asura::decodeHSKN(2, skinned(true).out);
+    CHECK(sk2.skinRecordSize == 160 && sk2.skin.size() == 2 && sk2.skin[1].bone[0] == 1 && sk2.bones[1].name == "Hip");
+    auto k = skinned(false);
     auto sk = asura::decodeHSKN(4, k.out);
-    CHECK(sk.skin.size() == 2 && sk.skin[1].bone[0] == 1 && sk.bones[1].name == "Hip" && !sk.bodies);
+    CHECK(sk.skinRecordSize == 72 && sk.skin.size() == 2 && sk.skin[1].bone[0] == 1 && sk.bones[1].name == "Hip" && !sk.bodies);
+    // A body of size 0 is an empty body.
+    Builder e;
+    e.u32(0);
+    BinaryReader er(e.out);
+    CHECK(asura::readCollisionBody(er).vertices.empty() && er.remaining() == 0);
 }
 
 void testCollisionLayoutV3() {
