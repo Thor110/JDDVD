@@ -706,16 +706,190 @@ void deepSamples(const stdfs::path& root, const std::vector<std::string>& tagsWa
     });
 }
 
-// HCAN: whole small animations, and the start of the key data of larger ones.
+// HCAN key data hypotheses, scored on every animation that decodes.
+// Report 10 showed the bones' position counts are always 1 or equal to the
+// rotation count, so keys probably share one time track; sizes fit
+// 6 bytes per rotation key (u32 rotation + u16 time?) and 12 per position key.
+namespace hcan {
+
+float s10(std::uint32_t x) { return static_cast<float>((x & 512u) ? static_cast<int>(x) - 1024 : static_cast<int>(x)); }
+
+using Quat = std::array<float, 4>;
+using Unpack = bool (*)(std::uint32_t, Quat&);
+
+bool xyzSigned(std::uint32_t v, Quat& q) { // x, y, z signed 10-bit / 511, w derived (positive)
+    q = {s10(v & 1023u) / 511.0f, s10((v >> 10) & 1023u) / 511.0f, s10((v >> 20) & 1023u) / 511.0f, 0};
+    const float s = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    if (s > 1.0001f) return false;
+    q[3] = std::sqrt(std::max(0.0f, 1 - s));
+    return true;
+}
+bool xyzSignedW31(std::uint32_t v, Quat& q) { // as above, bit 31 = sign of w
+    if (!xyzSigned(v, q)) return false;
+    if (v >> 31) q[3] = -q[3];
+    return true;
+}
+bool smallestThreeTop(std::uint32_t v, Quat& q) { // 3 x signed 10-bit * (1/sqrt2) / 511, bits 30-31 = omitted component
+    const float k = 0.70710678f / 511.0f;
+    float c[3] = {s10(v & 1023u) * k, s10((v >> 10) & 1023u) * k, s10((v >> 20) & 1023u) * k};
+    const float s = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+    if (s > 1.0001f) return false;
+    const std::uint32_t idx = v >> 30;
+    for (std::uint32_t i = 0, j = 0; i < 4; ++i) q[i] = i == idx ? std::sqrt(std::max(0.0f, 1 - s)) : c[j++];
+    return true;
+}
+bool smallestThreeLow(std::uint32_t v, Quat& q) { // bits 0-1 = omitted component, then 3 x signed 10-bit
+    return smallestThreeTop((v >> 2) | ((v & 3u) << 30), q);
+}
+bool nineBit(std::uint32_t v, Quat& q) { // 3 x offset 9-bit at bit 2 * (1/sqrt2), w derived
+    const float k = 0.70710678f;
+    q = {static_cast<float>((v >> 2) & 511u) / 511.0f * 2 - 1, static_cast<float>((v >> 11) & 511u) / 511.0f * 2 - 1,
+         static_cast<float>((v >> 20) & 511u) / 511.0f * 2 - 1, 0};
+    for (int i = 0; i < 3; ++i) q[static_cast<std::size_t>(i)] *= k;
+    const float s = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    if (s > 1.0001f) return false;
+    q[3] = std::sqrt(std::max(0.0f, 1 - s));
+    return true;
+}
+
+struct Packing { const char* name; Unpack fn; };
+constexpr Packing kPackings[] = {
+    {"xyz s10, w+", xyzSigned}, {"xyz s10, w sign b31", xyzSignedW31}, {"smallest-3 idx b30", smallestThreeTop},
+    {"smallest-3 idx b0", smallestThreeLow}, {"9-bit at b2", nineBit},
+};
+
+// Where the rotation words and times sit, for key k of R rotation keys.
+struct Layout { const char* name; };
+constexpr Layout kLayouts[] = {{"[u32 rot x R][u16 time x R]"}, {"[u16 time x R][u32 rot x R]"},
+                               {"{u32 rot, u16 time} x R"}, {"{u16 time, u32 rot} x R"}};
+
+bool keyAt(const asura::Animation& a, int layout, std::size_t k, std::uint32_t& word, std::uint16_t& time) {
+    const std::size_t R = a.rotKeys;
+    std::size_t wo = 0, to = 0;
+    switch (layout) {
+        case 0: wo = 4 * k; to = 4 * R + 2 * k; break;
+        case 1: to = 2 * k; wo = 2 * R + 4 * k; break;
+        case 2: wo = 6 * k; to = 6 * k + 4; break;
+        default: to = 6 * k; wo = 6 * k + 2; break;
+    }
+    if (wo + 4 > a.data.size() || to + 2 > a.data.size()) return false;
+    std::memcpy(&word, a.data.data() + wo, 4);
+    std::memcpy(&time, a.data.data() + to, 2);
+    return true;
+}
+
+} // namespace hcan
+
+void animationHypotheses(const stdfs::path& root) {
+    std::vector<asura::Animation> anims;
+    std::map<std::string, int> failures;
+    int failDumps = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "HCAN") continue;
+            try {
+                auto an = asura::decodeHCAN(c.payload);
+                if (an.dataFits(6, 12, 12)) anims.push_back(std::move(an));
+                else ++failures["key data does not fit 6/12/12"];
+            } catch (const std::exception& ex) {
+                ++failures["bone table"];
+                if (failDumps++ < 3) {
+                    print(std::format("--- HCAN failing [{} bytes] {}: {}\n", c.payload.size(), path.filename().string(), ex.what()));
+                    hexBlock(c.payload, 512);
+                }
+            }
+        }
+    });
+    print(std::format("{} animations fit 6/12/12;", anims.size()));
+    for (const auto& [k, n] : failures) print(std::format("  {}: {}", k, n));
+    print("\n");
+    // Times: per bone, do the times start at 0 and rise strictly?
+    for (int layout = 0; layout < 4; ++layout) {
+        std::size_t bones = 0, rising = 0, startZero = 0;
+        std::uint32_t maxTime = 0;
+        double ratio = 0;
+        std::size_t ratioN = 0;
+        for (const auto& a : anims) {
+            std::uint32_t animMax = 0;
+            for (const auto& t : a.tracks) {
+                if (t.rotCount < 2) continue;
+                ++bones;
+                bool ok = true;
+                std::uint16_t prev = 0;
+                for (std::uint32_t k = 0; k < t.rotCount; ++k) {
+                    std::uint32_t w;
+                    std::uint16_t tm;
+                    if (!hcan::keyAt(a, layout, t.rotStart + k, w, tm)) { ok = false; break; }
+                    if (k == 0 && tm == 0) ++startZero;
+                    if (k > 0 && tm <= prev) ok = false;
+                    prev = tm;
+                    animMax = std::max<std::uint32_t>(animMax, tm);
+                }
+                if (ok) ++rising;
+            }
+            maxTime = std::max(maxTime, animMax);
+            if (a.duration > 0 && animMax > 0) { ratio += static_cast<double>(animMax) / a.duration; ++ratioN; }
+        }
+        print(std::format("  times {}: {} of {} multi-key bones rise, {} start at 0, max {}, mean max/duration {:.2f}\n",
+                          hcan::kLayouts[layout].name, rising, bones, startZero, maxTime, ratioN ? ratio / static_cast<double>(ratioN) : 0.0));
+    }
+    // Rotations: mean 1 - |dot| between neighbouring keys of a bone (small = smooth).
+    for (int layout = 0; layout < 4; ++layout) {
+        std::string line = std::format("  rotations {}:", hcan::kLayouts[layout].name);
+        for (const auto& pk : hcan::kPackings) {
+            double sum = 0;
+            std::size_t pairs = 0, invalid = 0;
+            for (const auto& a : anims)
+                for (const auto& t : a.tracks) {
+                    hcan::Quat prev{};
+                    bool have = false;
+                    for (std::uint32_t k = 0; k < t.rotCount; ++k) {
+                        std::uint32_t w;
+                        std::uint16_t tm;
+                        hcan::Quat q;
+                        if (!hcan::keyAt(a, layout, t.rotStart + k, w, tm)) break;
+                        if (!pk.fn(w, q)) { ++invalid; have = false; continue; }
+                        if (have) {
+                            const float d = prev[0] * q[0] + prev[1] * q[1] + prev[2] * q[2] + prev[3] * q[3];
+                            sum += 1 - std::fabs(d);
+                            ++pairs;
+                        }
+                        prev = q;
+                        have = true;
+                    }
+                }
+            line += std::format("  [{}] {:.4f} ({} invalid)", pk.name, pairs ? sum / static_cast<double>(pairs) : 0.0, invalid);
+        }
+        print(line + "\n");
+    }
+    // Positions after the rotation keys (6*R bytes in): are they plausible floats?
+    std::size_t finite = 0, total = 0;
+    float maxAbs = 0;
+    for (const auto& a : anims)
+        for (std::size_t k = 0; k < a.posKeys * 3; ++k) {
+            float f;
+            const std::size_t o = 6 * static_cast<std::size_t>(a.rotKeys) + 4 * k;
+            if (o + 4 > a.data.size()) break;
+            std::memcpy(&f, a.data.data() + o, 4);
+            ++total;
+            if (std::isfinite(f) && std::fabs(f) < 1000) { ++finite; maxAbs = std::max(maxAbs, std::fabs(f)); }
+        }
+    print(std::format("  positions as f32 x3 after the rotation keys: {} of {} plausible, max |value| {:.4g}\n", finite, total, maxAbs));
+}
+
+// HCAN: whole small animations with several keys, and the start of the key data of larger ones.
 void animationSamples(const stdfs::path& root) {
     int small = 0, large = 0;
+    std::set<std::pair<std::uint32_t, std::uint32_t>> seen;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
             if (c.tagString() != "HCAN") continue;
             asura::Animation an;
             try { an = asura::decodeHCAN(c.payload); } catch (const std::exception&) { continue; }
-            const bool isSmall = c.payload.size() <= 512;
-            if (isSmall ? small >= 6 : large >= 3) continue;
+            if (an.rotKeys < 2) continue;                                  // skip single-pose animations
+            if (!seen.insert({an.rotKeys, an.posKeys}).second) continue;  // one per key-count signature
+            const bool isSmall = an.data.size() <= 640;
+            if (isSmall ? small >= 8 : large >= 2) continue;
             (isSmall ? small : large)++;
             print(std::format("--- HCAN '{}' [{} bytes] {}: {} bones, {:.4g}s, a {:.4g}, turn {:.4g}, keys {}/{}, extra {}, data at 0x{:X} ({} bytes)\n",
                               an.name, c.payload.size(), path.filename().string(), an.tracks.size(), an.duration, an.blend, an.turn,
@@ -724,7 +898,7 @@ void animationSamples(const stdfs::path& root) {
             for (std::size_t i = 0; i < an.tracks.size() && i < 40; ++i)
                 counts += std::format(" {}/{}", an.tracks[i].rotCount, an.tracks[i].posCount);
             print(counts + "\n");
-            hexBlock(std::span<const std::byte>(an.data), isSmall ? an.data.size() : 1536);
+            hexBlock(std::span<const std::byte>(an.data), isSmall ? an.data.size() : 4096);
         }
     });
 }
@@ -955,6 +1129,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("resources: types, extensions, samples of unknown types", [&] { resourceSamples(root); });
     guarded("level structure: EMOD and field statistics", [&] { levelStats(root); });
     guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
+    guarded("animations: HCAN key data hypotheses", [&] { animationHypotheses(root); });
     guarded("animations: HCAN key data", [&] { animationSamples(root); });
     guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {

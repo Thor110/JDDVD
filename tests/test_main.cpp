@@ -19,6 +19,7 @@
 #include "install/Installer.hpp"
 
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -637,6 +638,30 @@ void testAnimation() {
     bool threw = false;
     try { (void)asura::decodeHCAN(build(5).out); } catch (const ParseError&) { threw = true; }
     CHECK(threw);
+
+    // Keys: [u32 rotation x R][u16 time x R][vec3 position x P]; a bone with
+    // rotCount 0 carries a 28-byte constant pose and takes no keys.
+    Builder k;
+    k.u32(3); putF(k, 2.0f); putF(k, 0); putF(k, 0); k.u32(3); k.u32(1); k.u32(0);
+    k.raw(std::string("Wave\0\0\0\0", 8));
+    k.u32(1); k.u32(0); k.u32(1); k.u32(0);        // bone 0: 1 rotation, 1 position
+    k.u32(0); k.raw(std::string(28, '\x11'));      // bone 1: constant pose
+    k.u32(2); k.u32(1); k.u32(0); k.u32(1);        // bone 2: 2 rotations, no position
+    const std::uint32_t identity = (255u << 2) | (255u << 11) | (255u << 20);
+    k.u32(identity); k.u32(identity); k.u32(identity);
+    putU16(k, 0); putU16(k, 0); putU16(k, 65535);
+    putF(k, 1); putF(k, 2); putF(k, 3);
+    auto an = asura::decodeHCAN(k.out);
+    CHECK(an.tracks[1].rotCount == 0 && an.tracks[1].constantPose[0] == std::byte{0x11} && an.tracks[2].rotStart == 1);
+    CHECK(an.hasKeys() && an.times[2] == 65535 && an.positions[0][2] == 3.0f);
+    asura::Quat q;
+    asura::Vec3 pos;
+    bool hasPos = false;
+    CHECK(an.sample(0, 1.0f, q, pos, hasPos) && hasPos && pos[1] == 2.0f && q[3] > 0.999f);
+    CHECK(!an.sample(1, 1.0f, q, pos, hasPos));
+    CHECK(an.sample(2, 1.0f, q, pos, hasPos) && !hasPos);
+    const auto u = asura::unpackRotation(identity);
+    CHECK(std::fabs(u[0]) < 0.01f && u[3] > 0.999f);
 }
 
 void testSound() {

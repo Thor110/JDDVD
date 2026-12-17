@@ -42,8 +42,10 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
     std::sort(textures_.begin(), textures_.end(), byName);
     std::sort(sounds_.begin(), sounds_.end(), byName);
     std::sort(models_.begin(), models_.end(), byName);
-    for (const auto& c : index.chunks())
+    for (const auto& c : index.chunks()) {
         if (c.chunkTag == "EMOD") levels_.push_back(&c);
+        if (c.chunkTag == "HCAN") animations_.push_back(&c);
+    }
     std::sort(levels_.begin(), levels_.end(), byName);
     loadCurrent();
 }
@@ -59,6 +61,7 @@ const std::vector<const asura::ResourceEntry*>& AssetBrowser::list() const {
         case Mode::Textures: return textures_;
         case Mode::Sounds: return sounds_;
         case Mode::Models: return models_;
+        case Mode::Animations: return animations_;
         case Mode::Levels: break;
     }
     return levels_;
@@ -118,6 +121,10 @@ void AssetBrowser::loadCurrent() {
         }
         if (mode_ == Mode::Levels) {
             loadLevel(*e);
+            return;
+        }
+        if (mode_ == Mode::Animations) {
+            loadAnimation(*e);
             return;
         }
         mesh_ = asura::decodeMesh(e->id, *data);
@@ -400,12 +407,14 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
         case SDLK_TAB:
             setMode(mode_ == Mode::Textures ? Mode::Sounds
                     : mode_ == Mode::Sounds ? Mode::Models
-                    : mode_ == Mode::Models ? Mode::Levels : Mode::Textures);
+                    : mode_ == Mode::Models ? Mode::Levels
+                    : mode_ == Mode::Levels ? Mode::Animations : Mode::Textures);
             break;
         case SDLK_1: setMode(Mode::Textures); break;
         case SDLK_2: setMode(Mode::Sounds); break;
         case SDLK_3: setMode(Mode::Models); break;
         case SDLK_4: setMode(Mode::Levels); break;
+        case SDLK_5: setMode(Mode::Animations); break;
         case SDLK_EQUALS: case SDLK_KP_PLUS: zoom_ = std::min(zoom_ * 1.25f, 64.0f); break;
         case SDLK_MINUS: case SDLK_KP_MINUS: zoom_ = std::max(zoom_ / 1.25f, 0.05f); break;
         case SDLK_W: if (!fly_) pitch_ = std::max(pitch_ - 0.1f, -1.55f); break;
@@ -422,6 +431,7 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
             break;
         case SDLK_B:
             if (mode_ == Mode::Levels) lighting_ = (lighting_ + 1) % 3;
+            if (mode_ == Mode::Animations) showBind_ = !showBind_;
             break;
         case SDLK_H:
             if (mode_ == Mode::Levels) {
@@ -430,7 +440,12 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
                 else stopAmbience();
             }
             break;
-        case SDLK_SPACE: if (mode_ == Mode::Sounds) playCurrent(); break;
+        case SDLK_SPACE:
+            if (mode_ == Mode::Sounds) playCurrent();
+            if (mode_ == Mode::Animations) animPlay_ = !animPlay_;
+            break;
+        case SDLK_PERIOD: if (mode_ == Mode::Animations && anim_) { animPlay_ = false; animTime_ = std::min(anim_->duration, animTime_ + 1.0f / 30); } break;
+        case SDLK_COMMA: if (mode_ == Mode::Animations && anim_) { animPlay_ = false; animTime_ = std::max(0.0f, animTime_ - 1.0f / 30); } break;
         case SDLK_T: useTexture_ = !useTexture_; break;
         case SDLK_E:
             if (mode_ == Mode::Levels) { showStructure_ = !showStructure_; loadCurrent(); }
@@ -613,14 +628,16 @@ void AssetBrowser::render(float w, float h) {
     h -= 12; // room for the key-hint line at the bottom
     if (mode_ == Mode::Textures) renderTexture(w, h, top);
     else if (mode_ == Mode::Models || mode_ == Mode::Levels) renderModel(w, h, top);
+    else if (mode_ == Mode::Animations) renderSkeleton(w, h, top);
     if (mode_ == Mode::Levels && ambience_) updateAmbience();
 
     // Mode bar: [1] Textures  [2] Sounds  [3] Models, the active one highlighted.
-    const std::array<std::pair<Mode, std::string>, 4> tabs{{
+    const std::array<std::pair<Mode, std::string>, 5> tabs{{
         {Mode::Textures, std::format("1 Textures ({})", textures_.size())},
         {Mode::Sounds, std::format("2 Sounds ({})", sounds_.size())},
         {Mode::Models, std::format("3 Models ({})", models_.size())},
         {Mode::Levels, std::format("4 Levels ({})", levels_.size())},
+        {Mode::Animations, std::format("5 Anims ({})", animations_.size())},
     }};
     float x = 4;
     for (const auto& [m, label] : tabs) {
@@ -634,7 +651,7 @@ void AssetBrowser::render(float w, float h) {
         x += tw + 4;
     }
     SDL_SetRenderDrawColor(renderer_, 230, 230, 230, 255);
-    SDL_RenderDebugText(renderer_, x + 4, 4, "Tab/1-4 switch");
+    SDL_RenderDebugText(renderer_, x + 4, 4, "Tab/1-5");
 
     const auto& items = list();
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
@@ -642,6 +659,7 @@ void AssetBrowser::render(float w, float h) {
                        : mode_ == Mode::Levels
                            ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  H sound  B light  E/T/M as orbit"
                                    : "  G fly  H sound  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
+                       : mode_ == Mode::Animations ? "  Space play/pause  ,/. step  B bind pose  R spin  WASD turn  +/- zoom"
                            : "";
     if (items.empty()) {
         SDL_RenderDebugText(renderer_, 8, 20, "none found in this category");
@@ -680,7 +698,139 @@ void AssetBrowser::render(float w, float h) {
             SDL_RenderDebugText(renderer_, 8, 60, snd.c_str());
         }
     }
+    if (mode_ == Mode::Animations) SDL_RenderDebugText(renderer_, 8, 44, animInfo_.c_str());
     if (!status_.empty()) SDL_RenderDebugText(renderer_, 8, h - 12, status_.c_str());
+}
+
+namespace {
+
+using asura::Quat;
+using asura::Vec3;
+
+Quat qmul(const Quat& a, const Quat& b) {
+    return {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+}
+
+Vec3 qrot(const Quat& q, const Vec3& v) {
+    // v + 2w (q x v) + 2 q x (q x v)
+    const Vec3 u{q[0], q[1], q[2]};
+    const Vec3 t{2 * (u[1] * v[2] - u[2] * v[1]), 2 * (u[2] * v[0] - u[0] * v[2]), 2 * (u[0] * v[1] - u[1] * v[0])};
+    return {v[0] + q[3] * t[0] + (u[1] * t[2] - u[2] * t[1]), v[1] + q[3] * t[1] + (u[2] * t[0] - u[0] * t[2]),
+            v[2] + q[3] * t[2] + (u[0] * t[1] - u[1] * t[0])};
+}
+
+} // namespace
+
+void AssetBrowser::loadAnimation(const asura::ResourceEntry& entry) {
+    auto data = asura::ResourceIndex::readData(entry);
+    if (!data) { status_ = "read failed"; return; }
+    anim_ = asura::decodeHCAN(*data);
+    animTime_ = 0;
+    animPlay_ = true;
+    animTicks_ = 0;
+    // The skeleton: same file, same bone count; prefer one whose name starts the
+    // animation's name ("Walter" for "Walter_Walk").
+    const auto animName = fs::toLower(anim_->name);
+    std::size_t bestScore = 0;
+    for (const auto* c : index_.chunksIn(entry.container, "HSKN")) {
+        try {
+            auto bytes = asura::ResourceIndex::readData(*c);
+            if (!bytes) continue;
+            auto sk = asura::decodeHSKN(c->chunkVersion, *bytes);
+            if (sk.bones.size() != anim_->tracks.size()) continue;
+            const auto skName = fs::toLower(sk.name);
+            const std::size_t score = 1 + (animName.rfind(skName, 0) == 0 ? skName.size() : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                animSkeleton_ = std::move(sk);
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    animInfo_ = std::format("'{}': {} bones, {:.3g}s, {}/{} keys, {} extra{}  |  {}", anim_->name, anim_->tracks.size(), anim_->duration,
+                            anim_->rotKeys, anim_->posKeys, anim_->extraCount, anim_->hasKeys() ? "" : " (key data not decoded)",
+                            animSkeleton_ ? std::format("skeleton '{}'", animSkeleton_->name)
+                                          : std::format("no {}-bone skeleton in this file", anim_->tracks.size()));
+    // Frame the bind pose.
+    if (animSkeleton_) {
+        positions_.clear();
+        std::vector<Quat> rot(animSkeleton_->bones.size());
+        std::vector<Vec3> pos(animSkeleton_->bones.size());
+        for (std::size_t i = 0; i < animSkeleton_->bones.size(); ++i) {
+            const auto& b = animSkeleton_->bones[i];
+            if (i == 0 || b.parent >= i) { rot[i] = b.rot; pos[i] = b.pos; }
+            else {
+                rot[i] = qmul(rot[b.parent], b.rot);
+                const auto off = qrot(rot[b.parent], b.pos);
+                pos[i] = {pos[b.parent][0] + off[0], pos[b.parent][1] + off[1], pos[b.parent][2] + off[2]};
+            }
+            positions_.push_back(pos[i]);
+        }
+        frameGeometry();
+        radius_ *= 1.6f; // room for the motion
+        positions_.clear();
+    }
+}
+
+void AssetBrowser::renderSkeleton(float w, float h, float top) {
+    if (!anim_ || !animSkeleton_) return;
+    const Uint64 now = SDL_GetTicks();
+    if (animTicks_ && animPlay_ && anim_->duration > 0) {
+        animTime_ += static_cast<float>(now - animTicks_) / 1000.0f;
+        if (animTime_ > anim_->duration) animTime_ = std::fmod(animTime_, anim_->duration);
+    }
+    animTicks_ = now;
+    if (spin_) yaw_ += 0.01f;
+
+    const auto& bones = animSkeleton_->bones;
+    std::vector<Quat> rot(bones.size());
+    std::vector<Vec3> pos(bones.size());
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        Quat lr = bones[i].rot;
+        Vec3 lp = bones[i].pos;
+        if (!showBind_) {
+            Quat q;
+            Vec3 p;
+            bool hasPos = false;
+            if (anim_->sample(i, animTime_, q, p, hasPos)) {
+                lr = q;
+                if (hasPos) lp = p;
+            }
+        }
+        const auto parent = bones[i].parent;
+        if (i == 0 || parent >= i) { rot[i] = lr; pos[i] = lp; continue; }
+        rot[i] = qmul(rot[parent], lr);
+        const auto off = qrot(rot[parent], lp);
+        pos[i] = {pos[parent][0] + off[0], pos[parent][1] + off[1], pos[parent][2] + off[2]};
+    }
+
+    const float cy = std::cos(yaw_), sy = std::sin(yaw_), cp = std::cos(pitch_), sp = std::sin(pitch_);
+    const float areaH = h - top - 16;
+    const float scale = std::min(w, areaH) * 0.45f * zoom_ / radius_;
+    const float ox = w / 2, oy = top + areaH / 2;
+    auto project = [&](const Vec3& p) {
+        float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
+        if (zUp_) { const float t = y; y = z; z = -t; }
+        const float rx = x * cy + z * sy, rz = -x * sy + z * cy;
+        const float ry = y * cp - rz * sp;
+        return SDL_FPoint{ox + rx * scale, oy - ry * scale};
+    };
+    SDL_SetRenderDrawColor(renderer_, 120, 200, 255, 255);
+    for (std::size_t i = 1; i < bones.size(); ++i) {
+        const auto parent = bones[i].parent;
+        if (parent >= i) continue;
+        const auto a = project(pos[parent]), b = project(pos[i]);
+        SDL_RenderLine(renderer_, a.x, a.y, b.x, b.y);
+    }
+    SDL_SetRenderDrawColor(renderer_, 255, 220, 0, 255);
+    for (const auto& p : pos) {
+        const auto q = project(p);
+        const SDL_FRect box{q.x - 2, q.y - 2, 4, 4};
+        SDL_RenderFillRect(renderer_, &box);
+    }
+    const auto t = std::format("t {:.2f}/{:.2f}s{}{}", animTime_, anim_->duration, animPlay_ ? "" : "  paused", showBind_ ? "  BIND POSE" : "");
+    SDL_RenderDebugText(renderer_, 8, top + 4, t.c_str());
 }
 
 } // namespace jddvd

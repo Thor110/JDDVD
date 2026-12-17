@@ -28,8 +28,8 @@ Early groundwork. What works today:
 | AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, confirmed on game data |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
 | Skeleton decoding (HSKN), including skin records | done, confirmed on game data (469/469) |
-| Level ambience: sound emitters (PHON) played through a multi-voice SDL3 mixer | done, pending a check on game data |
-| Animation (HCAN): header and bone tracks | done; key data being worked out |
+| Level ambience: sound emitters (PHON) played through a multi-voice SDL3 mixer | done, confirmed on game data (1,220 emitters) |
+| Animation (HCAN): bone tracks, key times and positions; rotations provisional. Played on skeletons in the browser | 1801/1801 tables; rotation packing pending a check |
 | Music (Bink), scripting, gameplay | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
@@ -99,7 +99,7 @@ installs should use the same Asura data, but a disc is never required.
 For now this opens a placeholder test scene that exercises the input and
 timing code (A/D move, Space jump). Other modes:
 
-- `--browse [textures|sounds|models|levels]` steps through every texture,
+- `--browse [textures|sounds|models|levels|animations]` steps through every texture,
   sound, model and level in your game data. It opens on Textures unless you
   name a category. Press Tab, or 1 to 4, to switch category; the bar at the
   top shows which one is active. Left/Right step, Up/Down move by 10,
@@ -112,6 +112,9 @@ timing code (A/D move, Space jump). Other modes:
   emitters (yellow markers), louder as the camera gets closer. G switches to a fly camera: W/S/A/D
   move, Space/C up and down, I/J/K/L look, Shift for speed; G again returns
   to orbiting. Esc quits.
+- Animations (tab 5) play an animation on the skeleton with the same bone
+  count from the same file, as lines between joints. Space pauses, `,`/`.`
+  step, B shows the bind pose.
 - `--keys <keys>` presses those keys once at start, e.g.
   `jddvd --browse levels --keys g --screenshot fly.bmp`.
 - `--screenshot <file.bmp>` saves the 10th frame and quits, so you can send a

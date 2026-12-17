@@ -3,7 +3,9 @@
 // sounds, meshes and level structure (EMOD). It exercises the resource index, DDS decoding, audio
 // output and mesh decoding against the real data.
 
+#include "formats/asura/Animation.hpp"
 #include "formats/asura/Collision.hpp"
+#include "formats/asura/Skeleton.hpp"
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
@@ -25,7 +27,7 @@ namespace jddvd {
 
 class AssetBrowser {
 public:
-    enum class Mode { Textures, Sounds, Models, Levels };
+    enum class Mode { Textures, Sounds, Models, Levels, Animations };
 
     AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& index);
     ~AssetBrowser();
@@ -52,7 +54,7 @@ private:
 
     SDL_Renderer* renderer_;
     const asura::ResourceIndex& index_;
-    std::vector<const asura::ResourceEntry*> textures_, sounds_, models_, levels_;
+    std::vector<const asura::ResourceEntry*> textures_, sounds_, models_, levels_, animations_;
     std::unordered_map<std::string, const asura::ResourceEntry*> textureByStem_;
     Mode mode_ = Mode::Textures;
     long long cursor_ = 0;
@@ -108,6 +110,17 @@ private:
     std::vector<int> emitterVoices_;
     bool ambience_ = false;
     std::string soundInfo_;
+
+    // Animations: an HCAN played on the skeleton (HSKN) with the same bone
+    // count from the same file, drawn as lines between joints.
+    void loadAnimation(const asura::ResourceEntry& entry);
+    void renderSkeleton(float w, float h, float top);
+    std::optional<asura::Animation> anim_;
+    std::optional<asura::Skeleton> animSkeleton_;
+    std::string animInfo_;
+    float animTime_ = 0.0f;
+    bool animPlay_ = true, showBind_ = false;
+    Uint64 animTicks_ = 0;
 };
 
 } // namespace jddvd

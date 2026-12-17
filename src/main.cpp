@@ -21,7 +21,7 @@ void usage() {
               "  --data <dir>       use game data from this folder\n"
               "  --install <dir>    import game data from a game folder or disc you own, then exit\n"
               "  --view <file>      show a .dds/.tga image (texture viewer)\n"
-              "  --browse [textures|sounds|models|levels]\n"
+              "  --browse [textures|sounds|models|levels|animations]\n"
               "                     browse the textures, sounds, models and level structure in the game data\n"
               "                     (Tab or 1-4 switch between them)\n"
               "  --no-vsync         uncap the render rate (simulation stays at 60 Hz)\n"
@@ -73,6 +73,7 @@ int main(int argc, char* argv[]) {
                 else if (next == "sounds") { browseMode = jddvd::AssetBrowser::Mode::Sounds; ++i; }
                 else if (next == "models") { browseMode = jddvd::AssetBrowser::Mode::Models; ++i; }
                 else if (next == "levels") { browseMode = jddvd::AssetBrowser::Mode::Levels; ++i; }
+                else if (next == "animations") { browseMode = jddvd::AssetBrowser::Mode::Animations; ++i; }
             }
         }
         else if (arg == "--no-vsync") config.vsync = false;

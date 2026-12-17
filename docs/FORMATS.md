@@ -288,8 +288,7 @@ too, so audio playback depends on this.
 
 ### Animation (HCAN v1) — `src/formats/asura/Animation.cpp`
 
-Header and bone table confirmed on the report-9 samples (the starts are
-running sums of the counts, and the counts add up to the header totals):
+Confirmed on all 1,801 chunks (reports 9-11) except where marked:
 
 ```
 u32 boneCount               = the skeleton's (31 for "Walter_Walk")
@@ -299,14 +298,26 @@ f32 turn                    0, pi/2, pi, 3pi/2 (turn animations?)
 u32 rotKeyCount, posKeyCount
 u32 extraCount              0..11 (2 in a walk cycle: footsteps?)
 cstring name (pad 4)
-boneCount x {u32 rotCount, rotStart, posCount, posStart}
-key data
+boneCount x entry:
+  u32 rotCount
+  rotCount > 0: u32 rotStart, posCount, posStart     running sums of the counts
+  rotCount = 0: 28 bytes, a constant pose for the bone (layout open)
+u32 rotation[rotKeyCount]   packed (see below)
+u16 time[rotKeyCount]       0..65535 = 0..duration; rises within each bone
+f32 position[posKeyCount][3]
+extraCount x 12 bytes       open
 ```
 
-The key data's layout is open. Sizes suggest 6-byte rotation keys, 12-byte
-position keys and 12-byte extras ("Standard_Rest_Anim": 1 + 1 keys in 18
-bytes); `asura-tool validate` tries every combination on all 1,801 chunks
-and the report dumps the key data.
+Report 11: with this layout the times start at 0 and rise in 6,325 of 6,325
+multi-key bones, and 139,640 of 139,815 position values are plausible. A
+bone's position count is 1 (constant) or equal to its rotation count (the
+keys share the time track).
+
+The rotation packing is NOT confirmed. The smoothest raw split is three
+9-bit fields at bits 2, 11 and 20; read as x, y, z in +-1/sqrt(2) with w
+derived, the walk cycle has no invalid keys but a few large jumps, so bits
+0-1 and 29-31 probably matter. The browser's Animations tab (5) plays an
+animation on the matching skeleton with this packing, as a check by eye.
 
 ### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
 
