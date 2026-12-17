@@ -327,6 +327,14 @@ Animations tab cycles them with K, and the report section "rotation packing
 against skeleton rest poses" ranks every encoding, sign bit, scale and
 component order by how well single-key (still) bones match the skeleton's
 rest rotation.
+Report 15: none of the four browser packings is right (all four walk
+screenshots are tangled; at best 5% of single-key bones match the rest
+pose). Its one printed sample pairs the word A0080400 with a rest rotation
+of exactly (0, 1, 0, 0); all three fields of that word sit at their zero
+points, which fits a "drop the largest component" packing with an index in
+bits 30-31, but that packing is much rougher on the walk (mean 1-|dot|
+0.08, worst 1.0), so it is not settled. The report now prints 400 samples
+and the "Walter" skeleton for an offline search.
 
 ### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
 

@@ -901,7 +901,37 @@ void animationHypotheses(const stdfs::path& root) {
 // single rotation key holds still for the whole animation, so in most cases
 // its key should decode to the skeleton's rest rotation for that bone.
 // Searches field encodings, sign bits, scales, component order and conjugate.
+// The skeleton named `name` (case-insensitive), bone by bone: parent, rest
+// rotation and position, to check the animation rotations against.
+void skeletonDump(const stdfs::path& root, const std::string& name) {
+    bool done = false;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        if (done) return;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "HSKN") continue;
+            try {
+                auto sk = asura::decodeHSKN(c.version, c.payload);
+                std::string n = sk.name;
+                for (auto& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (n != name) continue;
+                print(std::format("--- HSKN v{} '{}' in {}: {} bones (rotation x y z w | position)\n", c.version, sk.name, path.filename().string(),
+                                  sk.bones.size()));
+                for (std::size_t i = 0; i < sk.bones.size(); ++i) {
+                    const auto& b = sk.bones[i];
+                    print(std::format("  {:2} parent {:3}  {:+.4f} {:+.4f} {:+.4f} {:+.4f} | {:+.4f} {:+.4f} {:+.4f}  {}\n", i, b.parent, b.rot[0], b.rot[1],
+                                      b.rot[2], b.rot[3], b.pos[0], b.pos[1], b.pos[2], b.name));
+                }
+                done = true;
+                return;
+            } catch (const std::exception&) {
+            }
+        }
+    });
+    if (!done) print(std::format("no skeleton named '{}'\n", name));
+}
+
 void rotationVsBind(const stdfs::path& root) {
+    skeletonDump(root, "walter");
     struct Sample { std::uint32_t word; std::array<float, 4> bind; std::string where; };
     std::vector<Sample> single;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
@@ -940,7 +970,9 @@ void rotationVsBind(const stdfs::path& root) {
     print(std::format("{} single-key bones matched to a skeleton; {} key pairs for smoothness\n", single.size(), pairs.size()));
     if (single.empty()) return;
     print("  samples (word, skeleton rest rotation x y z w):\n");
-    for (std::size_t i = 0; i < single.size() && i < 60; i += 1 + single.size() / 60)
+    // Spread over the whole set (report 15 printed only the first by mistake).
+    const std::size_t step = std::max<std::size_t>(1, single.size() / 400);
+    for (std::size_t i = 0, shown = 0; i < single.size() && shown < 400; i += step, ++shown)
         print(std::format("    {:08X}  {:+.4f} {:+.4f} {:+.4f} {:+.4f}  {}\n", single[i].word, single[i].bind[0], single[i].bind[1], single[i].bind[2],
                           single[i].bind[3], single[i].where));
 
