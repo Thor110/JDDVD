@@ -60,7 +60,9 @@ public:
     // de-duplicated), named "<container> <TAG>", in file order. Level meshes
     // (RSCF type 0 id 0, "Env") are listed here too with chunkTag "Env",
     // because every level has one with the same name. So are sound mappings
-    // (RSCF type 5, "Sound Mappings"), with chunkTag "SMAP".
+    // (RSCF type 5, "Sound Mappings"), with chunkTag "SMAP", and every type 3
+    // sound, duplicates included, with chunkTag "SND3" and its own name and id
+    // (sound ids are per container: report 19).
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
     static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB"};
     // Chunks of `tag` from the same container as `e`, in file order.

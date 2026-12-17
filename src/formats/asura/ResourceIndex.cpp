@@ -55,6 +55,13 @@ void ResourceIndex::build(const std::filesystem::path& root) {
         e.memory = std::move(memory);
         chunks_.push_back(std::move(e));
     };
+    // Every type 3 sound, duplicates included: their ids are per container.
+    auto addSound = [&](const ResourceEntry& r) {
+        addChunk(r.container, "SND3", 0, r.dataOffset, r.dataSize, r.memory);
+        chunks_.back().name = r.name;
+        chunks_.back().type = r.type;
+        chunks_.back().id = r.id;
+    };
 
     for (const auto& path : files) {
         std::ifstream in(path, std::ios::binary);
@@ -86,6 +93,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     e.memory = memory;
                     if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, memory);
                     if (e.type == 5) addChunk(path, "SMAP", 0, e.dataOffset, e.dataSize, memory);
+                    if (e.type == 3) addSound(e);
                     add(std::move(e));
                 }
             } catch (const std::exception& err) {
@@ -128,6 +136,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     if (e.dataOffset + e.dataSize > pos + size) throw ParseError("data overruns chunk");
                     if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, nullptr);
                     if (e.type == 5) addChunk(path, "SMAP", 0, e.dataOffset, e.dataSize, nullptr);
+                    if (e.type == 3) addSound(e);
                     add(std::move(e));
                 } catch (const ParseError& err) {
                     errors_.push_back(std::format("{}: RSCF at 0x{:X}: {}", path.filename().string(), pos, err.what()));

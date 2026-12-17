@@ -23,9 +23,13 @@
    Sounds tab; confirmed on all 64 game files (report 17). Speech ids
    resolve to the WAVs in `Sounds/en_gmsnd.asr`, and level sounds resolve
    through the per-level sound mappings (`SoundBank`); speech confirmed on
-   all 1,391 ids (report 18). Next: what the mapping ids refer to, the MRVB
-   table, and which music each level plays (no data file names the music,
-   so it is probably chosen by the executable or by script).
+   all 1,391 ids (report 18). Mapping ids are type 3 sound ids, MRVB and
+   esfx are per level object, and the executable holds an action and a
+   tension music list (report 19). Level ambience plays on 36 of 38 levels
+   (report 21), and esfx (debris points per level object) is decoded
+   (report 22). The audio data is done; what remains needs gameplay: a music
+   player that switches between the sets by mood, reverb per room (MRVB),
+   speech triggered by scripts and AI.
 7. **Gameplay** — player controller (movement and jumping on the fixed-step
    loop), weapons, AI, scripting and triggers. Use the original executable as a
    behaviour reference: disassemble with Ghidra and document the findings in

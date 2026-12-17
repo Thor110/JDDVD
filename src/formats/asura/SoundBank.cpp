@@ -13,6 +13,8 @@ std::string locationKey(const ResourceEntry& e) {
 } // namespace
 
 void SoundBank::build(const ResourceIndex& index) {
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "SND3") addSound(c);
     for (const auto& e : index.entries()) {
         if (e.type != 0 || e.id != 3) continue;
         auto data = ResourceIndex::readData(e);
@@ -51,7 +53,17 @@ void SoundBank::addSpeechList(const ResourceEntry& list, std::span<const SpeechE
     }
 }
 
-void SoundBank::setLevel(std::span<const SoundName> names, std::span<const SoundMapping> mappings) {
+void SoundBank::addSound(const ResourceEntry& sound) {
+    const auto key = std::make_pair(sound.container.generic_string(), sound.id);
+    if (byContainer_.contains(key)) return;
+    sounds_.push_back(sound);
+    sounds_.back().chunkTag.clear(); // a plain resource again
+    byContainer_[key] = sounds_.size() - 1;
+    anywhere_.emplace(sound.id, sounds_.size() - 1);
+}
+
+void SoundBank::setLevel(const std::filesystem::path& container, std::span<const SoundName> names, std::span<const SoundMapping> mappings) {
+    level_ = container.generic_string();
     levelNames_.clear();
     mappings_.clear();
     for (const auto& n : names) levelNames_[n.id] = n.path;
@@ -68,11 +80,19 @@ const ResourceEntry* SoundBank::speech(std::uint32_t id) const {
     return it == speech_.end() ? nullptr : &it->second;
 }
 
-const ResourceEntry* SoundBank::sound(const ResourceIndex& index, std::uint32_t id) const {
+const ResourceEntry* SoundBank::sound(std::uint32_t id) const {
     id = mapped(id);
+    if (auto it = byContainer_.find(std::make_pair(level_, id)); it != byContainer_.end()) return &sounds_[it->second];
+    if (auto it = anywhere_.find(id); it != anywhere_.end()) return &sounds_[it->second];
+    return nullptr;
+}
+
+const ResourceEntry* SoundBank::ambience(const ResourceIndex& index, std::uint32_t id) const {
     if (auto it = levelNames_.find(id); it != levelNames_.end())
         if (const auto* e = index.find(it->second)) return e;
-    return speech(id);
+    // Levels without SNDN names (24 of 38): the id is the level's own type 3 sound id.
+    if (auto it = byContainer_.find(std::make_pair(level_, id)); it != byContainer_.end()) return &sounds_[it->second];
+    return nullptr;
 }
 
 std::uint32_t SoundBank::speechIdOf(const ResourceEntry& e) const {

@@ -44,6 +44,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <optional>
 #include <span>
 #include <cstdint>
 
@@ -1025,7 +1026,7 @@ void audioReport(const stdfs::path& root) {
         print(std::format("    {} -> {}\n", ids[i], bank.speech(ids[i])->name));
 
     // --- Sound mappings per level, each id resolved against the level's SNDN and the speech ids.
-    print("\nsound mappings resolved (sndn = the level's SNDN path, speech = speech resource):\n");
+    print(std::format("\nsound mappings resolved against type 3 sound ids ({} distinct; the level's own first):\n", bank.soundIdCount()));
     for (const auto& m : index.chunks()) {
         if (m.chunkTag != "SMAP") continue;
         auto data = asura::ResourceIndex::readData(m);
@@ -1034,9 +1035,11 @@ void audioReport(const stdfs::path& root) {
         for (const auto* c : index.chunksIn(m.container, "SNDN"))
             if (auto d = asura::ResourceIndex::readData(*c))
                 try { for (auto& n : asura::decodeSNDN(*d)) names[n.id] = n.path; } catch (const std::exception&) {}
+        bank.setLevel(m.container, {}, {});
         auto describe = [&](std::uint32_t id) {
+            if (const auto* s = bank.sound(id))
+                return std::format("{} {}{}", id, s->name, s->container == m.container ? "" : " (from " + s->container.filename().string() + ")");
             if (auto it = names.find(id); it != names.end()) return std::format("{} sndn:{}", id, it->second);
-            if (const auto* s = bank.speech(id)) return std::format("{} speech:{}", id, s->name);
             return std::format("{} ?", id);
         };
         try {
@@ -1047,10 +1050,55 @@ void audioReport(const stdfs::path& root) {
         }
     }
 
+    // --- Ambient emitters (PHON) per level: does each id name an SNDN entry, the level's own type 3 sound, or neither?
+    print("\nambient emitters per level: emitters, SNDN names, ids found in SNDN / as the level's own type 3 sound / neither:\n");
+    {
+        std::set<stdfs::path> levels;
+        for (const auto& c : index.chunks()) if (c.chunkTag == "PHON") levels.insert(c.container);
+        for (const auto& level : levels) {
+            std::vector<asura::SoundName> names;
+            std::vector<asura::SoundEmitter> emitters;
+            for (const auto* c : index.chunksIn(level, "SNDN"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try { for (auto& n : asura::decodeSNDN(*d)) names.push_back(n); } catch (const std::exception&) {}
+            for (const auto* c : index.chunksIn(level, "PHON"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try { for (auto& e : asura::decodePHON(*d)) emitters.push_back(e); } catch (const std::exception&) {}
+            std::set<std::uint32_t> sndn;
+            for (const auto& n : names) sndn.insert(n.id);
+            bank.setLevel(level, {}, {});
+            std::size_t inSndn = 0, inOwn = 0, neither = 0, both = 0;
+            std::set<std::uint32_t> missing;
+            for (const auto& e : emitters) {
+                const bool a = sndn.contains(e.soundId), b = bank.sound(e.soundId) && bank.sound(e.soundId)->container == level;
+                inSndn += a; inOwn += b; both += a && b;
+                if (!a && !b) { ++neither; missing.insert(e.soundId); }
+            }
+            std::string l = std::format("  {}: {} emitters, {} names; {} / {} / {} (both {})", level.filename().string(), emitters.size(), names.size(), inSndn, inOwn,
+                                        neither, both);
+            if (!missing.empty()) {
+                l += "; missing ids:";
+                int k = 0;
+                for (auto id : missing) {
+                    if (k++ == 8) { l += " ..."; break; }
+                    const auto* any = bank.sound(id);
+                    l += any ? std::format(" {} (elsewhere: {} in {})", id, any->name, any->container.filename().string()) : std::format(" {}", id);
+                }
+                l += "; level's own sound ids:";
+                int shownIds = 0;
+                for (const auto& c : index.chunks())
+                    if (c.chunkTag == "SND3" && c.container == level && shownIds++ < 12) l += std::format(" {}", c.id);
+                if (shownIds == 0) l += " none";
+            }
+            if (!emitters.empty() && names.empty() && inOwn) {
+                const auto* s0 = bank.sound(emitters.front().soundId);
+                if (s0) l += std::format("; e.g. {} -> {}", emitters.front().soundId, s0->name);
+            }
+            print(l + "\n");
+        }
+    }
+
     // --- esfx (environment effect), MRVB, every RSCF id (for the mapping ids), and music names.
-    std::vector<std::string> stems; // Bink file names without extension, lower case
-    for (const auto& b : biks) stems.push_back(fs::toLower(b.stem().string()));
-    std::map<std::string, std::map<std::string, std::set<std::string>>> stemHits; // stem -> string -> where
+    // Music and video names in the loose files (the executable), in file order.
+    std::vector<std::string> musicStrings;
     auto scanStrings = [&](std::span<const std::byte> bytes, const std::string& where) {
         const auto* p = reinterpret_cast<const char*>(bytes.data());
         const std::size_t n = bytes.size();
@@ -1060,79 +1108,119 @@ void audioReport(const stdfs::path& root) {
             if (j - i >= 4 && j - i <= 160) {
                 const std::string s(p + i, j - i);
                 const auto low = fs::toLower(s);
-                bool hit = low.find(".bik") != std::string::npos || low.find("music") != std::string::npos;
-                if (hit) {
-                    auto& m = stemHits["(.bik or music)"];
-                    if (m.size() < 60 || m.contains(s)) m[s].insert(where);
-                }
-                for (const auto& st : stems)
-                    if (low.find(st) != std::string::npos) {
-                        auto& m = stemHits[st];
-                        if (m.size() < 8 || m.contains(s)) m[s].insert(where);
+                for (const char* key : {".bik", "music", "action\\", "tension\\", "cutscene", "fmv"})
+                    if (low.find(key) != std::string::npos) {
+                        if (musicStrings.size() < 200) musicStrings.push_back(std::format("{} @0x{:X}: \"{}\"", where, i, s));
+                        break;
                     }
             }
             i = j + 1;
         }
     };
     std::map<std::string, std::pair<int, std::string>> shortForms;
-    std::map<std::uint32_t, std::set<std::string>> rscfIds; // id -> "type T name"
     std::map<std::uint32_t, std::uint32_t> type3Count;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto where = path.filename().string();
-        bool longMrvb = false;
+        std::optional<asura::Emod> emod;
+        for (const auto& c : a.chunks)
+            if (c.tagString() == "EMOD") try { emod = asura::decodeEMOD(c.payload); } catch (const std::exception&) {}
         for (const auto& c : a.chunks) {
             const auto tag = c.tagString();
-            scanStrings(c.payload, std::format("{} v{} in {}", tag, c.version, where));
             try {
                 if (tag == "RSCF") {
                     auto res = asura::parseResource(c);
                     if (!res.resource) continue;
                     const auto& r = *res.resource;
-                    auto& names = rscfIds[r.unknown];
-                    if (names.size() < 3) names.insert(std::format("type {} {}", r.type, r.name));
                     if (r.type == 3) ++type3Count[r.unknown];
                 } else if (tag == "esfx") {
                     const auto fx = asura::decodeEnvEffect(c.version, c.payload);
-                    if (fx.points.empty() && fx.extras.empty()) {
+                    if (fx.points.empty() && fx.objectRanges.empty()) {
                         auto& e = shortForms[std::format("esfx v{}: type {} size {:.3g} colour {:.3g} {:.3g} {:.3g} param {:.3g}", c.version, fx.type, fx.size,
                                                          fx.colour[0], fx.colour[1], fx.colour[2], fx.param)];
                         if (e.first++ == 0) e.second = where;
                         continue;
                     }
                     std::array<float, 4> lo{1e30f, 1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f, -1e30f};
-                    std::map<float, int> ys;
-                    for (const auto& p : fx.points) {
+                    for (const auto& p : fx.points)
                         for (int k = 0; k < 4; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
-                        ++ys[std::round(p[1] * 100) / 100];
+                    print(std::format("\nesfx v{} in {}: type {} size {:.3g} colour {:.3g} {:.3g} {:.3g} param {:.3g}; {} points, {} object ranges (EMOD objects: {})\n",
+                                      c.version, where, fx.type, fx.size, fx.colour[0], fx.colour[1], fx.colour[2], fx.param, fx.points.size(),
+                                      fx.objectRanges.size(), emod ? std::to_string(emod->objects.size()) : std::string("no EMOD")));
+                    print(std::format("  x {:.2f}..{:.2f}  y {:.2f}..{:.2f}  z {:.2f}..{:.2f}  w {:.4g}..{:.4g}\n", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3]));
+                    // Ranges [first, end): valid? Which object boxes hold each range's points?
+                    std::vector<std::array<float, 6>> boxes, localBoxes;
+                    if (emod)
+                        for (const auto& o : emod->objects) {
+                            std::array<float, 6> box{1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f}, local = box;
+                            for (const auto& v : o.mesh.vertices)
+                                for (int k = 0; k < 3; ++k) {
+                                    box[2 * k] = std::min(box[2 * k], v[k] + o.pivot[k]);
+                                    box[2 * k + 1] = std::max(box[2 * k + 1], v[k] + o.pivot[k]);
+                                    local[2 * k] = std::min(local[2 * k], v[k]);
+                                    local[2 * k + 1] = std::max(local[2 * k + 1], v[k]);
+                                }
+                            boxes.push_back(box);
+                            localBoxes.push_back(local);
+                        }
+                    auto inside = [](const std::array<float, 6>& box, const std::array<float, 4>& p, float slack) {
+                        for (int k = 0; k < 3; ++k)
+                            if (p[k] < box[2 * k] - slack || p[k] > box[2 * k + 1] + slack) return false;
+                        return true;
+                    };
+                    std::size_t valid = 0, empty = 0, covered = 0, inOwn = 0, inOwnLocal = 0, inAny = 0, falls = 0;
+                    for (std::size_t i = 0; i < fx.objectRanges.size(); ++i) {
+                        const auto [first, end] = fx.objectRanges[i];
+                        if (i && first < fx.objectRanges[i - 1][0]) ++falls;
+                        if (first > end || end > fx.points.size()) continue;
+                        ++valid;
+                        if (first == end) ++empty;
+                        covered += end - first;
+                        for (auto j = first; j < end; ++j) {
+                            if (i < boxes.size() && inside(boxes[i], fx.points[j], 0.5f)) ++inOwn;
+                            if (i < boxes.size() && inside(localBoxes[i], fx.points[j], 0.5f)) ++inOwnLocal;
+                        }
                     }
-                    print(std::format("\nesfx v{} in {}: type {} size {:.3g} colour {:.3g} {:.3g} {:.3g} param {:.3g}; {} points, {} extras\n", c.version, where,
-                                      fx.type, fx.size, fx.colour[0], fx.colour[1], fx.colour[2], fx.param, fx.points.size(), fx.extras.size()));
-                    print(std::format("  x {:.2f}..{:.2f}  y {:.2f}..{:.2f}  z {:.2f}..{:.2f}  w {:.4g}..{:.4g}; {} distinct y values\n", lo[0], hi[0], lo[1],
-                                      hi[1], lo[2], hi[2], lo[3], hi[3], ys.size()));
-                    // Extras: are they {start, count} runs over the points?
-                    std::uint64_t sumB = 0;
-                    std::uint32_t maxA = 0, maxB = 0;
-                    bool running = true;
-                    for (std::size_t i = 0; i < fx.extras.size(); ++i) {
-                        const auto [x, y] = fx.extras[i];
-                        if (x != sumB) running = false;
-                        sumB += y;
-                        maxA = std::max(maxA, x);
-                        maxB = std::max(maxB, y);
+                    std::size_t floorOf = 0; // points with an object box whose floor (min y) is within 0.1 below/above the point
+                    for (const auto& p : fx.points) {
+                        bool any = false, floor = false;
+                        for (const auto& b : boxes)
+                            if (inside(b, p, 0.05f)) { any = true; if (std::fabs(b[2] - p[1]) < 0.1f || std::fabs(b[3] - p[1]) < 0.1f) floor = true; }
+                        inAny += any;
+                        floorOf += floor;
                     }
-                    print(std::format("  extras: max first {} max second {} sum of second {} (points {}); first = running sum of second: {}\n", maxA, maxB,
-                                      sumB, fx.points.size(), running ? "yes" : "no"));
-                    for (std::size_t i = 0; i < fx.extras.size() && i < 240; i += 12) {
-                        std::string l = std::format("  {:4}:", i);
-                        for (std::size_t k = i; k < fx.extras.size() && k < i + 12; ++k) l += std::format(" {}/{}", mixedWord(fx.extras[k][0]), mixedWord(fx.extras[k][1]));
-                        print(l + "\n");
-                    }
-                    for (std::size_t i = 0; i < fx.points.size() && i < 24; i += 3) {
-                        std::string l = "  pts:";
-                        for (std::size_t k = i; k < fx.points.size() && k < i + 3; ++k)
-                            l += std::format("  ({:.2f} {:.2f} {:.2f} {:.4g})", fx.points[k][0], fx.points[k][1], fx.points[k][2], fx.points[k][3]);
-                        print(l + "\n");
-                    }
+                    print(std::format("  ranges: {} valid ({} empty), first falls {} times, points covered {} of {}\n", valid, empty, falls, covered, fx.points.size()));
+                    print(std::format("  points in their range's object box: {} (world) / {} (object-local); inside any object box: {}; at a box's top or bottom: {}\n",
+                                      inOwn, inOwnLocal, inAny, floorOf));
+                    // The table as stored: start[N] then end[N] (report 22). Score the decoded reading
+                    // against the others tried, by the share of points inside the object they are given to.
+                    std::vector<std::uint32_t> flat;
+                    for (const auto& r : fx.objectRanges) flat.push_back(r[0]);
+                    for (const auto& r : fx.objectRanges) flat.push_back(r[1]);
+                    auto score = [&](auto&& rangeOf, std::size_t objects) {
+                        std::size_t given = 0, in = 0;
+                        for (std::size_t k = 0; k < objects && k < boxes.size(); ++k) {
+                            const auto [first, end] = rangeOf(k);
+                            if (first >= end || end > fx.points.size()) continue;
+                            for (auto j = first; j < end; ++j) { ++given; in += inside(boxes[k], fx.points[j], 0.05f); }
+                        }
+                        return std::format("{} of {} points inside", in, given);
+                    };
+                    const std::size_t n = fx.objectRanges.size();
+                    print("  readings (object k gets points ...):\n");
+                    print("    start[k], end[k] (decoded):           " + score([&](std::size_t k) { return std::pair<std::uint32_t, std::uint32_t>{flat[k], flat[n + k]}; }, n) + "\n");
+                    print("    flat offsets, [w[k], w[k+1]), k < N:   " + score([&](std::size_t k) { return std::pair<std::uint32_t, std::uint32_t>{flat[k], flat[k + 1]}; }, n) + "\n");
+                    print("    flat offsets, [w[N+k], w[N+k+1]):      " + score([&](std::size_t k) {
+                              return k + 1 < n ? std::pair<std::uint32_t, std::uint32_t>{flat[n + k], flat[n + k + 1]} : std::pair<std::uint32_t, std::uint32_t>{0, 0}; }, n) + "\n");
+                    // Where the flat list falls, with its neighbours.
+                    for (std::size_t k = 1; k < flat.size(); ++k)
+                        if (flat[k] < flat[k - 1]) {
+                            std::string l = std::format("    falls at word {} (N = {}):", k, n);
+                            for (std::size_t j = k >= 4 ? k - 4 : 0; j < flat.size() && j < k + 5; ++j) l += std::format(" {}", flat[j]);
+                            print(l + "\n");
+                        }
+                    std::string tail = "    last 12 words:";
+                    for (std::size_t j = flat.size() >= 12 ? flat.size() - 12 : 0; j < flat.size(); ++j) tail += std::format(" {}", flat[j]);
+                    print(tail + "\n");
                 } else if (tag == "MRVB") {
                     const auto w = asura::decodeMRVB(c.payload);
                     if (w.size() <= 2) {
@@ -1142,58 +1230,36 @@ void audioReport(const stdfs::path& root) {
                         if (e.first++ == 0) e.second = where;
                         continue;
                     }
-                    longMrvb = true;
                     std::map<std::int32_t, int> hist;
                     for (std::size_t i = 2; i < w.size(); ++i) ++hist[static_cast<std::int32_t>(w[i])];
                     std::string h;
                     for (const auto& [v, n] : hist) h += std::format(" {}:{}", v, n);
-                    print(std::format("\nMRVB v{} in {}: {} words, first {} second {}, value counts{}\n", c.version, where, w.size(), w[0], w[1], h));
-                    std::string row;
-                    for (std::size_t i = 2; i < w.size(); ++i) {
-                        const auto v = static_cast<std::int32_t>(w[i]);
-                        row += v < 0 ? "." : std::to_string(v);
-                        if ((i - 2) % 64 == 63 || i + 1 == w.size()) { print("  " + row + "\n"); row.clear(); }
+                    print(std::format("\nMRVB v{} in {}: count {} second {} (EMOD objects: {}), value counts{}\n", c.version, where, w[0], w[1],
+                                      emod ? std::to_string(emod->objects.size()) : std::string("no EMOD"), h));
+                    if (emod && emod->objects.size() + 2 == w.size()) {
+                        std::map<std::int32_t, std::vector<std::string>> byValue;
+                        for (std::size_t i = 0; i < emod->objects.size(); ++i) {
+                            const auto v = static_cast<std::int32_t>(w[i + 2]);
+                            if (v >= 0) byValue[v].push_back(std::format("{}:{}", i, emod->objects[i].name));
+                        }
+                        for (const auto& [v, objs] : byValue) {
+                            std::string l = std::format("  value {}:", v);
+                            for (std::size_t k = 0; k < objs.size() && k < 16; ++k) l += " " + objs[k];
+                            if (objs.size() > 16) l += std::format(" +{} more", objs.size() - 16);
+                            print(l + "\n");
+                        }
                     }
                 }
             } catch (const std::exception& ex) {
                 print(std::format("  {} {}: {}\n", where, tag, ex.what()));
             }
         }
-        if (longMrvb) {
-            // Every chunk of that level with its first word: which one counts 535 things?
-            print(std::format("  chunks in {} (tag vN bytes first-word), RSCF counted:\n", where));
-            std::string l;
-            int rscf = 0;
-            for (const auto& c : a.chunks) {
-                if (c.tagString() == "RSCF") { ++rscf; continue; }
-                std::uint32_t first = 0;
-                if (c.payload.size() >= 4) std::memcpy(&first, c.payload.data(), 4);
-                l += std::format(" {}v{}:{}:{}", c.tagString(), c.version, c.payload.size(), first);
-                if (l.size() > 150) { print("   " + l + "\n"); l.clear(); }
-            }
-            if (!l.empty()) print("   " + l + "\n");
-            print(std::format("   RSCF x{}\n", rscf));
-        }
     });
     print("\nesfx / MRVB short forms:\n");
     for (const auto& [k, v] : shortForms) print(std::format("  {}  x{} (e.g. {})\n", k, v.first, v.second));
 
-    // The sound mapping ids against every RSCF id (all types, all containers).
-    std::set<std::uint32_t> mappingIds;
-    for (const auto& m : index.chunks()) {
-        if (m.chunkTag != "SMAP") continue;
-        if (auto d = asura::ResourceIndex::readData(m))
-            try { for (const auto& x : asura::decodeSoundMappings(*d)) { mappingIds.insert(x.from); mappingIds.insert(x.to); } } catch (const std::exception&) {}
-    }
     if (!type3Count.empty())
         print(std::format("\ntype 3 (sound) resource ids: {} distinct, {}..{}\n", type3Count.size(), type3Count.begin()->first, type3Count.rbegin()->first));
-    print(std::format("sound mapping ids against RSCF ids: {} distinct ids\n", mappingIds.size()));
-    for (auto id : mappingIds) {
-        std::string l = std::format("  {}:", id);
-        if (auto it = rscfIds.find(id); it != rscfIds.end()) for (const auto& n : it->second) l += "  " + n;
-        else l += "  (no RSCF with this id)";
-        print(l + "\n");
-    }
 
     // Loose files that are not Asura containers or Bink (the executable, ini files, ...).
     for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
@@ -1203,16 +1269,8 @@ void audioReport(const stdfs::path& root) {
         if (asura::detect(prefix) != asura::ContainerKind::Unknown) continue;
         if (auto raw = fs::readFile(it->path())) scanStrings(*raw, stdfs::relative(it->path(), root, ec).generic_string());
     }
-    print(std::format("\nstrings naming a Bink file (by its name without .bik), or mentioning .bik or music; up to 8 strings per name:\n"));
-    for (const auto& [stem, strings] : stemHits) {
-        print(std::format("  {}:\n", stem));
-        for (const auto& [s, where] : strings) {
-            std::string w;
-            int k = 0;
-            for (const auto& x : where) { if (k++ == 3) { w += std::format(" +{} more", where.size() - 3); break; } w += (k > 1 ? "; " : "") + x; }
-            print(std::format("    \"{}\"  [{}]\n", s, w));
-        }
-    }
+    print(std::format("\nmusic and video strings in loose files, in file order ({}):\n", musicStrings.size()));
+    for (const auto& m : musicStrings) print("  " + m + "\n");
 }
 
 // HCAN: whole small animations with several keys, and the start of the key data of larger ones.

@@ -90,14 +90,16 @@ EnvEffect decodeEnvEffect(std::uint32_t version, std::span<const std::byte> payl
     for (auto& c : e.colour) c = r.f32();
     e.param = r.f32();
     if (r.remaining() == 0) return e;
-    const std::uint64_t points = r.u32(), extras = r.u32();
-    if (points * 16 + extras * 8 != r.remaining())
-        throw ParseError(std::format("esfx: {} points and {} extras need {} bytes, {} left", points, extras, points * 16 + extras * 8, r.remaining()));
+    const std::uint64_t points = r.u32(), objects = r.u32();
+    if (points * 16 + objects * 8 != r.remaining())
+        throw ParseError(std::format("esfx: {} points and {} objects need {} bytes, {} left", points, objects, points * 16 + objects * 8, r.remaining()));
     e.points.resize(points);
     for (auto& p : e.points)
         for (auto& f : p) f = r.f32();
-    e.extras.resize(extras);
-    for (auto& x : e.extras) x = {r.u32(), r.u32()};
+    // All the start offsets, then all the end offsets (report 22).
+    e.objectRanges.resize(objects);
+    for (auto& x : e.objectRanges) x[0] = r.u32();
+    for (auto& x : e.objectRanges) x[1] = r.u32();
     return e;
 }
 

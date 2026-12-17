@@ -774,12 +774,13 @@ void testSound() {
     f3.u32(6);
     for (float v : {0.045f, 0.7f, 0.5f, 0.3f, 10.0f}) putF(f3, v);
     CHECK(asura::decodeEnvEffect(3, f3.out).points.empty());
-    f3.u32(2); f3.u32(1);
+    f3.u32(2); f3.u32(2);
     for (int i = 0; i < 8; ++i) putF(f3, static_cast<float>(i));
-    f3.u32(0); f3.u32(2);
+    f3.u32(0); f3.u32(1); // starts
+    f3.u32(1); f3.u32(2); // ends
     const auto fx = asura::decodeEnvEffect(3, f3.out);
-    CHECK(fx.type == 6 && fx.colour[1] == 0.5f && fx.param == 10.0f && fx.points.size() == 2 && fx.points[1][3] == 7.0f && fx.extras.size() == 1 &&
-          fx.extras[0][1] == 2);
+    CHECK(fx.type == 6 && fx.colour[1] == 0.5f && fx.param == 10.0f && fx.points.size() == 2 && fx.points[1][3] == 7.0f && fx.objectRanges.size() == 2 &&
+          fx.objectRanges[0][0] == 0 && fx.objectRanges[0][1] == 1 && fx.objectRanges[1][0] == 1 && fx.objectRanges[1][1] == 2);
     f3.u32(0);
     bool badFx = false;
     try { (void)asura::decodeEnvEffect(3, f3.out); } catch (const ParseError&) { badFx = true; }
@@ -845,16 +846,34 @@ void testSoundBank() {
     auto data = s ? asura::ResourceIndex::readData(*s) : std::nullopt;
     CHECK(data && data->size() == 16 && std::memcmp(data->data(), "RIFF", 4) == 0);
     CHECK(s && bank.speechIdOf(*s) == 10007);
-    // Level mappings redirect once; unknown ids resolve to null.
-    const std::vector<asura::SoundMapping> maps = {{6149, 10006}, {10006, 10007}};
-    bank.setLevel({}, maps);
+    // Type 3 sound ids: the level's own container first, then anywhere; mappings redirect once.
+    auto snd = [](const char* container, std::uint32_t id, std::uint64_t offset) {
+        asura::ResourceEntry e;
+        e.type = 3; e.id = id; e.container = container; e.dataOffset = offset; e.chunkTag = "SND3";
+        return e;
+    };
+    bank.addSound(snd("envs/a.pc", 4, 100));
+    bank.addSound(snd("envs/b.pc", 4, 200));
+    bank.addSound(snd("envs/a.pc", 6107, 300));
+    bank.addSound(snd("envs/b.pc", 6149, 400));
+    CHECK(bank.soundIdCount() == 3);
+    const std::vector<asura::SoundMapping> maps = {{6149, 6107}, {6107, 4}};
+    bank.setLevel("envs/b.pc", {}, maps);
+    CHECK(bank.mapped(6149) == 6107 && bank.mapped(1) == 1);
+    const auto* own = bank.sound(4);
+    CHECK(own && own->dataOffset == 200 && own->chunkTag.empty());
+    const auto* viaMap = bank.sound(6149);
+    CHECK(viaMap && viaMap->dataOffset == 300); // from a.pc, and not followed on to 4
+    CHECK(bank.sound(42) == nullptr && bank.speech(42) == nullptr);
+    bank.setLevel("envs/a.pc", {}, {});
+    CHECK(bank.sound(4) && bank.sound(4)->dataOffset == 100 && bank.sound(6149) && bank.sound(6149)->dataOffset == 400);
+    // Ambience ids go through the level's SNDN names only.
     asura::ResourceIndex empty;
-    CHECK(bank.mapped(6149) == 10006 && bank.mapped(1) == 1);
-    const auto* viaMap = bank.sound(empty, 6149);
-    CHECK(viaMap && viaMap->dataOffset == 8); // not followed on to 10007
-    CHECK(bank.sound(empty, 42) == nullptr);
-    bank.setLevel({}, {});
-    CHECK(bank.sound(empty, 6149) == nullptr);
+    const std::vector<asura::SoundName> names = {{12, "sounds\\x.wav"}};
+    bank.setLevel("envs/a.pc", names, maps);
+    CHECK(bank.ambience(empty, 12) == nullptr && bank.ambience(empty, 13) == nullptr);
+    // No SNDN name: the level's own type 3 id (no mapping, and not another container's).
+    CHECK(bank.ambience(empty, 4) && bank.ambience(empty, 4)->dataOffset == 100 && bank.ambience(empty, 6149) == nullptr);
 }
 
 } // namespace

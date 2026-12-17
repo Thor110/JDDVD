@@ -24,12 +24,16 @@
 // esfx: a per-level environment effect, probably not audio (report 18):
 //   v2: u32 type, f32 size
 //   v3: u32 type, f32 size, f32 colour[3], f32 param        (24 bytes; type 0, 1, 2 seen)
-//   v3, type 6: the same 24 bytes, then u32 pointCount, u32 extraCount,
-//       pointCount x f32[4] (x, y, z, w), extraCount x u32[2]      (exact on all 3)
-//   The points lie on floors (constant y runs); w is -0.8..1.8 in SP_06/SP_08
-//   and about +-91 in SP_11. Colours such as (0.7, 0.5, 0.3): dust or debris?
-// MRVB v0: u32 count, u32 unknown, count x i32 (-1 or a small index 0..6);
-//   count 0 in 37 levels, 535 in SP_02.
+//   v3, type 6: the same 24 bytes, then u32 pointCount, u32 objectCount
+//       (= the level's EMOD object count), pointCount x f32[4] (x, y, z, w),
+//       u32 start[objectCount], u32 end[objectCount]: object k owns points
+//       [start[k], end[k]) (report 22: 75-94% of points lie inside their
+//       object's box under this reading, 1-7% under any other).
+//   The points lie on floors; w spans about +-144: an angle in degrees?
+//   Colours such as (0.7, 0.5, 0.3): dust or debris?
+// MRVB v0: u32 count, u32 unknown, count x i32 (-1 or a small index 0..6).
+//   count 0 in 37 levels; 535 in SP_02 = its EMOD object count (report 19),
+//   so one value per level object: a reverb zone per room?
 
 #include <array>
 #include <cstddef>
@@ -74,7 +78,7 @@ struct EnvEffect {
     std::array<float, 3> colour{};
     float param = 0;
     std::vector<std::array<float, 4>> points;
-    std::vector<std::array<std::uint32_t, 2>> extras;
+    std::vector<std::array<std::uint32_t, 2>> objectRanges; // per level object (EMOD): points [start, end)
 };
 EnvEffect decodeEnvEffect(std::uint32_t version, std::span<const std::byte> payload);
 std::vector<float> decodeESFX(std::span<const std::byte> payload);

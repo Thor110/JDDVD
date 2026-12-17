@@ -391,9 +391,10 @@ speech list (RSCF type 0 id 3, en_sound_list_speech.ini):
 sound mappings (RSCF type 5): u32 0, u32 count, count x {u32 from, u32 to}
 esfx v2: u32 type, f32 size                                   (0, 0.2)
 esfx v3: u32 type, f32 size, f32 colour[3], f32 param         (0, 0.2, 0 0 0, 24)
-  type 6 adds: u32 pointCount, u32 extraCount,
-  pointCount x f32[4] (x, y, z, w), extraCount x u32[2]       exact on all 3
-MRVB v0: u32 count, u32 ?, count x i32 (-1 or 0..6)          (0, 0 in 37 levels)
+  type 6 adds: u32 pointCount, u32 objectCount (= EMOD objects),
+  pointCount x f32[4] (x, y, z, w), u32 start[objectCount], u32 end[objectCount]
+MRVB v0: u32 count (0 or the EMOD object count), u32 ?,
+  count x i32 (-1 or 0..6), one per level object
 ```
 
 The speech offsets are absolute offsets into the speech list's own
@@ -417,25 +418,73 @@ levels; others such as `6993->10991`, `10962->6992`, `7044->7043`, and
 (ar_01 `6993->10991`, SP_08 `10991->6993`), so `SoundBank` applies one
 redirect and does not follow chains. Level ambience now resolves emitter
 sound ids through the level's mappings and then its SNDN names, falling
-back to speech ids. **Open (report 18):** the mapping ids (501, 6107,
-6149, 10323, 10991, ...) are neither the level's SNDN ids (small numbers)
-nor speech ids, so in the game they redirect something else; report 19
-checks them against every RSCF id.
+back to speech ids.
+
+**Mapping ids are type 3 sound ids (report 19).** Every mapping id but
+three (6973, 7044, 7058) is the id of a type 3 sound resource: 6107 and
+6149 are both `lawbringer_load_shell.wav`, 6992/6993 and 10962/10991 are
+`undead_burn_01/02`, 11280/11309 `hologram_hurt`, 501/502 door loop/end
+sounds. Report 20 resolved every pair: in almost all of them both ids name
+the same file (6149 and 6107 are both `lawbringer_load_shell.wav`; 10991 and
+6993 both `undead_burn_02.wav`), and the source id is not in the level's
+own container while the target is. So a mapping is an alias: a sound that
+other code asks for by a global id is played from the copy this level
+loaded under its own id. Two are real substitutes: SP_04 plays
+`big_door_loop` for `door_016_loop` (501->15), and SP_08 plays its local
+id 4 for `door_016_end` (502). Type 3 ids run 1..11310
+(429 distinct), and the low ids name different files in different
+containers (4 is a metal creak in DM_Block and a drip in DM_Wall), so ids
+are looked up in the level's own container first, then anywhere. The
+index keeps every type 3 sound, duplicates included (chunk tag `SND3`).
+Level ambience (PHON) uses its own small ids and no mappings: the
+level's SNDN names where it has them (14 levels), else the level's own
+type 3 sound with that id. Report 21 confirmed this on 36 of 38 levels;
+every emitter resolves except 21 of 43 in Epilogue and all 7 in basement.
+Report 22: those ids are not among the level's own sounds (basement has
+only 4070-4073 and 6110-6123), and elsewhere they name unrelated files
+(DM_Block creaks and fire), so those emitters have no sound loaded and stay
+silent. Where a level has both,
+SNDN and the type 3 id agree on every emitter.
+
+**Music (report 19):** no data file names the music. The executable holds
+`sounds\music\` and the list `action\breakbt1.wav` ... `action\militar2.wav`,
+`tension\ambient1.wav` ... `tension\theme1.wav` (names end `.wav`, the files
+are `.bik`): an action set and a tension set, so the game picks music by
+mood. Videos are `FMVs//%s.bik`. Cutscene audio is named in the CUTS v11
+chunks (`sounds\cutscene\cs01_1.wav` in SP_01, ... `cs12_1.wav` in
+Epilogue), played from `Sounds/Spch_En/Cutscene/CS01_1.bik`, so the
+language folder is chosen at load time.
 
 esfx (report 18) looks like a visual environment effect rather than audio.
 Most levels hold type 0 (size 0.2, colour 0, param 24); SP_03 type 1;
 DM_Guns type 2 (size 0.02, white). SP_06, SP_08 and SP_11 hold type 6 with
-placed points: 17,489, 2,387 and 9,242 of them, with 696, 176 and 91 extra
-pairs; the sizes fit exactly. The points sit on floors (runs of the same
-y), and their colours are (0.7, 0.5, 0.3), (0.5, 0.45, 0.28) and
-(1, 0.85, 0.7), so dust, litter or debris seems likely. w is -0.8..1.8
-(SP_06, SP_08) or about +-91 (SP_11): a random rotation? The browser draws
-the points in the Levels tab (X); report 19 tests whether the pairs are
-{start, count} runs over the points.
+placed points: 17,489, 2,387 and 9,242 of them, with 696, 176 and 91
+{first, end} pairs; the sizes fit exactly. The pair counts equal those
+levels' EMOD object counts (report 19), the firsts rise, and the largest
+end equals the point count, so each level object owns the points
+[first, end). **Not confirmed (report 20):** the ranges do cover every
+point, but only 622 of SP_06's 17,489 points lie inside their range's
+object box, so the pairing is something else. Report 21: 17,483 of the
+17,489 points lie inside some object's box, and pair i's points lie in
+object 2i (SP_06: 1->2, 2->4, 4->8, 7->14, 30->60, 59->118; SP_08 and
+SP_11 the same). **Confirmed (report 22):** the 2N words are two arrays,
+all the starts then all the ends, and object k owns points
+[start[k], end[k]). Under that reading 13,113 of SP_06's points, 1,645 of
+SP_08's and 8,676 of SP_11's lie in their own object's box (75%, 69%,
+94%; the rest sit just outside, on edges), against 1-7% for the pair
+reading. Empty objects have start = end (often 0, 0). The points sit on floors, and their colours are
+(0.7, 0.5, 0.3), (0.5, 0.45, 0.28) and (1, 0.85, 0.7), so dust, litter or
+debris seems likely. w spans about +-144 (an angle?). The browser draws
+the points in the Levels tab (X); report 20 checks that each object's
+points lie inside that object.
 
 MRVB: 37 levels hold `0 0`. SP_02 holds 535 then 0, then 535 values of -1
-or 0..6, so the first word is a count. Report 19 lists every chunk of SP_02
-with its first word, to find what else in that level counts 535 things.
+or 0..6. Its EMOD has 535 objects (as does its MLIN), so MRVB gives one
+value per level object, -1 for none (420 objects). Report 20 confirmed
+rooms: value 1 has `cell_control_room_03`, `stairway_bays_1`, `balcony_1`;
+value 2 `pipe_room03`; value 3 `cells_09`, `cells_12`; value 5 `gate07`,
+`cell entrance01`, `sec_office02`. So MRVB is a reverb preset (0..6) per
+room-sized level object.
 
 ### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
 

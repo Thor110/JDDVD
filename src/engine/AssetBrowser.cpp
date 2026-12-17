@@ -89,7 +89,7 @@ void AssetBrowser::clearLoaded() {
     emitters_.clear();
     effectPoints_.clear();
     effectInfo_.clear();
-    bank_.setLevel({}, {});
+    bank_.setLevel({}, {}, {});
     soundInfo_.clear();
 }
 
@@ -183,9 +183,9 @@ void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
     } catch (const std::exception& ex) {
         error = ex.what();
     }
-    bank_.setLevel(names, mappings);
+    bank_.setLevel(container, names, mappings);
     std::size_t found = 0;
-    for (const auto& e : emitters_) found += bank_.sound(index_, e.soundId) ? 1 : 0;
+    for (const auto& e : emitters_) found += bank_.ambience(index_, e.soundId) ? 1 : 0;
     soundInfo_ = std::format("sounds: {} names, {} mappings, {} emitters ({} with a sound){}", names.size(), mappings.size(),
                              emitters_.size(), found, error.empty() ? "" : "  [" + error + "]");
     if (ambience_) startAmbience();
@@ -199,7 +199,7 @@ void AssetBrowser::startAmbience() {
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> clips;
     emitterVoices_.assign(emitters_.size(), -1);
     for (std::size_t i = 0; i < emitters_.size(); ++i) {
-        const auto* entry = bank_.sound(index_, emitters_[i].soundId);
+        const auto* entry = bank_.ambience(index_, emitters_[i].soundId);
         if (!entry) continue;
         auto& clip = clips[std::format("{}|{}", entry->container.generic_string(), entry->dataOffset)];
         if (!clip) {
