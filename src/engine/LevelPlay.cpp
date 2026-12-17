@@ -360,22 +360,67 @@ void AssetBrowser::spawnActors() {
                              noModel ? std::format(", {} without a model", noModel) : "");
 }
 
-// The clips a character plays, found by name among every HCAN with one
-// track per bone of its skeleton: an idle ("idle", "stand", "fidget"), a
-// walk ("walk", else "run") and a death ("death", "die"). Ours: the original
-// picks clips through its ATBL animation tables, not yet decoded.
+// The clips a character plays. Standing and walking come from the
+// animation tables (ATBL): row 0 and row 1 of column 0 in a "HANDS EMPTY"
+// table whose clips have one track per bone of the skeleton. Which table a
+// character uses is not traced, so the first that fits is taken (ours).
+// Failing that, and for the death (no table row found for it yet), clips
+// are found by name: "idle"/"stand"/"fidget", "walk"/"run", "death"/"die".
 void AssetBrowser::findActorClips(ActorMesh& m) {
-    if (hcanEntries_.empty())
+    if (hcanEntries_.empty()) {
         for (const auto* e : animations_) {
             hcanEntries_.push_back(e);
             hcanNames_.push_back(fs::toLower(animationName(*e)));
         }
+        for (const auto& c : index_.chunks()) {
+            if (c.chunkTag != "ATBL") continue;
+            if (auto data = asura::ResourceIndex::readData(c)) {
+                try {
+                    asura::Chunk chunk;
+                    chunk.tag = {'A', 'T', 'B', 'L'};
+                    chunk.version = c.chunkVersion;
+                    chunk.payload = *data;
+                    animationTables_.push_back(asura::decodeATBL(chunk));
+                } catch (const std::exception&) {}
+            }
+        }
+    }
     const std::size_t bones = m.skeleton->bones.size();
+    // A clip by its exact name, if it fits the skeleton.
+    auto exact = [&](const std::string& name) -> int {
+        if (name.empty()) return -1;
+        const auto want = fs::toLower(name);
+        for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
+            if (hcanNames_[i] != want) continue;
+            auto data = asura::ResourceIndex::readData(*hcanEntries_[i]);
+            if (!data) continue;
+            try {
+                auto anim = asura::decodeHCAN(*data);
+                if (anim.tracks.size() != bones || !anim.hasKeys()) continue;
+                m.clips.push_back(std::move(anim));
+                return static_cast<int>(m.clips.size() - 1);
+            } catch (const std::exception&) {}
+        }
+        return -1;
+    };
+    for (const auto& t : animationTables_) {
+        if (t.stance != "HANDS EMPTY" || t.rows < 2) continue;
+        const int stand = exact(t.cell(0, 0));
+        if (stand < 0) continue;
+        m.idleClip = stand;
+        m.walkClip = exact(t.cell(1, 0));
+        m.clipSource = t.set;
+        break;
+    }
     auto find = [&](std::initializer_list<std::string_view> words, std::initializer_list<std::string_view> avoid = {}) -> int {
+        // The table's own set first ("athletic_f_..."), then any.
+        const auto prefix = m.clipSource.empty() ? std::string() : fs::toLower(m.clipSource) + "_";
+        for (int pass = prefix.empty() ? 1 : 0; pass < 2; ++pass)
         for (const auto word : words)
             for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
                 const auto& n = hcanNames_[i];
                 if (n.find(word) == std::string::npos) continue;
+                if (pass == 0 && !n.starts_with(prefix)) continue;
                 bool skip = false;
                 for (const auto bad : avoid) skip = skip || n.find(bad) != std::string::npos;
                 if (skip) continue;
@@ -390,9 +435,10 @@ void AssetBrowser::findActorClips(ActorMesh& m) {
             }
         return -1;
     };
-    m.idleClip = find({"idle", "stand", "fidget"}, {"hud", "crouch"});
-    m.walkClip = find({"walk", "run"}, {"hud", "crouch", "back"});
-    m.deathClip = find({"death", "die"}, {"hud"});
+    if (m.idleClip < 0) m.idleClip = find({"idle", "stand", "fidget"}, {"hud", "crouch"});
+    if (m.walkClip < 0) m.walkClip = find({"walk", "run"}, {"hud", "crouch", "back"});
+    m.deathClip = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
+    m.surrenderClip = find({"surrender_fidget", "surrender"}, {"hud", "scared"});
 }
 
 // Writes each actor's vertices: its model turned to its yaw and posed by
@@ -419,6 +465,7 @@ void AssetBrowser::updateActorGeometry() {
         // Its clip: death once dead, walk while moving, else idle.
         int want = m.idleClip;
         if (a.state == game::Actor::State::Dead) want = m.deathClip;
+        else if (a.state == game::Actor::State::Surrender && m.surrenderClip >= 0) want = m.surrenderClip;
         else if (d.speed > 0.3f && m.walkClip >= 0) want = m.walkClip;
         if (want != d.clip) { d.clip = want; d.animTime = 0; }
         d.animTime += dt;
@@ -430,7 +477,7 @@ void AssetBrowser::updateActorGeometry() {
             game::skin(m.verts, m.bind, pose, skinned);
             const float phi = a.yaw + std::numbers::pi_v<float>;
             const float c = std::cos(phi), s = std::sin(phi);
-            const float squash = a.state == game::Actor::State::Surrender ? 0.72f : 1.0f;
+            const float squash = a.state == game::Actor::State::Surrender && m.surrenderClip < 0 ? 0.72f : 1.0f;
             for (std::size_t k = 0; k < skinned.size(); ++k) {
                 const auto l = world::fromData(skinned[k]);
                 const float y = (l[1] - m.feet) * squash;

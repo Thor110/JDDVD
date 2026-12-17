@@ -25,6 +25,63 @@ std::uint32_t boundedCount(BinaryReader& r, std::size_t minEntryBytes) {
 
 } // namespace
 
+StoredMessages decodeSMSG(const Chunk& c) {
+    requireTag(c, "SMSG");
+    BinaryReader r(c.payload);
+    StoredMessages out;
+    const std::uint32_t lists = boundedCount(r, 1);
+    out.flag = r.u32();
+    std::vector<std::uint8_t> counts(lists);
+    for (auto& n : counts) n = r.u8();
+    out.lists.resize(lists);
+    for (std::uint32_t i = 0; i < lists; ++i)
+        for (std::uint32_t k = 0; k < counts[i]; ++k) {
+            StoredMessage m;
+            m.id = r.u16();
+            const std::uint16_t size = r.u16();
+            m.target = r.u32();
+            if (size > r.remaining()) throw ParseError(std::format("SMSG message 0x{:X}: payload {} past the end", m.id, size));
+            const auto bytes = r.bytes(size);
+            m.payload.assign(bytes.begin(), bytes.end());
+            out.lists[i].push_back(std::move(m));
+        }
+    requireEnd(r, c);
+    return out;
+}
+
+AnimationTable decodeATBL(const Chunk& c) {
+    requireTag(c, "ATBL");
+    BinaryReader r(c.payload);
+    AnimationTable t;
+    t.rows = r.u32();
+    t.columns = r.u32();
+    if (t.rows == 0 || t.columns == 0 || t.rows > 4096 || t.columns > 256 || std::size_t(t.rows) * t.columns * 4 > r.remaining())
+        throw ParseError(std::format("ATBL: {} x {} cells do not fit", t.rows, t.columns));
+    // A NUL-terminated string padded to a multiple of 4 bytes.
+    auto text = [&]() {
+        std::string out;
+        for (;;) {
+            const auto ch = r.u8();
+            if (ch == 0) break;
+            out.push_back(static_cast<char>(ch));
+        }
+        const std::size_t used = out.size() + 1;
+        for (std::size_t pad = (4 - used % 4) % 4; pad > 0; --pad) (void)r.u8();
+        return out;
+    };
+    t.set = text();
+    t.master = text();
+    t.stance = text();
+    t.cells.reserve(std::size_t(t.rows) * t.columns);
+    for (std::size_t i = 0; i < std::size_t(t.rows) * t.columns; ++i) {
+        auto name = text();
+        if (name == "NA") name.clear();
+        t.cells.push_back(std::move(name));
+    }
+    t.trailing = r.remaining();
+    return t;
+}
+
 TextureNames decodeTEXT(const Chunk& c) {
     requireTag(c, "TEXT");
     BinaryReader r(c.payload);

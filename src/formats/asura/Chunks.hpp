@@ -92,6 +92,44 @@ struct StringTable {
     [[nodiscard]] const std::string& get(std::size_t id) const;
 };
 
+// SMSG (version 2): stored messages, in lists. Layout (report 31):
+//   u32 listCount, u32 flag (0 or 1, meaning unknown)
+//   listCount x u8: messages in each list
+//   then every message in list order: u16 id, u16 payload size,
+//   u32 target entity id, payload bytes.
+// Ids seen: 3, 4, 5, 0x0D, and with bit 0x8000 set 0x8002, 0x8007, 0x8014
+// (often aimed at target 1000). Which list an entity sends, and when, is
+// not traced yet.
+struct StoredMessage {
+    std::uint16_t id = 0;
+    std::uint32_t target = 0;
+    std::vector<std::byte> payload;
+};
+struct StoredMessages {
+    std::uint32_t flag = 0;
+    std::vector<std::vector<StoredMessage>> lists;
+};
+StoredMessages decodeSMSG(const Chunk& c);
+
+// ATBL (version 3): an animation table. Layout (report 31):
+//   u32 rows, u32 columns
+//   strings, each NUL-terminated and padded to 4 bytes: the animation set
+//   ("Athletic_f"), "Master", the stance ("HANDS EMPTY", "ONE HANDED
+//   WEAPON AIM", ...), then rows x columns clip names, row by row; "NA" is
+//   an empty cell.
+// In "Athletic_f" / "HANDS EMPTY" column 0 runs stand, walk, walkback, run,
+// runback, sprint, runleft, ... and the other columns hold clips layered on
+// that movement (Fettle, throwgrenade, fidget, shot_torso, melee, onfire).
+// Anything after the cells is kept in `trailing`.
+struct AnimationTable {
+    std::string set, master, stance;
+    std::uint32_t rows = 0, columns = 0;
+    std::vector<std::string> cells; // rows * columns, "" for "NA"
+    std::size_t trailing = 0;
+    [[nodiscard]] const std::string& cell(std::uint32_t row, std::uint32_t column) const { return cells[row * columns + column]; }
+};
+AnimationTable decodeATBL(const Chunk& c);
+
 TextureNames decodeTEXT(const Chunk& c);
 StringTable decodeLTXT(const Chunk& c);
 Font decodeFONT(const Chunk& c);

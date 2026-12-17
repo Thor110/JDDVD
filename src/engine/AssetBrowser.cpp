@@ -7,6 +7,7 @@
 #include "game/WorldSpace.hpp"
 
 #include <utility>
+#include <cstring>
 #include <map>
 #include <cstdint>
 #include <algorithm>
@@ -110,6 +111,7 @@ void AssetBrowser::clearLoaded() {
     actorMeshes_.clear();
     hcanEntries_.clear();
     hcanNames_.clear();
+    animationTables_.clear();
     actorInfo_.clear();
     pickups_.clear();
     actorDropped_.clear();
@@ -351,6 +353,51 @@ void AssetBrowser::playSoundAt(std::uint32_t id, const std::array<float, 3>& at)
     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
     const float g = d <= 2 ? 1.0f : d >= 30 ? 0.0f : 1.0f - (d - 2) / 28;
     if (g > 0) mixer_->play(clip, false, g * sfxVolume());
+}
+
+bool AssetBrowser::playMusic(std::uint32_t track, bool loop, float fade) {
+    if (track == 0) { stopMusic(fade); return true; }
+    const auto file = asura::ResourceIndex::normalize(game::musicFile(track));
+    const asura::ResourceEntry* entry = nullptr;
+    for (const auto& e : looseFiles_)
+        if (asura::ResourceIndex::normalize(e.name) == file) { entry = &e; break; }
+    if (!entry) {
+        status_ = std::format("music track {}: {} not found in the game folder", track, game::musicFile(track));
+        return false;
+    }
+    auto data = asura::ResourceIndex::readData(*entry);
+    if (!data) return false;
+    if (!music_) music_ = std::make_unique<MusicPlayer>();
+    std::string error;
+    if (!music_->play(track, std::move(*data), loop, fade, error)) {
+        status_ = std::format("music track {}: {}", track, error);
+        return false;
+    }
+    status_ = music_->describe();
+    return true;
+}
+
+void AssetBrowser::stopMusic(float fade) {
+    if (music_) music_->stop(fade);
+}
+
+void AssetBrowser::updateMusic() {
+    const Uint64 now = SDL_GetTicks();
+    const float dt = musicTicks_ ? static_cast<float>(now - musicTicks_) / 1000.0f : 0.0f;
+    musicTicks_ = now;
+    if (!music_) return;
+    music_->setVolume(gameView_ && controls_ ? controls_->musicVolume : 1.0f);
+    music_->update(dt);
+}
+
+void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
+    if ((m.id & 0x7FFF) == 0x35 && m.payload.size() >= 6) {
+        float fade = 0;
+        std::memcpy(&fade, m.payload.data(), 4);
+        const auto track = static_cast<std::uint32_t>(m.payload[4]);
+        const bool loop = m.payload[5] != std::byte{0};
+        playMusic(track, loop, fade);
+    }
 }
 
 void AssetBrowser::stopAmbience() {
@@ -928,6 +975,12 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
         case SDLK_X:
             if (mode_ == Mode::Levels) showEffects_ = !showEffects_;
             break;
+        case SDLK_J: // the next music track (fades the last one over 2 s)
+            if (mode_ == Mode::Levels) {
+                browseTrack_ = browseTrack_ % static_cast<std::uint32_t>(game::kMusicTracks) + 1;
+                playMusic(browseTrack_, true, 2.0f);
+            }
+            break;
         case SDLK_H:
             if (mode_ == Mode::Levels) {
                 ambience_ = !ambience_;
@@ -1320,12 +1373,14 @@ void AssetBrowser::render(float w, float h) {
         if (mode_ == Mode::Levels) renderModel(w, h + 12 + 16, 0);
         if (mode_ == Mode::Levels && walk_) drawGameHud(w, h + 12);
         if (mode_ == Mode::Levels && ambience_) updateAmbience();
+        updateMusic();
         return;
     }
     if (mode_ == Mode::Textures) renderTexture(w, h, top);
     else if (mode_ == Mode::Models || mode_ == Mode::Levels) renderModel(w, h, top);
     else if (mode_ == Mode::Animations) renderSkeleton(w, h, top);
     if (mode_ == Mode::Levels && ambience_) updateAmbience();
+    updateMusic();
 
     // Mode bar: [1] Textures  [2] Sounds  [3] Models, the active one highlighted.
     const std::array<std::pair<Mode, std::string>, 5> tabs{{
@@ -1353,9 +1408,9 @@ void AssetBrowser::render(float w, float h) {
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
                        : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
                        : mode_ == Mode::Levels
-                           ? (walk_ ? "  WALK: WASD move  Space jump  Shift run  Ctrl crouch  left mouse fire  IJKL look  P fly  H sound  X effects"
-                              : fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  P walk  G orbit  H sound  X effects  B light  E/T/M as orbit"
-                                   : "  G fly  H sound  K sky  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
+                           ? (walk_ ? "  WALK: WASD move  Space jump  Shift run  Ctrl crouch  left mouse fire  IJKL look  P fly  H sound  J music  X effects"
+                              : fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  P walk  G orbit  H sound  J music  X effects  B light  E/T/M as orbit"
+                                   : "  G fly  H sound  J music  K sky  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
                        : mode_ == Mode::Animations ? "  Space play  ,/. frame  N/P next playable  K packing  B bind  R spin  WASD  +/-"
                            : "";
     if (items.empty()) {

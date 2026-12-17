@@ -554,6 +554,8 @@ int cmdValidate(const stdfs::path& root) {
                 else if (tag == "TXFL") (void)asura::decodeTXFL(c);
                 else if (tag == "MTRL") (void)asura::decodeMTRL(c);
                 else if (tag == "HSBB") (void)asura::decodeHSBB(c);
+                else if (tag == "SMSG") (void)asura::decodeSMSG(c);
+                else if (tag == "ATBL") (void)asura::decodeATBL(c);
                 else if (tag == "RSFL") (void)asura::decodeRSFL(c);
                 else if (tag == "FONT") (void)asura::decodeFONT(c);
                 else if (tag == "EMOD") (void)asura::decodeEMOD(c.payload);
@@ -1884,6 +1886,27 @@ void executableReport(const stdfs::path& root) {
         off = end;
     }
     if (!runs) print("no table found\n");
+    // Whether track numbers start at 0 or 1: the words just before the
+    // table (a null or non-name first slot means track n is entry n - 1),
+    // and the code of the track opener FUN_00426d40, which indexes it.
+    {
+        const auto at = fileOffset(0x5F3898 - 12);
+        if (at != std::size_t(-1) && at + 16 <= b.size()) {
+            print("words before the table (0x5F388C..0x5F389B):");
+            for (std::size_t k = 0; k < 16; k += 4) {
+                const auto v = pe::u32(b, at + k);
+                const auto n = cstringAt(v);
+                print(std::format(" 0x{:08X}{}", v, n.empty() ? std::string() : " \"" + n + "\""));
+            }
+            print("\n");
+        }
+        const auto code = fileOffset(0x426D40);
+        if (code != std::size_t(-1) && code + 96 <= b.size()) {
+            print("FUN_00426d40 code bytes:");
+            for (std::size_t k = 0; k < 96; ++k) print(std::format("{}{:02X}", k % 32 ? " " : "\n  ", static_cast<unsigned>(b[code + k])));
+            print("\n");
+        }
+    }
 }
 
 // ENTI: one entity per chunk, grouped by the u16 type at +4 (report 24),
@@ -2333,6 +2356,92 @@ void pickupReport(const stdfs::path& root) {
     }
 }
 
+// Animation tables (ATBL) decoded: per file every table's stance and size,
+// and for the first table of each stance its rows (column 0) and columns
+// (row 0), so the row and column meanings can be read off.
+void animationTableReport(const stdfs::path& root) {
+    std::set<std::string> shown;
+    std::size_t tables = 0, failed = 0, withTrailing = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        std::string line;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ATBL") continue;
+            ++tables;
+            asura::AnimationTable t;
+            try { t = asura::decodeATBL(c); } catch (const std::exception& e) {
+                ++failed;
+                line += std::format("\n    failed: {}", e.what());
+                continue;
+            }
+            withTrailing += t.trailing ? 1 : 0;
+            line += std::format("\n    {} / {} / {}: {} x {}{}", t.set, t.master, t.stance, t.rows, t.columns,
+                                t.trailing ? std::format(", {} trailing bytes", t.trailing) : std::string());
+            if (!shown.insert(t.stance).second) continue;
+            std::string rows, cols;
+            for (std::uint32_t i = 0; i < t.rows; ++i) rows += std::format(" {}:{}", i, t.cell(i, 0).empty() ? "-" : t.cell(i, 0));
+            for (std::uint32_t j = 0; j < t.columns; ++j) cols += std::format(" {}:{}", j, t.cell(0, j).empty() ? "-" : t.cell(0, j));
+            line += "\n      rows (column 0):" + rows + "\n      columns (row 0):" + cols;
+        }
+        if (!line.empty()) print(std::format("--- {}{}\n", path.filename().string(), line));
+    });
+    print(std::format("{} tables, {} failed, {} with trailing bytes\n", tables, failed, withTrailing));
+}
+
+// Stored messages (SMSG) decoded: every message id with its payload sizes,
+// targets and examples, then every message carrying a music change (0x35,
+// with or without bit 0x8000) in full.
+void storedMessageReport(const stdfs::path& root) {
+    struct Seen {
+        std::size_t count = 0;
+        std::set<std::size_t> sizes;
+        std::map<std::uint32_t, std::size_t> targets;
+        std::vector<std::string> examples;
+    };
+    std::map<std::uint16_t, Seen> ids;
+    std::size_t chunks = 0, failed = 0, lists = 0, flagged = 0;
+    std::vector<std::string> music;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "SMSG") continue;
+            ++chunks;
+            asura::StoredMessages sm;
+            try { sm = asura::decodeSMSG(c); } catch (const std::exception& e) {
+                ++failed;
+                print(std::format("  {}: {}\n", file, e.what()));
+                continue;
+            }
+            lists += sm.lists.size();
+            flagged += sm.flag ? 1 : 0;
+            for (std::size_t li = 0; li < sm.lists.size(); ++li)
+                for (const auto& m : sm.lists[li]) {
+                    auto& s = ids[m.id];
+                    ++s.count;
+                    s.sizes.insert(m.payload.size());
+                    ++s.targets[m.target];
+                    std::string hex;
+                    for (const auto b : m.payload) hex += std::format(" {:02X}", static_cast<unsigned>(b));
+                    const auto line = std::format("{} list {} target {}:{}", file, li, m.target, hex);
+                    if (s.examples.size() < 4) s.examples.push_back(line);
+                    if ((m.id & 0x7FFF) == 0x35) music.push_back(line);
+                }
+        }
+    });
+    print(std::format("{} SMSG chunks ({} with flag 1), {} failed, {} lists\n", chunks, flagged, failed, lists));
+    for (const auto& [id, s] : ids) {
+        std::string sizes, targets;
+        for (const auto z : s.sizes) sizes += std::format(" {}", z);
+        std::size_t shown = 0;
+        for (const auto& [t, n] : s.targets)
+            if (shown++ < 8) targets += std::format(" {}x{}", t, n);
+        print(std::format("  id 0x{:04X}: {} messages, payload sizes{}, targets{}{}\n", id, s.count, sizes, targets,
+                          s.targets.size() > 8 ? std::format(" (+{} more)", s.targets.size() - 8) : std::string()));
+        for (const auto& e : s.examples) print("      " + e + "\n");
+    }
+    print(std::format("music messages (id 0x35 or 0x8035): {}\n", music.size()));
+    for (const auto& m : music) print("  " + m + "\n");
+}
+
 // Movers (ENTI 0x13, doors and lifts): path, speed, flags, sound ids, and
 // the bounds of the mesh the tail hash names, to see whether door meshes are
 // stored about their own origin or where they stand in the level.
@@ -2389,45 +2498,6 @@ void moverReport(const stdfs::path& root) {
     }
     print(std::format("{} movers, {} with the mover header; meshes: {} local, {} in level space, {} not found\n", movers.size(), decoded, local,
                       inLevel, noMesh));
-}
-
-// Music cues: the game changes music on message 0x35 (payload: f32 fade
-// time, u8 track, u8 loop; track 0 fades out: FUN_0043c9d0, case 0x35), and
-// messages stored in level data are u16 type, u16 ?, 4 bytes, u8 size, then
-// the payload (FUN_0043cf00). This scans every chunk of every level for
-// records of that shape with type 0x35, to find which chunk holds them.
-void musicCueReport(const stdfs::path& root) {
-    std::map<std::string, int> perTag;
-    int shown = 0;
-    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
-        for (const auto& c : a.chunks) {
-            const auto& p = c.payload;
-            for (std::size_t at = 0; at + 16 <= p.size(); at += 2) {
-                if (static_cast<std::uint8_t>(p[at]) != 0x35 || static_cast<std::uint8_t>(p[at + 1]) != 0) continue;
-                for (std::size_t sizeAt : {at + 8, at + 4, at + 6}) {
-                    if (sizeAt + 1 + 6 > p.size()) continue;
-                    const auto size = static_cast<std::uint8_t>(p[sizeAt]);
-                    if (size != 6 && size != 8) continue;
-                    // payload after the size byte, aligned or not
-                    for (std::size_t pay : {sizeAt + 1, (sizeAt + 4) & ~std::size_t(3)}) {
-                        if (pay + 6 > p.size()) continue;
-                        float fade;
-                        std::memcpy(&fade, p.data() + pay, 4);
-                        const auto track = static_cast<std::uint8_t>(p[pay + 4]);
-                        const auto loop = static_cast<std::uint8_t>(p[pay + 5]);
-                        if (!std::isfinite(fade) || fade < 0 || fade > 30 || track > 64 || loop > 1) continue;
-                        ++perTag[c.tagString()];
-                        if (shown++ < 200)
-                            print(std::format("  {:<12} {} v{} +{}: size {} (at +{}) fade {:g} track {} loop {}\n", path.filename().string(),
-                                              c.tagString(), c.version, at, size, sizeAt - at, fade, track, loop));
-                    }
-                }
-            }
-        }
-    });
-    print("candidates per chunk tag:");
-    for (const auto& [t, n] : perTag) print(std::format(" {}x{}", t, n));
-    print("\n");
 }
 
 void frontendReport(const stdfs::path& root) {
@@ -2648,8 +2718,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("entity models: mesh hashes and resource names inside ENTI", [&] { entityModelReport(root); });
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
-    guarded("music cues: message 0x35 records in level data", [&] { musicCueReport(root); });
-    guarded("stored messages: SMSG of every level (first 1536 bytes)", [&] { deepSamples(root, {"SMSG"}, 64, 1536); });
+    guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
@@ -2668,7 +2737,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
         guarded("audio: Bink, WAV formats, speech ids, sound mappings, esfx, MRVB, music references", [&] { audioReport(root); });
     }
     guarded("navigation: NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"NAV1", "MLIN"}, 1, 4096); });
-    guarded("animation tables: ATBL (12 per version, 1 KiB)", [&] { deepSamples(root, {"ATBL"}, 12, 1024); });
+    guarded("animation tables: ATBL decoded, rows and columns per stance", [&] { animationTableReport(root); });
     guarded("animation names: every HCAN with bone count and duration", [&] { animationNameReport(root); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",

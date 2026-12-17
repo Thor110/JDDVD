@@ -27,11 +27,13 @@ How we use it:
   bone pose it. Each vertex is moved by up to four bones from their bind
   pose to the animated pose and blended by weight (src/game/Skinning).
   Characters within 40 units are skinned every frame; farther ones keep
-  the rigid model. Which clip plays is ours until the ATBL animation tables
-  are decoded: a clip named "idle"/"stand"/"fidget" while still, "walk"
-  (else "run") while moving, "death"/"die" once dead (held on its last
-  frame). Without a skeleton or clips the old rigid model is used and tips
-  over when it dies.
+  the rigid model. Standing and walking clips come from the first
+  animation table (ATBL, "HANDS EMPTY") whose clips fit the skeleton: row
+  0 and row 1 of column 0. Which table a character really uses, and which
+  cells the original picks in each state, are not traced (ours). Death
+  ("_death", else "crumple", held on its last frame) and surrender
+  ("surrender_fidget") are found by name in the same set. Without a
+  skeleton or clips the rigid model is used and tips over when it dies.
 - Who is hostile is read from the template name (ours): hoods, punks,
   suits, cyber goths, inmates, cultists, graffiti artists and sentry guns
   are perps. Vampires, the undead, zombies and skeletons are undead. Judges
@@ -96,12 +98,14 @@ you; the original's sentencing score is not traced yet.
 
 - **Props** (ENTI type 7) name a rigid mesh by its hash (FORMATS.md). They
   are drawn and are solid, like the level.
-- **Other placed objects** with a model hash are drawn and slide up out of
-  the way while the player is within 3 units. That is how doors behave
-  for now. The original's door, lift and trigger logic (ENTI types 3, 0x13,
-  0x16 and the level's CTTR/CTAC chunks are the leads) is not traced yet.
-- **Other placed objects** are found by the model hash in their 40-byte
-  tail (FORMATS.md), so doors (likely type 0x13) are now drawn.
+- **Doors and lifts** (ENTI 0x13) are drawn from the model hash in their
+  40-byte tail. Each moves from its start to its end position at its own
+  speed and plays its start and stop sounds (FORMATS.md). Report 31: all
+  224 door meshes are stored about their own origin, and most doors slide
+  up by about 2.2 units. They open while the player is within 3 units
+  (ours): what opens them in the original is not traced. The CTTR, CTAC,
+  CTEV and CTAT chunks belong to the cutscenes, not to doors.
+- **Other placed objects** with a model hash are drawn.
 - **The Lawgiver in your hand** is the multi-part mesh whose name holds
   "HUD" and "Lawgiver", with its file's TEXT and MTRL. Its parts are stored
   each about its own bone: the original builds a model instance, finds the
@@ -119,3 +123,14 @@ you; the original's sentencing score is not traced yet.
 - Objectives, the sentencing score and the end of a level.
 - AI spawners (ENTI 0x8005, 0x800E, 0x801F) and the original's behaviours
   (Loiter, Patrol, SeekPlayer and the rest, in the AI area 51F000–550000).
+
+## Music
+
+Music is played by track number (game/Music, engine/MusicPlayer), as the
+original does: the new track starts at full volume while the old one fades
+out over the fade time (linear here: ours). Tracks stream from the Bink
+files a second ahead and loop when asked. The volume is the profile's music
+volume. The credits page plays track 0x1F as the original does. Levels
+start their music through message 0x35, but where that message comes from
+is not found yet, so levels are silent for now. In the asset browser, J in
+the Levels tab steps through the 42 tracks.

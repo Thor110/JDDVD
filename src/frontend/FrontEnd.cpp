@@ -474,6 +474,11 @@ void FrontEnd::build() {
     {
         auto& p = menus_.add(screen::kCredits);
         p.title = str(txt::kCreditsTitle, "Credits");
+        // The credits page plays track 0x1F, looped, fading the last one
+        // over 0.5 s (FUN_0048a940).
+        p.onOpen = [this] {
+            if (hooks_.playMusic) hooks_.playMusic(0x1F, true, 0.5f);
+        };
         p.draw = [](const Ui& u, float alpha) {
             u.text(u.itemFont, "The credits are not rebuilt yet.", 0.5f, 0.45f, 0.6f, kItemColour, ui::kTextCentre | ui::kTextVCentre, alpha);
         };

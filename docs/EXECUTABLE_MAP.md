@@ -174,20 +174,45 @@ are made by the character code (0x4CC260), probably dropped by characters.
 
 ## Music
 
-The music player is `FUN_004271e0(track, loop, fade)`. Levels drive it with
-message 0x35 (handled in `FUN_0043c9d0`): a float fade time, a byte track
-(0 fades the music out) and a byte loop flag. Messages stored in the level
-are sent by `FUN_0043cf00`; the SMSG chunks (up to 339 per level) are the
-likely store. The credits play track 0x1F, and `FUN_00484ba0` holds a
-per-level track table for multiplayer. The track file names are stored
-reversed in the executable; the table that points at them is not found
-yet. The report has three sections for this: the track table search, a
-scan of level data for 0x35 records, and SMSG samples.
+The music player is `FUN_004271e0(track, loop, fade)`. It opens
+`"sounds\music\" + name` (FUN_00426d40) in one of two slots and starts it;
+the track that was playing fades out over the fade time, or stops at once
+when the fade is 0 (`FUN_00426fe0`). With a sound setting below 2
+(`FUN_0047c890`) the fade is always 0.
+
+The names are a table of 42 pointers at 0x5F389C (report 31):
+tension\ambient1..4, action\breakbt1..7, tension\concrete, action\dnb1..2,
+action\industr1..3, action\lawgiver, action\messiah, action\militar1..2,
+tension\muzak1..2, tension\orchstr1, tension\tension1..9, tension\theme1,
+tension\ambient5, tension\muzak3..4, tension\ambient6..7,
+tension\outtakes, tension\complete, tension\orchstr2. The table says
+`.wav`; the PC files are Bink audio, `Sounds/Music/<Tension|Action>/*.bik`.
+Track 0 means "no music", so track n is taken as entry n - 1 (ours; the
+report now prints the words before the table and the opener's code bytes
+to confirm it).
+
+Who plays what:
+
+- Message 0x35 (`FUN_0043c9d0`): f32 fade, u8 track (0 fades out), u8 loop.
+  Nothing happens if that track is already playing.
+- The credits page (`FUN_0048a940`) plays track 0x1F, looped, fade 0.5.
+- A game start (Ghidra line ~107938, when no music is playing) picks from
+  an 11-entry table by `DAT_0061410c`: 33, 14, 1, 25, 25, 19, 21, 13, 9,
+  12, 8. What `DAT_0061410c` counts is not traced.
+- Loading a save restores the saved track (`FUN_004ab960`).
+- Message 0x8035 (`FUN_00562590`) is something else: it carries an int
+  from a character, not a track.
+
+Where levels send 0x35 is still open: none of the stored messages sampled
+(SMSG, see FORMATS.md) is a 0x35. The report now decodes every SMSG and
+lists any music message.
 
 ## Animation tables
 
 Clips are not picked by name in code: the code asks for a table by name
 (`FUN_0042d830("HUD")`, `FUN_004e0a10`) and reads the clip from it. The
-tables are the ATBL chunks (274, version 3): a row count (6..55), a column
-count (1..23), then names. The report now samples them so the layout can
-be decoded.
+tables are the ATBL chunks (FORMATS.md): one per animation set and stance,
+rows of movement (stand, walk, walkback, run, runback, sprint, runleft, ...)
+and columns of clips layered on it (Fettle, throwgrenade, fidget,
+shot_torso, melee, onfire). Which row and column the code asks for in each
+state is not traced; the report lists every table's rows and columns.

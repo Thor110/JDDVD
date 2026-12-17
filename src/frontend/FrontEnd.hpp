@@ -40,6 +40,7 @@ public:
         std::function<void()> quitToMenu;                             // end the level
         std::function<void()> quitApp;
         std::function<void(const Profile&)> applyVideo;               // resolution, full screen
+        std::function<void(std::uint32_t track, bool loop, float fade)> playMusic; // game/Music track numbers
     };
 
     FrontEnd(SDL_Window* window, SDL_Renderer* renderer, const asura::ResourceIndex& index, std::filesystem::path dataRoot,

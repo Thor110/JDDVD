@@ -54,6 +54,7 @@ add_library(jddvd_core STATIC
     src/game/Character.cpp
     src/game/Actors.cpp
     src/game/Skinning.cpp
+    src/game/Music.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp
@@ -76,6 +77,7 @@ if(JDDVD_BUILD_GAME)
         src/engine/AssetBrowser.cpp
         src/engine/LevelPlay.cpp
         src/engine/AudioMixer.cpp
+        src/engine/MusicPlayer.cpp
         src/engine/Engine.cpp
         src/engine/GameData.cpp
         src/engine/Input.cpp

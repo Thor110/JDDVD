@@ -116,6 +116,7 @@ void Engine::initFrontEnd() {
         SDL_PushEvent(&quit);
     };
     hooks.applyVideo = [this](const frontend::Profile& p) { applyVideo(p); };
+    hooks.playMusic = [this](std::uint32_t track, bool loop, float fade) { browser_->music(track, loop, fade); };
     frontend_ = std::make_unique<frontend::FrontEnd>(window_, renderer_, index_, data_->root, profiles, std::move(hooks));
     browser_->setControls(&frontend_->profile());
     log::info("profiles: {}", profiles.string());

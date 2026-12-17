@@ -20,6 +20,7 @@
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
 #include "game/Skinning.hpp"
+#include "game/Music.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/Npc.hpp"
 #include "formats/asura/Mesh.hpp"
@@ -1026,6 +1027,63 @@ void testBinkAudio() {
     bool threw = false;
     try { (void)bink::parse(std::span<const std::byte>(f.out).first(40)); } catch (const ParseError&) { threw = true; }
     CHECK(threw);
+    // The music stream: one packet per call, starting again when looping.
+    game::MusicStream looping(std::vector<std::byte>(f.out.begin(), f.out.end()), true);
+    std::vector<float> out;
+    CHECK(looping.next(out) && out.size() == 480 && looping.loops() == 0);
+    CHECK(looping.next(out) && out.size() == 960 && looping.loops() == 1);
+    game::MusicStream once(std::vector<std::byte>(f.out.begin(), f.out.end()), false);
+    out.clear();
+    CHECK(once.next(out) && !once.next(out) && out.size() == 480);
+}
+
+void testAnimationTable() {
+    // 2 rows x 2 columns, strings padded to 4 bytes, "NA" empty.
+    Builder b;
+    b.u32(2); b.u32(2);
+    for (const char* t : {"Athletic_f", "Master", "HANDS EMPTY", "Athletic_f_stand", "NA", "Athletic_f_walk", "Athletic_f_melee"}) {
+        std::string z(t);
+        z.push_back('\0');
+        while (z.size() % 4) z.push_back('\0');
+        b.raw(z);
+    }
+    std::vector<std::byte> storage;
+    const auto t = asura::decodeATBL(chunkOf(storage, "ATBL", 3, b));
+    CHECK(t.set == "Athletic_f" && t.master == "Master" && t.stance == "HANDS EMPTY");
+    CHECK(t.rows == 2 && t.columns == 2 && t.cells.size() == 4 && t.trailing == 0);
+    CHECK(t.cell(0, 0) == "Athletic_f_stand" && t.cell(0, 1).empty() && t.cell(1, 0) == "Athletic_f_walk" && t.cell(1, 1) == "Athletic_f_melee");
+    Builder bad;
+    bad.u32(1000); bad.u32(1000);
+    bool threw = false;
+    try { (void)asura::decodeATBL(chunkOf(storage, "ATBL", 3, bad)); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+}
+
+void testMusic() {
+    CHECK(game::musicFile(0).empty() && game::musicFile(43).empty());
+    CHECK(game::musicFile(1) == "Sounds/Music/Tension/ambient1.bik");
+    CHECK(game::musicFile(5) == "Sounds/Music/Action/breakbt1.bik");
+    CHECK(game::musicTableName(42) == "tension\\orchstr2.wav");
+    // SMSG: two lists (1 and 2 messages), a music change among them.
+    Builder b;
+    b.u32(2); b.u32(0);
+    b.raw(std::string("\x01\x02", 2));
+    putU16(b, 5); putU16(b, 0); b.u32(100018);
+    putU16(b, 0x35); putU16(b, 6); b.u32(1000);
+    b.u32(0x40000000); b.raw(std::string("\x0C\x01", 2)); // fade 2.0, track 12, loop
+    putU16(b, 0x8014); putU16(b, 4); b.u32(1000); b.u32(7);
+    std::vector<std::byte> storage;
+    const auto sm = asura::decodeSMSG(chunkOf(storage, "SMSG", 2, b));
+    CHECK(sm.lists.size() == 2 && sm.lists[0].size() == 1 && sm.lists[1].size() == 2);
+    CHECK(sm.lists[0][0].id == 5 && sm.lists[0][0].target == 100018 && sm.lists[0][0].payload.empty());
+    CHECK(sm.lists[1][0].id == 0x35 && sm.lists[1][0].payload.size() == 6 && sm.lists[1][0].payload[4] == std::byte{12});
+    CHECK(sm.lists[1][1].id == 0x8014 && sm.lists[1][1].target == 1000);
+    Builder bad;
+    bad.u32(1); bad.u32(0); bad.raw(std::string("\x01", 1));
+    putU16(bad, 3); putU16(bad, 40); bad.u32(1);
+    bool threw = false;
+    try { (void)asura::decodeSMSG(chunkOf(storage, "SMSG", 2, bad)); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
 }
 
 void testSound() {
@@ -1563,6 +1621,8 @@ int main() {
         {"Animation", testAnimation},
         {"Sound", testSound},
         {"BinkAudio", testBinkAudio},
+        {"Music", testMusic},
+        {"AnimationTable", testAnimationTable},
         {"SoundBank", testSoundBank},
         {"Character", testCharacter},
         {"NpcTemplates", testNpcTemplates},

@@ -4,6 +4,7 @@
 // output and mesh decoding against the real data.
 
 #include "formats/asura/Animation.hpp"
+#include "formats/asura/Chunks.hpp"
 #include "formats/asura/Collision.hpp"
 #include "formats/asura/Skeleton.hpp"
 #include "formats/asura/LevelMesh.hpp"
@@ -13,6 +14,7 @@
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
+#include "engine/MusicPlayer.hpp"
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
 #include "game/Skinning.hpp"
@@ -67,6 +69,8 @@ public:
     // Loads the level and looks out from its first start point with a slow
     // pan, nothing controllable (the menu background).
     bool showLevel(std::string_view level);
+    // Music by track number (game/Music), as the original's FUN_004271e0.
+    void music(std::uint32_t track, bool loop, float fade) { playMusic(track, loop, fade); }
     [[nodiscard]] bool walking() const { return walk_; }
     // In the game view, walk mode reads the keys, mouse sensitivity and
     // invert from this profile (owned by the front end); null = browser keys.
@@ -162,6 +166,17 @@ private:
     void stopAmbience();
     void updateAmbience();
     std::unique_ptr<AudioMixer> mixer_;
+    // Music (engine/MusicPlayer): played by track number as the original's
+    // message 0x35; J in the Levels tab steps through the track table.
+    std::unique_ptr<MusicPlayer> music_;
+    Uint64 musicTicks_ = 0;
+    std::uint32_t browseTrack_ = 0;
+    bool playMusic(std::uint32_t track, bool loop, float fade);
+    void stopMusic(float fade);
+    void updateMusic();
+    // A stored message (SMSG) delivered to the level: only the music change
+    // (0x35: f32 fade, u8 track, u8 loop; FUN_0043c9d0) is handled so far.
+    void deliverMessage(const asura::StoredMessage& m);
     asura::SoundBank bank_; // speech ids, level sound ids and mappings
     std::vector<asura::SoundEmitter> emitters_;
     std::vector<int> emitterVoices_;
@@ -218,7 +233,8 @@ private:
         game::Pose bind;
         float feet = 0;                                   // engine y of the lowest bind vertex
         std::vector<asura::Animation> clips;
-        int idleClip = -1, walkClip = -1, deathClip = -1;
+        int idleClip = -1, walkClip = -1, deathClip = -1, surrenderClip = -1;
+        std::string clipSource;                           // the ATBL set the clips came from, if any
     };
     struct ActorDraw {
         const ActorMesh* mesh = nullptr;
@@ -272,6 +288,7 @@ private:
     void findActorClips(ActorMesh& mesh);
     std::vector<const asura::ResourceEntry*> hcanEntries_;  // every HCAN, for actor clips
     std::vector<std::string> hcanNames_;
+    std::vector<asura::AnimationTable> animationTables_; // every ATBL, loaded with hcanEntries_
     Uint64 actorAnimTicks_ = 0;
     std::size_t skinnedActors_ = 0;
     void loadViewWeapon();

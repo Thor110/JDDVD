@@ -14,10 +14,10 @@ Status: **done**, **partial** (works, not yet matched to the original),
 |---|---|---|---|
 | Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data turned to y-up | Lighting (LITE) and lightmaps |
 | Level collision | done | Static triangles | Doors and lifts added as moving collision |
-| Doors and lifts (ENTI 0x13) | partial | Path, speed and start/stop sounds decoded; they move when the player is within 3 units (ours) | Decode triggers (0x14) and the CTTR/CTAC/CTEV/CTAT event chunks that open them; locked doors; make them solid |
+| Doors and lifts (ENTI 0x13) | partial | Path, speed and start/stop sounds decoded; all door meshes local; they move when the player is within 3 units (ours) | Find what opens them (trigger volumes 0x14, stored messages); locked doors; make them solid |
 | Trigger volumes (ENTI 0x14) | missing | 840 boxes found in the report | Decode fields, fire their CTEV events |
-| Script events (CTTR, CTAC, CTEV, CTAT) | missing | Samples in the report | Trace their reader in the exe; run conditions and actions |
-| Stored messages (SMSG) | blocked | Dumped by the report | Decode; send them as the original does (FUN_0043cf00) |
+| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | missing | They are cutscene data (camera, actors, events), not level triggers | Decode; play cutscenes in the engine |
+| Stored messages (SMSG) | partial | Decoded (lists of id, target, payload); the music message is handled | Find which entity sends which list and when; handle the other ids |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
 | Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play |
@@ -36,15 +36,15 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Medi-paks, shield | missing | String ids known | Up to 3 medi-paks, auto use at 0 health, shield pickup |
 | Lawmeter and arrests | partial | Surrender and arrest states | Lawmeter scoring, manacles HUD, penalties for killing |
 | Judgement (SJS) | missing | | Original rules |
-| Pickups placed in levels | blocked | ENTI 0x8016 is probably not pickups (id plus distance pairs, more like sound emitters); the report now tests its id against each level's sound names | Find the real pickup entity type |
+| Pickups placed in levels | blocked | ENTI 0x8016 is not pickups as far as the data shows (an id plus distance pairs); its ids are neither level sound names nor speech ids | Find the real pickup entity type |
 
 ## Characters
 
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Placement and models | done | ENTI 0x8001 → NPC template → PCChars model | |
-| Skinned animation | partial | Skinning from HSKN + HCAN; idle, walk and death clips chosen by name (ours) | Choose clips through the ATBL animation tables as the original does; blending between clips |
-| Animation tables (ATBL) | blocked | Samples now in the report | Decode rows/columns/names; trace FUN_0042d830 and FUN_004e0a10 |
+| Skinned animation | partial | Skinning from HSKN + HCAN; stand and walk from an ATBL table, death and surrender by name (ours) | Which table each character uses and which cells per state; blending between clips; layered clips (Fettle, shot) |
+| Animation tables (ATBL) | partial | Decoded: set, stance, rows x columns of clip names | Meaning of every row and column; trace FUN_0042d830 and FUN_004e0a10 |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
 | AI | partial | Idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
 | Voices and barks | missing | Speech ids resolve | Play the right lines at the right events |
@@ -56,7 +56,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
 | Door sounds | done | Start and stop ids from the mover record | |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
-| Music | blocked | Message 0x35 found: fade, track (0 = fade out), loop; played by FUN_004271e0 | Find the track name table and the level cues; the report now scans for both |
+| Music | partial | Track table (42), streaming Bink player with the original's crossfade, credits music, message 0x35 handled | Where levels send 0x35; confirm track n = entry n - 1; the game-start table (Ghidra line ~107938) |
 | Reverb (MRVB) | missing | | Decode and apply |
 
 ## Game flow

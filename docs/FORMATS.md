@@ -59,10 +59,10 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `NAV1` | 37 | 37 | Navigation mesh |
 | `LITE`, `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR`, `CRNA` | | 28–30 | Cutscenes: actors, attachments, events, tracks |
-| `ATBL` | 274 | 54 | Attribute or animation table |
+| `ATBL` | 274 | 54 | Animation tables (see *Animation tables* below) |
 | `FRAG` | 62 | 16 | Fragments (breakables?) |
 | `STPS` | 290 | 36 | Footsteps (?) |
-| `SMSG` | 74 | 37 | Script messages |
+| `SMSG` | 74 | 37 | Stored messages (see *Stored messages* below) |
 | `SNDN` | 26 | 13 | Sound names |
 | `MTNM` | 12 | 12 | Motion names |
 | `FONT` | 2 | 2 | **Confirmed** by exact size on both fonts. Layout below. |
@@ -684,3 +684,38 @@ small number (0..3), 2, the player index, then a level-specific list. 100
 and 25 are probably starting health and armour (or health and its
 regeneration?); the rest looks like the starting weapons and ammo. No
 position.
+
+
+## Stored messages (`SMSG`, version 2)
+
+Decoded by `asura::decodeSMSG`; checked on every sampled chunk of report 31.
+
+```
+u32 listCount, u32 flag (0 or 1, meaning unknown)
+listCount x u8           messages in each list
+per message, list by list:
+  u16 id, u16 payload size, u32 target entity id, payload
+```
+
+Ids seen: 3, 4, 5 and 0x0D (no payload or 4 bytes), and with bit 0x8000
+0x8002 (8 bytes), 0x8007 (none) and 0x8014 (20 bytes). Targets are entity
+ids (100000 and up) or 1000, which looks like the level itself. In memory
+the game keeps messages in another layout (`FUN_0043cf00` reads the size
+from byte +8). Which entity sends which list, and when, is not traced.
+
+## Animation tables (`ATBL`, version 3)
+
+Decoded by `asura::decodeATBL`.
+
+```
+u32 rows, u32 columns
+strings, NUL-terminated, each padded to 4 bytes:
+  animation set ("Athletic_f"), "Master", stance ("HANDS EMPTY",
+  "ONE HANDED WEAPON AIM", ...), then rows x columns clip names
+  row by row ("NA" = none)
+```
+
+In Athletic_f / HANDS EMPTY (46 x 12) column 0 runs stand, walk, walkback,
+run, runback, sprint, runleft, ...; row 0 reads stand, Fettle, -, -, -,
+throwgrenade, -, fidget, shot_torso, melee, -, onfire. The clip names are
+HCAN names in the same set's file (PCChars/Athletic_f.asr, ...).
