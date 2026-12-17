@@ -29,6 +29,7 @@
 #include "formats/bink/Bink.hpp"
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
+#include "formats/asura/Entity.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
@@ -52,6 +53,7 @@
 #include <exception>
 #include <format>
 #include <map>
+#include <tuple>
 #include <string>
 #include <vector>
 #include <utility>
@@ -1503,10 +1505,363 @@ void resourceDumps(const stdfs::path& root) {
     }
 }
 
+// --- Executable phase: what the original program is made of. Names and
+// numbers only (PE header, sections, imported functions, MSVC RTTI class
+// names, gameplay-looking strings); no code is copied. See docs/EXECUTABLE.md.
+namespace pe {
+
+std::uint32_t u32(const std::vector<std::byte>& b, std::size_t at) {
+    if (at + 4 > b.size()) return 0;
+    std::uint32_t v;
+    std::memcpy(&v, b.data() + at, 4);
+    return v;
+}
+std::uint16_t u16(const std::vector<std::byte>& b, std::size_t at) {
+    if (at + 2 > b.size()) return 0;
+    std::uint16_t v;
+    std::memcpy(&v, b.data() + at, 2);
+    return v;
+}
+std::string cstr(const std::vector<std::byte>& b, std::size_t at, std::size_t max = 256) {
+    std::string s;
+    for (; at < b.size() && s.size() < max; ++at) {
+        const char ch = static_cast<char>(b[at]);
+        if (ch == 0) break;
+        s += ch;
+    }
+    return s;
+}
+
+struct Section {
+    std::string name;
+    std::uint32_t va = 0, vsize = 0, rawOff = 0, rawSize = 0, flags = 0;
+};
+
+double entropy(std::span<const std::byte> d) {
+    if (d.empty()) return 0;
+    std::array<std::size_t, 256> n{};
+    for (auto x : d) ++n[static_cast<unsigned char>(x)];
+    double e = 0;
+    for (auto c : n)
+        if (c) {
+            const double p = static_cast<double>(c) / static_cast<double>(d.size());
+            e -= p * std::log2(p);
+        }
+    return e;
+}
+
+std::vector<Section> report(const stdfs::path& path, const std::vector<std::byte>& b) {
+    if (b.size() < 64 || b[0] != std::byte{'M'} || b[1] != std::byte{'Z'}) { print("  not an MZ executable\n"); return {}; }
+    const std::size_t pe = u32(b, 0x3C);
+    if (u32(b, pe) != 0x00004550) { print("  no PE header\n"); return {}; }
+    const std::size_t coff = pe + 4;
+    const auto machine = u16(b, coff), nsec = u16(b, coff + 2), optSize = u16(b, coff + 16), chars = u16(b, coff + 18);
+    const auto stamp = u32(b, coff + 4);
+    const std::size_t opt = coff + 20;
+    const auto magic = u16(b, opt);
+    const bool pe32 = magic == 0x10B;
+    const auto entry = u32(b, opt + 16), imageBase = pe32 ? u32(b, opt + 28) : 0;
+    const auto subsystem = u16(b, opt + 68);
+    const std::size_t dirs = opt + (pe32 ? 96 : 112);
+    print(std::format("  machine 0x{:X}, {} sections, timestamp {} (unix), characteristics 0x{:X}, optional magic 0x{:X}\n", machine, nsec,
+                      stamp, chars, magic));
+    print(std::format("  image base 0x{:X}, entry point RVA 0x{:X}, subsystem {} ({})\n", imageBase, entry, subsystem,
+                      subsystem == 2 ? "GUI" : subsystem == 3 ? "console" : "?"));
+    std::vector<Section> secs;
+    const std::size_t st = opt + optSize;
+    for (std::size_t i = 0; i < nsec; ++i) {
+        const std::size_t s = st + i * 40;
+        Section x;
+        x.name = cstr(b, s, 8);
+        x.vsize = u32(b, s + 8);
+        x.va = u32(b, s + 12);
+        x.rawSize = u32(b, s + 16);
+        x.rawOff = u32(b, s + 20);
+        x.flags = u32(b, s + 36);
+        secs.push_back(x);
+        const std::size_t end = std::min<std::size_t>(b.size(), std::size_t(x.rawOff) + x.rawSize);
+        const auto body = x.rawOff < end ? std::span<const std::byte>(b).subspan(x.rawOff, end - x.rawOff) : std::span<const std::byte>{};
+        print(std::format("  section {:<8} va 0x{:08X} vsize 0x{:08X} raw 0x{:08X}+0x{:08X} flags 0x{:08X} entropy {:.2f}{}\n", x.name, x.va,
+                          x.vsize, x.rawOff, x.rawSize, x.flags, entropy(body),
+                          (entry >= x.va && entry < x.va + std::max(x.vsize, x.rawSize)) ? "  <- entry" : ""));
+    }
+    auto off = [&](std::uint32_t rva) -> std::size_t {
+        for (const auto& s : secs)
+            if (rva >= s.va && rva < s.va + std::max(s.vsize, s.rawSize)) return std::size_t(rva - s.va) + s.rawOff;
+        return std::size_t(-1);
+    };
+    const char* dirNames[] = {"export", "import", "resource", "exception", "security", "reloc", "debug", "arch", "globalptr", "tls",
+                              "loadconfig", "boundimport", "IAT", "delayimport", "CLR", "reserved"};
+    for (int d = 0; d < 16; ++d) {
+        const auto rva = u32(b, dirs + d * 8), size = u32(b, dirs + d * 8 + 4);
+        if (rva || size) print(std::format("  directory {:<12} rva 0x{:08X} size 0x{:X}\n", dirNames[d], rva, size));
+    }
+    // Imports: one line per DLL, every named function.
+    const auto impRva = u32(b, dirs + 8);
+    std::size_t imp = impRva ? off(impRva) : std::size_t(-1);
+    for (int guard = 0; imp != std::size_t(-1) && imp + 20 <= b.size() && guard < 256; ++guard, imp += 20) {
+        const auto lookup = u32(b, imp), nameRva = u32(b, imp + 12), iat = u32(b, imp + 16);
+        if (!nameRva) break;
+        const auto nameOff = off(nameRva);
+        const std::string dll = nameOff == std::size_t(-1) ? "?" : cstr(b, nameOff);
+        std::size_t t = off(lookup ? lookup : iat);
+        std::vector<std::string> fns;
+        for (int g = 0; t != std::size_t(-1) && t + 4 <= b.size() && g < 4096; ++g, t += 4) {
+            const auto v = u32(b, t);
+            if (!v) break;
+            if (v & 0x80000000u) fns.push_back(std::format("#{}", v & 0xFFFF));
+            else {
+                const auto h = off(v);
+                fns.push_back(h == std::size_t(-1) ? "?" : cstr(b, h + 2));
+            }
+        }
+        print(std::format("  import {} ({}):", dll, fns.size()));
+        for (const auto& f : fns) print(" " + f);
+        print("\n");
+    }
+    (void)path;
+    return secs;
+}
+
+// Printable runs of at least minLen bytes, with their file offsets.
+std::vector<std::pair<std::size_t, std::string>> strings(const std::vector<std::byte>& b, std::size_t minLen) {
+    std::vector<std::pair<std::size_t, std::string>> out;
+    std::string cur;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= b.size(); ++i) {
+        const int ch = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+        if (ch >= 0x20 && ch < 0x7F) {
+            if (cur.empty()) start = i;
+            cur += static_cast<char>(ch);
+        } else {
+            if (cur.size() >= minLen) out.emplace_back(start, cur);
+            cur.clear();
+        }
+    }
+    return out;
+}
+
+} // namespace pe
+
+void executableReport(const stdfs::path& root) {
+    std::vector<stdfs::path> exes;
+    std::error_code ec;
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec)) continue;
+        const auto ext = fs::toLower(it->path().extension().string());
+        if (ext == ".exe" || ext == ".dll") exes.push_back(it->path());
+    }
+    std::sort(exes.begin(), exes.end());
+    for (const auto& p : exes) print(std::format("{} ({} bytes)\n", stdfs::relative(p, root, ec).generic_string(), stdfs::file_size(p, ec)));
+    // The game itself: the biggest .exe (Dredd.exe on GOG and Steam).
+    stdfs::path game;
+    std::uintmax_t best = 0;
+    for (const auto& p : exes)
+        if (fs::toLower(p.extension().string()) == ".exe" && stdfs::file_size(p, ec) > best) { best = stdfs::file_size(p, ec); game = p; }
+    if (game.empty()) { print("no .exe found\n"); return; }
+    auto raw = fs::readFile(game);
+    if (!raw) { print("cannot read the executable\n"); return; }
+    const auto& b = *raw;
+    print(std::format("\n=== {} ===\n", game.filename().string()));
+    const auto secs = pe::report(game, b);
+    for (const auto& p : exes) {
+        if (p == game || fs::toLower(p.extension().string()) != ".dll") continue;
+        auto d = fs::readFile(p);
+        if (!d) continue;
+        print(std::format("\n=== {} ===\n", p.filename().string()));
+        (void)pe::report(p, *d);
+    }
+
+    const auto all = pe::strings(b, 4);
+    // MSVC RTTI type descriptors name every polymorphic class (none in the
+    // GOG build: report 23).
+    std::set<std::string> classes;
+    for (const auto& [o, s] : all) {
+        for (std::size_t at = 0; (at = s.find(".?A", at)) != std::string::npos; ++at) {
+            const auto end = s.find("@@", at);
+            if (end != std::string::npos) classes.insert(s.substr(at, end + 2 - at));
+        }
+    }
+    print(std::format("\n=== RTTI class names: {} ===\n", classes.size()));
+    for (const auto& c : classes) print("  " + c + "\n");
+
+    // Every ASCII string of 5+ characters in the data sections (not code):
+    // console variables, chunk tags, file names, messages, AI state names.
+    auto inData = [&](std::size_t off) {
+        for (const auto& s : secs)
+            if (off >= s.rawOff && off < std::size_t(s.rawOff) + s.rawSize) return (s.flags & 0x20000000u) == 0;
+        return false;
+    };
+    std::size_t shown = 0;
+    print("\n=== ASCII strings (5+ chars) in the data sections, file offset first ===\n");
+    for (const auto& [o, s] : all) {
+        if (s.size() < 5 || !inData(o)) continue;
+        ++shown;
+        print(std::format("  0x{:07X} {}\n", o, s.size() > 200 ? s.substr(0, 200) + "..." : s));
+    }
+    print(std::format("{} shown of {} strings in the file\n", shown, all.size()));
+    // Every UTF-16 string (console help, menus, messages).
+    std::size_t wide = 0;
+    print("\n=== UTF-16 strings (4+ chars) ===\n");
+    for (std::size_t phase = 0; phase < 2; ++phase) {
+        std::string cur;
+        std::size_t start = 0;
+        for (std::size_t i = phase; i + 1 < b.size(); i += 2) {
+            const int lo = static_cast<unsigned char>(b[i]), hi = static_cast<unsigned char>(b[i + 1]);
+            if (hi == 0 && lo >= 0x20 && lo < 0x7F) {
+                if (cur.empty()) start = i;
+                cur += static_cast<char>(lo);
+                continue;
+            }
+            if (cur.size() >= 4 && inData(start)) { print(std::format("  0x{:07X} {}\n", start, cur)); ++wide; }
+            cur.clear();
+        }
+    }
+    print(std::format("{} UTF-16 strings\n", wide));
+}
+
+// ENTI: one entity per chunk, grouped by the u32 type at +4 (report 23),
+// with the placement block found by shape (asura::decodeENTI). Save games
+// hold types the levels don't (0x8000, 0x8006: the live player?); their
+// float triples are matched against level entity positions to find which
+// level entity type the player starts on.
+void entityReport(const stdfs::path& root) {
+    struct Item {
+        std::string file;
+        bool save = false;
+        asura::Entity e;
+        std::vector<std::byte> raw;
+    };
+    std::vector<Item> items;
+    std::vector<std::pair<std::string, std::vector<std::byte>>> plrd;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto name = path.filename().string();
+        const bool save = fs::toLower(path.extension().string()) == ".dsg";
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            if (tag == "plrd") plrd.emplace_back(std::format("{} v{}", name, c.version), std::vector<std::byte>(c.payload.begin(), c.payload.end()));
+            if (tag != "ENTI") continue;
+            try {
+                Item it{name, save, asura::decodeENTI(c.payload), std::vector<std::byte>(c.payload.begin(), c.payload.end())};
+                items.push_back(std::move(it));
+            } catch (const std::exception&) {
+            }
+        }
+    });
+    auto words = [](const std::vector<std::byte>& p, std::size_t maxWords) {
+        std::string s;
+        for (std::size_t i = 0; i + 4 <= p.size() && i / 4 < maxWords; i += 4) {
+            const auto v = pe::u32(p, i);
+            float f;
+            std::memcpy(&f, &v, 4);
+            const bool niceFloat = std::isfinite(f) && std::fabs(f) > 1e-4f && std::fabs(f) < 1e6f;
+            if (niceFloat && v > 0x10000) s += std::format(" {:.4g}f", f);
+            else s += std::format(" {}", v);
+        }
+        if (p.size() / 4 > maxWords) s += " ...";
+        return s;
+    };
+    struct Group {
+        std::size_t count = 0, placed = 0, inSaves = 0;
+        std::map<std::size_t, int> sizes, offsets, offsetsFromEnd;
+        std::map<float, int> values;
+        std::set<std::string> files, names;
+        std::vector<const Item*> samples;
+    };
+    std::map<std::uint32_t, Group> groups;
+    for (const auto& it : items) {
+        auto& g = groups[it.e.type];
+        ++g.count;
+        if (it.save) ++g.inSaves;
+        g.files.insert(it.file);
+        ++g.sizes[it.raw.size()];
+        if (it.e.placed) {
+            ++g.placed;
+            ++g.offsets[it.e.placementOffset];
+            ++g.offsetsFromEnd[it.raw.size() - it.e.placementOffset];
+            ++g.values[it.e.placementValue];
+        }
+        if (!it.e.name.empty() && g.names.size() < 40) g.names.insert(it.e.name);
+        // Samples from different files.
+        bool newFile = true;
+        for (const auto* s : g.samples) newFile &= s->file != it.file;
+        if (g.samples.size() < 4 && newFile) g.samples.push_back(&it);
+    }
+    print(std::format("{} ENTI chunks, {} types (u32 at +4)\n", items.size(), groups.size()));
+    auto hist = [](const auto& m, int maxN) {
+        std::string s;
+        int k = 0;
+        for (const auto& [key, n] : m) {
+            if (++k > maxN) { s += " ..."; break; }
+            s += std::format(" {}x{}", key, n);
+        }
+        return s;
+    };
+    for (const auto& [type, g] : groups) {
+        print(std::format("\n-- type 0x{:04X} ({}): {} chunks ({} in saves) in {} files, placed {}; sizes:{}\n", type, type, g.count, g.inSaves,
+                          g.files.size(), g.placed, hist(g.sizes, 10)));
+        if (g.placed) {
+            print(std::format("   placement offset:{}  from end:{}  value after rotation:{}\n", hist(g.offsets, 8), hist(g.offsetsFromEnd, 8),
+                              hist(g.values, 8)));
+        }
+        if (!g.names.empty()) {
+            print("   names:");
+            for (const auto& n : g.names) print(" " + n);
+            print("\n");
+        }
+        for (const auto* sm : g.samples) {
+            print(std::format("   {} id {} [{}]:{}\n", sm->file, sm->e.id, sm->raw.size(), words(sm->raw, 72)));
+            if (sm->e.placed) {
+                print(std::format("      at {:.2f} {:.2f} {:.2f}, rotation {:.3f} {:.3f} {:.3f} {:.3f} (yaw {:.1f} deg)\n", sm->e.position[0],
+                                  sm->e.position[1], sm->e.position[2], sm->e.rotation[0], sm->e.rotation[1], sm->e.rotation[2],
+                                  sm->e.rotation[3], asura::entityYaw(sm->e.rotation) * 57.29578f));
+            }
+        }
+    }
+    print("\nENTI types per file:\n");
+    std::map<std::string, std::map<std::uint32_t, int>> perFile;
+    for (const auto& it : items) ++perFile[it.file][it.e.type];
+    for (const auto& [file, m] : perFile) {
+        print("  " + file + ":");
+        for (const auto& [t, n] : m) print(std::format(" 0x{:X}:{}", t, n));
+        print("\n");
+    }
+
+    // Save-only entities in full, then their float triples matched against
+    // placed level entities.
+    std::set<std::uint32_t> levelTypes;
+    for (const auto& it : items)
+        if (!it.save) levelTypes.insert(it.e.type);
+    print("\nsave-only entity types in full:\n");
+    for (const auto& it : items) {
+        if (!it.save || levelTypes.count(it.e.type)) continue;
+        print(std::format("  {} id {} type 0x{:X} [{}]:{}\n", it.file, it.e.id, it.e.type, it.raw.size(), words(it.raw, 400)));
+        std::size_t shown = 0;
+        for (std::size_t at = 8; at + 12 <= it.raw.size() && shown < 30; at += 4) {
+            float v[3];
+            std::memcpy(v, it.raw.data() + at, 12);
+            bool ok = true, big = false;
+            for (float x : v) { ok &= std::isfinite(x) && std::fabs(x) < 5000; big |= std::fabs(x) > 0.5f; }
+            if (!ok || !big) continue;
+            for (const auto& l : items) {
+                if (l.save || !l.e.placed) continue;
+                const float dx = l.e.position[0] - v[0], dy = l.e.position[1] - v[1], dz = l.e.position[2] - v[2];
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d > 2.0f) continue;
+                print(std::format("    @{} ({:.2f} {:.2f} {:.2f}) is {:.2f} from {} id {} type 0x{:X}\n", at, v[0], v[1], v[2], d, l.file, l.e.id,
+                                  l.e.type));
+                if (++shown >= 30) break;
+            }
+        }
+    }
+    print(std::format("\nplrd: {} chunks, all words (int, or float when it looks like one)\n", plrd.size()));
+    for (const auto& [where, p] : plrd) print(std::format("  {} [{}]:{}\n", where, p.size(), words(p, 32)));
+}
+
 // Runs every analysis in one pass and writes a single text file to share.
 // It holds structure only (file names, sizes, tags, short hex samples of
 // headers), never whole game files.
-int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
+int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everything) {
     std::FILE* f = std::fopen(outPath.string().c_str(), "wb");
     if (!f) throw std::runtime_error("cannot write " + outPath.string());
     g_out = f;
@@ -1517,6 +1872,8 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
         try { fn(); } catch (const std::exception& e) { print(std::format("ERROR: {}\n", e.what())); }
     };
 
+    guarded("executable: Dredd.exe header, sections, imports, RTTI class names, gameplay strings", [&] { executableReport(root); });
+    guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });
     guarded("scan", [&] { cmdScan(root); });
     guarded("tags (field analysis, 3 samples, 64 bytes each)", [&] { cmdTags(root, "", 3, 64, true); });
@@ -1525,10 +1882,13 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("resources: types, extensions, samples of unknown types", [&] { resourceSamples(root); });
     guarded("level structure: EMOD and field statistics", [&] { levelStats(root); });
     guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
-    guarded("animations: HCAN key data hypotheses", [&] { animationHypotheses(root); });
-    guarded("animations: HCAN key data", [&] { animationSamples(root); });
-    guarded("audio: Bink, WAV formats, speech ids, sound mappings, esfx, MRVB, music references", [&] { audioReport(root); });
-    guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
+    // Finished areas (animations, audio) only with "all": they are slow.
+    if (everything) {
+        guarded("animations: HCAN key data hypotheses", [&] { animationHypotheses(root); });
+        guarded("animations: HCAN key data", [&] { animationSamples(root); });
+        guarded("audio: Bink, WAV formats, speech ids, sound mappings, esfx, MRVB, music references", [&] { audioReport(root); });
+    }
+    guarded("navigation: NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",
                            "WTHR", "CUTS", "ATBL", "PTXT", "TTXT", "SMSG", "SNDN", "MTNM", "FRAG", "STPS", "FNFO",
@@ -1612,7 +1972,8 @@ int usage() {
                "  asura-tool extract-resources <file> <out dir>\n"
                "  asura-tool texture    <in.dds|in.tga> [out.tga]\n"
                "  asura-tool install    <source dir> <dest dir>\n"
-               "  asura-tool report     <game dir> <out.txt>   run everything, write one shareable text file\n"
+               "  asura-tool report     <game dir> <out.txt> [all]  write one shareable text file (all: also the finished\n"
+               "                        animation and audio sections, which are slow)\n"
                "  asura-tool list       <game dir>             every resource in the install\n"
                "  asura-tool export     <game dir> <out dir> [textures|sounds|models|levels|all]\n"
                "  asura-tool validate   <game dir>             check every chunk decoder against all data\n"
@@ -1643,7 +2004,7 @@ int main(int argc, char** argv) {
         if (cmd == "validate") return cmdValidate(argv[2]);
         if (cmd == "bink") return cmdBink(argv[2], argc >= 4 ? argv[3] : "");
         if (cmd == "export" && argc >= 4) return cmdExport(argv[2], argv[3], argc >= 5 ? argv[4] : "all");
-        if (cmd == "report" && argc >= 4) return cmdReport(argv[2], argv[3]);
+        if (cmd == "report" && argc >= 4) return cmdReport(argv[2], argv[3], argc >= 5 && std::string(argv[4]) == "all");
         if (cmd == "install" && argc >= 4) return cmdInstall(argv[2], argv[3]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

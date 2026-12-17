@@ -13,14 +13,19 @@
 #include "formats/asura/Animation.hpp"
 #include "formats/bink/Bink.hpp"
 #include "formats/asura/Sound.hpp"
+#include "formats/asura/Entity.hpp"
 #include "formats/asura/SoundBank.hpp"
+#include "game/Character.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
 #include "formats/image/Image.hpp"
 #include "install/Installer.hpp"
 
+#include <cstdint>
 #include <cstdio>
+#include <exception>
+#include <span>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -876,6 +881,108 @@ void testSoundBank() {
     CHECK(bank.ambience(empty, 4) && bank.ambience(empty, 4)->dataOffset == 100 && bank.ambience(empty, 6149) == nullptr);
 }
 
+void testEntity() {
+    // Synthetic entity shaped like report 23's type 7: id, type, three
+    // words, then the placement block (2, junk, 6, position, rotation, 5.0).
+    std::vector<std::byte> p;
+    auto u = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) p.push_back(static_cast<std::byte>((v >> (8 * i)) & 0xFF)); };
+    auto f = [&](float v) { std::uint32_t x; std::memcpy(&x, &v, 4); u(x); };
+    u(100033); u(7); u(1); u(0); u(0);
+    u(2); u(0x0012F724); u(6);
+    f(37.25f); f(14.5f); f(-79.0f);
+    f(0.0f); f(0.70710678f); f(0.0f); f(0.70710678f);
+    f(5.0f);
+    u(0); u(1);
+    for (char ch : std::string("Hostage_CasualFemale")) p.push_back(static_cast<std::byte>(ch));
+    p.push_back(std::byte{0});
+    while (p.size() % 4) p.push_back(std::byte{0});
+    const auto e = asura::decodeENTI(p);
+    CHECK(e.id == 100033 && e.type == 7);
+    CHECK(e.placed && e.placementOffset == 20);
+    CHECK(std::fabs(e.position[0] - 37.25f) < 1e-5f && std::fabs(e.position[2] + 79.0f) < 1e-5f);
+    CHECK(std::fabs(e.placementValue - 5.0f) < 1e-6f);
+    CHECK(e.name == "Hostage_CasualFemale");
+    // A quarter turn about y turns +z towards +x: yaw pi/2.
+    CHECK(std::fabs(asura::entityYaw(e.rotation) - 1.5707963f) < 1e-4f);
+    // No placement block: a box entity like type 0x16.
+    std::vector<std::byte> box(64, std::byte{0});
+    box[0] = std::byte{48}; box[4] = std::byte{22};
+    const auto b = asura::decodeENTI(box);
+    CHECK(b.type == 22 && !b.placed);
+    bool threw = false;
+    try { (void)asura::decodeENTI(std::span<const std::byte>(box).first(4)); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+}
+
+void testCharacter() {
+    using game::Vec3;
+    game::CollisionWorld world;
+    // A 20 x 20 floor at y = 0 and a wall at x = 3 (facing -x).
+    world.addTriangle({-10, 0, -10}, {10, 0, -10}, {10, 0, 10});
+    world.addTriangle({-10, 0, -10}, {10, 0, 10}, {-10, 0, 10});
+    world.addTriangle({3, 0, -10}, {3, 4, -10}, {3, 4, 10});
+    world.addTriangle({3, 0, -10}, {3, 4, 10}, {3, 0, 10});
+    // A 30-degree ramp rising towards -x, from x = -4 (y 0) to x = -8.
+    const float rise = std::tan(0.5236f) * 4.0f;
+    world.addTriangle({-4, 0, -2}, {-8, rise, -2}, {-8, rise, 2});
+    world.addTriangle({-4, 0, -2}, {-8, rise, 2}, {-4, 0, 2});
+    world.build(2.0f);
+    CHECK(world.triangleCount() == 6);
+    const float dt = 1.0f / 60.0f;
+
+    // Falls from 2 m and lands on the floor.
+    game::Character c;
+    c.position = {0, 2, 0};
+    game::MoveInput in;
+    for (int i = 0; i < 120; ++i) c.step(world, in, dt);
+    CHECK(c.grounded && std::fabs(c.position[1]) < 0.02f);
+
+    // A jump press is used once: the character leaves the floor, peaks near
+    // v^2 / 2g, lands again, and does not jump a second time.
+    in.jump = true;
+    float peak = 0;
+    for (int i = 0; i < 120; ++i) {
+        c.step(world, in, dt);
+        peak = std::max(peak, c.position[1]);
+    }
+    const float expected = c.params.jumpSpeed * c.params.jumpSpeed / (2 * c.params.gravity);
+    CHECK(c.jumps == 1 && !in.jump && c.grounded);
+    CHECK(peak > expected * 0.9f && peak < expected * 1.05f);
+
+    // A press while airborne is dropped (no mid-air jump).
+    in.jump = true;
+    c.position = {0, 3, 0};
+    c.velocity = {0, 0, 0};
+    c.grounded = false;
+    c.step(world, in, dt);
+    CHECK(c.jumps == 1 && !in.jump);
+    for (int i = 0; i < 120; ++i) c.step(world, in, dt);
+
+    // Walking at the wall stops one radius short of it.
+    in.forward = 1; in.yaw = 1.5708f; // +x
+    for (int i = 0; i < 180; ++i) c.step(world, in, dt);
+    CHECK(c.position[0] < 3 - c.params.radius + 0.02f && c.position[0] > 3 - c.params.radius - 0.05f && c.grounded);
+
+    // Walking up the 30-degree ramp: grounded all the way, ends up on top.
+    c.position = {-3, 0, 0}; c.velocity = {0, 0, 0};
+    in.yaw = -1.5708f; // -x
+    bool alwaysGrounded = true;
+    for (int i = 0; i < 90; ++i) {
+        c.step(world, in, dt);
+        if (i > 2 && c.position[0] > -7.5f) alwaysGrounded &= c.grounded;
+    }
+    CHECK(alwaysGrounded && c.position[1] > 1.0f);
+
+    // The same simulation, stepped at 60 Hz whatever the frame rate: a press
+    // latched during a frame that runs no step is used by the next step.
+    game::Character d;
+    game::MoveInput di;
+    for (int i = 0; i < 60; ++i) d.step(world, di, dt);
+    di.jump = true;  // pressed during a short frame (no step this frame)
+    d.step(world, di, dt); // next frame's step uses it
+    CHECK(d.jumps == 1 && d.velocity[1] > 0);
+}
+
 } // namespace
 
 int main() {
@@ -907,6 +1014,8 @@ int main() {
         {"Sound", testSound},
         {"BinkAudio", testBinkAudio},
         {"SoundBank", testSoundBank},
+        {"Character", testCharacter},
+        {"Entity", testEntity},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

@@ -31,7 +31,9 @@ Early groundwork. What works today:
 | Level ambience: sound emitters (PHON) played through a multi-voice SDL3 mixer | done, confirmed on game data (1,220 emitters) |
 | Animation (HCAN): bone tracks, key times, positions and rotations, played on skeletons in the browser | done, confirmed on game data (1801/1801, walk cycle by eye) |
 | Bink audio (music, cutscene speech), speech ids and per-level sound mappings | done, confirmed on game data (64/64 Bink files) |
-| Bink video, scripting, gameplay | not started |
+| Player movement: fixed 60 Hz steps, collision with the level, latched jump (walk mode in the browser, P) | first version, needs trying on game data |
+| Level entities (ENTI): id, type and placement (position, rotation) | started: placement found by shape, the rest undecoded |
+| Bink video, scripting, AI, weapons | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
 has been confirmed against the GOG release. Most chunk types are still being
@@ -117,7 +119,14 @@ timing code (A/D move, Space jump). Other modes:
   lighting (off, as stored, doubled). H plays the level's ambient sound
   emitters (yellow markers), louder as the camera gets closer. G switches to a fly camera: W/S/A/D
   move, Space/C up and down, I/J/K/L look, Shift for speed; G again returns
-  to orbiting. Esc quits.
+  to orbiting. P walks the level as a player (1.8 units tall): W/A/S/D
+  move, Shift runs, Space jumps, I/J/K/L look; P again returns to the fly
+  camera. The simulation runs in fixed 1/60 s steps whatever the frame
+  rate, and a jump press is latched until the next step uses it, which is
+  the cure for the original's jump bug. N shows the level's entities
+  (ENTI) as cyan markers with a line the way each one faces: all of them,
+  then one type at a time. U jumps the camera (or the walking player) to
+  the next shown entity, facing its way. Esc quits.
 - Animations (tab 5) play an animation on the skeleton with the same bone
   count from the same file, as lines between joints. Space pauses, `,`/`.`
   step, B shows the bind pose.
@@ -143,8 +152,9 @@ The quickest way to share everything about your install is one command:
 ```
 
 It writes a single text file with file names, sizes, chunk tags and short hex
-samples of headers, but never whole game files. Upload that file. The
-individual commands below are for digging into one thing.
+samples of headers, but never whole game files. Upload that file. Adding
+`all` at the end also runs the finished (and slow) animation and audio
+sections. The individual commands below are for digging into one thing.
 
 ```bash
 ./build/release/bin/asura-tool survey /path/to/game

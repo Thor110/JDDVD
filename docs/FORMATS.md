@@ -497,3 +497,38 @@ PHON: u32 count, count x 84 bytes:                       ambient emitters placed
 ```
 
 Both fit the report-9 samples exactly (16 emitters x 84 + 4 = 1,348 bytes).
+
+### Entities and player data (ENTI v0, plrd v3) — `src/formats/asura/Entity.cpp`
+
+ENTI holds one entity per chunk: 10,890 chunks in 40 files, including the
+two save games (report 23).
+
+```
+u32 uniqueId   100001.. (4 chunks below 100000, 27 at 200000..)
+u32 type       0x0001..0x0018 and 0x8000..0x801F
+...            type-specific
+```
+
+Many types carry the same placement block, at an offset that depends on the
+type:
+
+```
+u32 2, u32 0x0012F7xx (a stack address left in the file), u32 6,
+f32 position[3], f32 rotation[4] (x, y, z, w; unit length, mostly yaw only),
+f32 value (100.0 in most, 5.0 in some)
+```
+
+Seen in types 0x6, 0x7, 0x8, 0x13, 0x15, 0x8001, 0x8004, 0x8009, 0x8010,
+0x8016 and others. Names appear in some: 0x8001 "Hostage_CasualFemale"
+(characters, 712..9,916 bytes), 0x800E "VampireM_SeekPlayer" (AI),
+0x801F "HoodF_Stumpgun_Arcade" (spawn lists in the arcade levels). 0x16 (60..64 bytes)
+holds two points, a box (a trigger volume?). 0x8000 and 0x8006 appear once
+in each save game and in no level: probably the live player and the game
+state. The report matches the save's 0x8000 floats against level entity
+positions to find the type the player starts on.
+
+`plrd` is 28..56 bytes, two per level (player 0 and 1): 100.0, 25.0, a
+small number (0..3), 2, the player index, then a level-specific list. 100
+and 25 are probably starting health and armour (or health and its
+regeneration?); the rest looks like the starting weapons and ammo. No
+position.

@@ -97,7 +97,7 @@ int Engine::run() {
     while (!input_.quitRequested()) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (browser_ && e.type == SDL_EVENT_KEY_DOWN) browser_->handleKey(e.key.key);
+            if (browser_ && e.type == SDL_EVENT_KEY_DOWN) browser_->handleKey(e.key.key, e.key.repeat);
             input_.handleEvent(e);
         }
 

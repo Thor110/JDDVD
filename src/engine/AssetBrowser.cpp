@@ -91,6 +91,10 @@ void AssetBrowser::clearLoaded() {
     effectInfo_.clear();
     bank_.setLevel({}, {}, {});
     soundInfo_.clear();
+    walk_ = false;
+    entities_.clear();
+    entityTypes_.clear();
+    entityCursor_ = 0;
 }
 
 SDL_Texture* AssetBrowser::uploadTexture(const image::Image& img) {
@@ -191,6 +195,60 @@ void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
     if (ambience_) startAmbience();
 }
 
+void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
+    std::size_t failed = 0;
+    for (const auto* c : index_.chunksIn(container, "ENTI")) {
+        try {
+            if (auto data = asura::ResourceIndex::readData(*c)) entities_.push_back(asura::decodeENTI(*data));
+        } catch (const std::exception&) {
+            ++failed;
+        }
+    }
+    for (const auto& e : entities_)
+        if (e.placed && std::find(entityTypes_.begin(), entityTypes_.end(), e.type) == entityTypes_.end()) entityTypes_.push_back(e.type);
+    std::sort(entityTypes_.begin(), entityTypes_.end());
+    if (entityFilter_ >= static_cast<int>(entityTypes_.size())) entityFilter_ = -1;
+    if (failed) status_ = std::format("{} ENTI chunks failed to decode", failed);
+}
+
+bool AssetBrowser::entityShown(const asura::Entity& e) const {
+    if (!e.placed || entityFilter_ == -2) return false;
+    return entityFilter_ == -1 || e.type == entityTypes_[static_cast<std::size_t>(entityFilter_)];
+}
+
+void AssetBrowser::cycleEntityFilter() {
+    if (entityTypes_.empty()) { status_ = "no placed entities in this level"; return; }
+    ++entityFilter_;
+    if (entityFilter_ >= static_cast<int>(entityTypes_.size())) entityFilter_ = -2;
+    entityCursor_ = 0;
+}
+
+// The camera (or the walking player) to the next shown entity, facing its way.
+void AssetBrowser::gotoNextEntity() {
+    if (entityFilter_ == -2) entityFilter_ = -1;
+    const std::size_t n = entities_.size();
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t i = (entityCursor_ + k) % n;
+        const auto& e = entities_[i];
+        if (!entityShown(e)) continue;
+        entityCursor_ = i + 1;
+        camYaw_ = asura::entityYaw(e.rotation);
+        camPitch_ = 0;
+        if (walk_) {
+            player_.position = e.position;
+            player_.velocity = {};
+        } else {
+            fly_ = true;
+            camPos_ = {e.position[0], e.position[1] + 1.65f, e.position[2]};
+        }
+        status_ = std::format("entity id {} type 0x{:X}{} at {:.2f} {:.2f} {:.2f}, facing {:.0f} deg", e.id, e.type,
+                              e.name.empty() ? "" : " \"" + e.name + "\"", e.position[0], e.position[1], e.position[2],
+                              asura::entityYaw(e.rotation) * 57.29578f);
+        return;
+    }
+    status_ = "no entity of this type is placed";
+}
+
 void AssetBrowser::startAmbience() {
     stopAmbience();
     if (emitters_.empty()) return;
@@ -237,6 +295,7 @@ void AssetBrowser::updateAmbience() {
 void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
     loadLevelSounds(emodEntry.container);
+    loadLevelEntities(emodEntry.container);
     const auto envs = index_.chunksIn(emodEntry.container, "Env");
     std::string envError;
     if (!showStructure_ && !envs.empty()) {
@@ -363,6 +422,21 @@ void AssetBrowser::updateFlyCamera() {
     if (k[SDL_SCANCODE_L]) camYaw_ += turn;
     if (k[SDL_SCANCODE_I]) camPitch_ = std::min(camPitch_ + turn, 1.5f);
     if (k[SDL_SCANCODE_K]) camPitch_ = std::max(camPitch_ - turn, -1.5f);
+    if (walk_) {
+        walkInput_.forward = (k[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_S] ? 1.0f : 0.0f);
+        walkInput_.strafe = (k[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_A] ? 1.0f : 0.0f);
+        walkInput_.run = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
+        walkInput_.yaw = camYaw_;
+        constexpr double kStep = 1.0 / 60.0;
+        walkAccum_ += dt;
+        for (int n = 0; walkAccum_ >= kStep && n < 8; ++n) {
+            player_.step(walkWorld_, walkInput_, static_cast<float>(kStep));
+            walkAccum_ -= kStep;
+            ++walkTicks_;
+        }
+        camPos_ = player_.eye();
+        return;
+    }
     const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
     const float rx = std::cos(camYaw_), rz = -std::sin(camYaw_);
     auto move = [&](float ax, float ay, float az) {
@@ -375,6 +449,64 @@ void AssetBrowser::updateFlyCamera() {
     if (k[SDL_SCANCODE_A]) move(-rx, 0, -rz);
     if (k[SDL_SCANCODE_SPACE]) move(0, 1, 0);
     if (k[SDL_SCANCODE_C]) move(0, -1, 0);
+}
+
+void AssetBrowser::toggleWalk() {
+    if (walk_) {
+        walk_ = false;
+        status_ = "walk off (fly camera)";
+        return;
+    }
+    if (list().empty()) return;
+    if (zUp_) { status_ = "walk needs the y-up view: press Y first"; return; }
+    const auto* e = list()[static_cast<std::size_t>(cursor_)];
+    if (walkContainer_ != e->container) {
+        walkWorld_.clear();
+        // Collide with exactly what is drawn: the loaded level triangles
+        // (Env = EMOD + pivot on game data, report 5); the EMOD chunks only
+        // when nothing is loaded.
+        for (const auto& t : triangles_) walkWorld_.addTriangle(positions_[t[0]], positions_[t[1]], positions_[t[2]]);
+        if (walkWorld_.triangleCount() == 0)
+            for (const auto* c : index_.chunksIn(e->container, "EMOD"))
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                try { walkWorld_.addEmod(asura::decodeEMOD(*data)); } catch (const std::exception& ex) { status_ = std::string("EMOD: ") + ex.what(); }
+            }
+        walkWorld_.build(4.0f);
+        walkContainer_ = e->container;
+    }
+    if (walkWorld_.triangleCount() == 0) { status_ = "no collision (EMOD) for this level"; return; }
+    // Start where the fly camera is (or the level centre), standing on whatever is below.
+    game::Vec3 start = fly_ ? camPos_ : center_;
+    float d = 0;
+    game::Vec3 n{};
+    bool below = walkWorld_.raycast(start, {0, -1, 0}, radius_ * 4, d, n) && n[1] > 0.5f;
+    if (below) start[1] -= d;
+    else {
+        // Nothing to stand on below the start: drop rays from above the level
+        // on a grid around it and take the floor nearest to the start, below it if there is one.
+        float bestD2 = 1e30f;
+        game::Vec3 best{};
+        const int g = 16;
+        for (int i = -g; i <= g; ++i)
+            for (int k = -g; k <= g; ++k) {
+                const game::Vec3 from{start[0] + radius_ * float(i) / g, center_[1] + radius_ * 2, start[2] + radius_ * float(k) / g};
+                if (!walkWorld_.raycast(from, {0, -1, 0}, radius_ * 4, d, n) || n[1] <= 0.5f) continue;
+                const game::Vec3 hit{from[0], from[1] - d, from[2]};
+                const float dx = hit[0] - start[0], dy = hit[1] - start[1], dz = hit[2] - start[2];
+                // Floors above the start (roofs) only count when nothing is below.
+                const float d2 = dx * dx + dz * dz + (dy > 0 ? 1e6f + dy * dy : 0.0f);
+                if (d2 < bestD2) { bestD2 = d2; best = hit; }
+            }
+        if (bestD2 < 1e30f) { start = best; below = true; }
+    }
+    player_ = {};
+    player_.position = start;
+    walkInput_ = {};
+    walkAccum_ = 0;
+    walkTicks_ = 0;
+    fly_ = true;
+    walk_ = true;
+    status_ = std::format("walking: {} collision triangles{}", walkWorld_.triangleCount(), below ? "" : "; no floor found, falling");
 }
 
 void AssetBrowser::addLooseFiles(const std::filesystem::path& root) {
@@ -450,7 +582,7 @@ void AssetBrowser::setMode(Mode mode) {
     loadCurrent();
 }
 
-void AssetBrowser::handleKey(SDL_Keycode key) {
+void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
     switch (key) {
         case SDLK_RIGHT: select(cursor_ + 1); break;
         case SDLK_LEFT: select(cursor_ - 1); break;
@@ -498,16 +630,24 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
             }
             break;
         case SDLK_SPACE:
+            if (walk_ && !repeat) walkInput_.jump = true; // latched until a simulation step uses it
             if (mode_ == Mode::Sounds) playCurrent();
             if (mode_ == Mode::Animations) animPlay_ = !animPlay_;
             break;
         case SDLK_PERIOD: if (mode_ == Mode::Animations && anim_) { animPlay_ = false; animTime_ = std::min(anim_->duration, animTime_ + 1.0f / 30); } break;
         case SDLK_COMMA: if (mode_ == Mode::Animations && anim_) { animPlay_ = false; animTime_ = std::max(0.0f, animTime_ - 1.0f / 30); } break;
-        case SDLK_N: if (mode_ == Mode::Animations) selectPlayable(1); break;
+        case SDLK_N:
+            if (mode_ == Mode::Animations) selectPlayable(1);
+            else if (mode_ == Mode::Levels) cycleEntityFilter();
+            break;
+        case SDLK_U: if (mode_ == Mode::Levels) gotoNextEntity(); break;
         case SDLK_K:
             if (mode_ == Mode::Animations) animPacking_ = (animPacking_ + 1) % asura::rotationPackings().size();
             break;
-        case SDLK_P: if (mode_ == Mode::Animations) selectPlayable(-1); break;
+        case SDLK_P:
+            if (mode_ == Mode::Animations) selectPlayable(-1);
+            if (mode_ == Mode::Levels) toggleWalk();
+            break;
         case SDLK_T: useTexture_ = !useTexture_; break;
         case SDLK_E:
             if (mode_ == Mode::Levels) { showStructure_ = !showStructure_; loadCurrent(); }
@@ -575,7 +715,8 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     }
     // Perspective: drop triangles that reach behind the near plane (no
     // clipping yet) and project the rest. Orthographic otherwise.
-    const float nearZ = radius_ * 0.002f, focal = std::min(w, areaH) * 0.9f;
+    // Walking puts the eye ~0.35 units from walls: keep the near plane closer than that.
+    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f, focal = std::min(w, areaH) * 0.9f;
     auto project = [&](const std::array<float, 3>& v) -> SDL_FPoint {
         if (perspective) return {ox + v[0] / v[2] * focal, oy - v[1] / v[2] * focal};
         return {ox + v[0] * scale, oy - v[1] * scale};
@@ -585,7 +726,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     for (std::size_t t = 0; t < triangles_.size(); ++t) {
         if (perspective) {
             const auto& tri = triangles_[t];
-            if (view[tri[0]][2] < nearZ || view[tri[1]][2] < nearZ || view[tri[2]][2] < nearZ) continue;
+            if (view[tri[0]][2] < nearZ && view[tri[1]][2] < nearZ && view[tri[2]][2] < nearZ) continue; // wholly behind
         }
         order.push_back(t);
     }
@@ -615,14 +756,6 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         if (len < 1e-12f) continue;
         nx /= len; ny /= len; nz /= len;
         const float light = 0.35f + 0.65f * std::fabs(nx * 0.3f + ny * 0.6f - nz * 0.74f); // two-sided
-        if (perspective) {
-            // Skip triangles far off screen (their projection can overflow).
-            const auto pa = project(a), pb = project(b), pc = project(c);
-            const float minX = std::min({pa.x, pb.x, pc.x}), maxX = std::max({pa.x, pb.x, pc.x});
-            const float minY = std::min({pa.y, pb.y, pc.y}), maxY = std::max({pa.y, pb.y, pc.y});
-            if (maxX < 0 || minX > w || maxY < top || minY > h) continue;
-        }
-
         SDL_Texture* tex = nullptr;
         if (levelTextured) {
             const auto m = triangleMaterials_[t];
@@ -633,6 +766,10 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         if (tex != batchTexture) { flush(); batchTexture = tex; }
 
         const SDL_FColor base = triangleColors_.empty() ? SDL_FColor{0.55f, 0.62f, 0.72f, 1.0f} : triangleColors_[t];
+        // The three corners in view space with colour and uv, clipped against
+        // the near plane (a triangle crossing it becomes one or two).
+        struct Corner { std::array<float, 3> v; SDL_FColor c; SDL_FPoint uv; };
+        std::array<Corner, 3> in{};
         for (int k = 0; k < 3; ++k) {
             const auto idx = tri[static_cast<std::size_t>(k)];
             const auto& vtx = view[idx];
@@ -650,9 +787,39 @@ void AssetBrowser::renderModel(float w, float h, float top) {
             } else {
                 col = SDL_FColor{base.r * light + 0.1f, base.g * light + 0.1f, base.b * light + 0.1f, 1.0f};
             }
-            scratch_.push_back(SDL_Vertex{project(vtx), col,
-                                          {uv[0], flipV_ ? 1.0f - uv[1] : uv[1]}});
+            in[static_cast<std::size_t>(k)] = {vtx, col, {uv[0], flipV_ ? 1.0f - uv[1] : uv[1]}};
         }
+        std::array<Corner, 4> out{};
+        std::size_t n = 0;
+        if (!perspective) {
+            out[0] = in[0]; out[1] = in[1]; out[2] = in[2];
+            n = 3;
+        } else {
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto& p0 = in[i];
+                const auto& p1 = in[(i + 1) % 3];
+                const bool in0 = p0.v[2] >= nearZ, in1 = p1.v[2] >= nearZ;
+                if (in0) out[n++] = p0;
+                if (in0 != in1) {
+                    const float f = (nearZ - p0.v[2]) / (p1.v[2] - p0.v[2]);
+                    auto lerp = [f](float x, float y) { return x + (y - x) * f; };
+                    out[n++] = {{lerp(p0.v[0], p1.v[0]), lerp(p0.v[1], p1.v[1]), nearZ},
+                                {lerp(p0.c.r, p1.c.r), lerp(p0.c.g, p1.c.g), lerp(p0.c.b, p1.c.b), 1.0f},
+                                {lerp(p0.uv.x, p1.uv.x), lerp(p0.uv.y, p1.uv.y)}};
+                }
+            }
+            if (n < 3) continue;
+            // Skip polygons wholly off screen.
+            float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto q = project(out[i].v);
+                minX = std::min(minX, q.x); maxX = std::max(maxX, q.x);
+                minY = std::min(minY, q.y); maxY = std::max(maxY, q.y);
+            }
+            if (maxX < 0 || minX > w || maxY < top || minY > h) continue;
+        }
+        for (std::size_t i = 1; i + 1 < n; ++i)
+            for (const auto* q : {&out[0], &out[i], &out[i + 1]}) scratch_.push_back(SDL_Vertex{project(q->v), q->c, q->uv});
     }
     flush();
 
@@ -700,6 +867,27 @@ void AssetBrowser::renderModel(float w, float h, float top) {
             SDL_RenderFillRect(renderer_, &box);
         }
     }
+
+    // Entities (N): a cyan square with a line one unit long the way it faces,
+    // and its type when few are shown.
+    if (mode_ == Mode::Levels && entityFilter_ != -2) {
+        std::size_t shown = 0;
+        for (const auto& e : entities_) shown += entityShown(e) ? 1 : 0;
+        for (const auto& e : entities_) {
+            if (!entityShown(e)) continue;
+            SDL_FPoint q, f;
+            if (!toScreen(e.position, q)) continue;
+            const float yaw = asura::entityYaw(e.rotation);
+            SDL_SetRenderDrawColor(renderer_, 0, 230, 230, 255);
+            if (toScreen({e.position[0] + std::sin(yaw), e.position[1], e.position[2] + std::cos(yaw)}, f)) SDL_RenderLine(renderer_, q.x, q.y, f.x, f.y);
+            const SDL_FRect box{q.x - 3, q.y - 3, 6, 6};
+            SDL_RenderFillRect(renderer_, &box);
+            if (shown <= 150) {
+                const auto label = std::format("{:X}", e.type);
+                SDL_RenderDebugText(renderer_, q.x + 5, q.y - 4, label.c_str());
+            }
+        }
+    }
 }
 
 void AssetBrowser::render(float w, float h) {
@@ -738,7 +926,8 @@ void AssetBrowser::render(float w, float h) {
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
                        : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
                        : mode_ == Mode::Levels
-                           ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  H sound  X effects  B light  E/T/M as orbit"
+                           ? (walk_ ? "  WALK: WASD move  Space jump  Shift run  IJKL look  P fly  H sound  X effects"
+                              : fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  P walk  G orbit  H sound  X effects  B light  E/T/M as orbit"
                                    : "  G fly  H sound  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
                        : mode_ == Mode::Animations ? "  Space play  ,/. frame  N/P next playable  K packing  B bind  R spin  WASD  +/-"
                            : "";
@@ -777,6 +966,23 @@ void AssetBrowser::render(float w, float h) {
         if (!soundInfo_.empty()) {
             const auto snd = soundInfo_ + (ambience_ ? "  [H: playing]" : "  [H: play]");
             SDL_RenderDebugText(renderer_, 8, 60, snd.c_str());
+        }
+        if (walk_) {
+            const auto& p = player_.position;
+            const auto walkLine = std::format("walk: feet {:.2f} {:.2f} {:.2f}  {}  jumps {}  sim ticks {} at 60 Hz", p[0], p[1], p[2],
+                                       player_.grounded ? "on ground" : "in air", player_.jumps, walkTicks_);
+            SDL_RenderDebugText(renderer_, 8, 84, walkLine.c_str());
+        }
+        if (!entities_.empty()) {
+            std::size_t placed = 0, shown = 0;
+            for (const auto& ent : entities_) { placed += ent.placed ? 1 : 0; shown += entityShown(ent) ? 1 : 0; }
+            const std::string which = entityFilter_ == -2 ? "hidden"
+                                      : entityFilter_ == -1 ? std::format("all types, {} shown", shown)
+                                                            : std::format("type 0x{:X} ({} of {}), {} shown", entityTypes_[static_cast<std::size_t>(entityFilter_)],
+                                                                          entityFilter_ + 1, entityTypes_.size(), shown);
+            const auto entLine = std::format("entities: {} ({} placed, {} types): {}  [N: type  U: go to next]", entities_.size(), placed,
+                                          entityTypes_.size(), which);
+            SDL_RenderDebugText(renderer_, 8, 96, entLine.c_str());
         }
         if (!effectInfo_.empty()) {
             const auto fx = effectInfo_ + (showEffects_ ? "  [X: shown]" : "  [X: show]");

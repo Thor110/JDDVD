@@ -30,10 +30,19 @@
    (report 22). The audio data is done; what remains needs gameplay: a music
    player that switches between the sets by mood, reverb per room (MRVB),
    speech triggered by scripts and AI.
-7. **Gameplay** — player controller (movement and jumping on the fixed-step
-   loop), weapons, AI, scripting and triggers. Use the original executable as a
-   behaviour reference: disassemble with Ghidra and document the findings in
-   docs/, but do not copy code.
+7. **Gameplay** — started. `src/game/Character` is a player controller on
+   the fixed-step loop: a capsule of three spheres that collides with the
+   level triangles, slides along walls, stays on slopes up to about 50°,
+   and jumps from a latched press, so a jump can't be lost between frames
+   whatever the frame rate. The browser's walk mode (P in Levels) drives it.
+   Its sizes and speeds are placeholders until the executable and `plrd`
+   give the real ones. Next: the executable report (`asura-tool report` now
+   lists Dredd.exe's sections, imports, RTTI class names and gameplay
+   strings; see EXECUTABLE.md: not packed, no RTTI, Direct3D 8 and
+   DirectInput 8), the player start and entities (ENTI: placement found,
+   markers in the browser with N/U), and the navigation mesh (NAV1). Then weapons, AI, scripting and triggers.
+   Use the original executable as a behaviour reference: disassemble with
+   Ghidra and document the findings in docs/, but do not copy code.
 8. **Front end** — menus, saves, options and rebinding.
 
 ## Rules

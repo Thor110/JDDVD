@@ -10,8 +10,10 @@
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Sound.hpp"
+#include "formats/asura/Entity.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
+#include "game/Character.hpp"
 #include "formats/image/Image.hpp"
 
 #include <SDL3/SDL.h>
@@ -38,7 +40,8 @@ public:
     AssetBrowser(const AssetBrowser&) = delete;
     AssetBrowser& operator=(const AssetBrowser&) = delete;
 
-    void handleKey(SDL_Keycode key);
+    // `repeat`: a key-repeat event (held key); jump ignores those.
+    void handleKey(SDL_Keycode key, bool repeat = false);
     void setMode(Mode mode);
     // Jump to the first resource whose name (for animations: the HCAN's own
     // name) contains `text`, case-insensitive. Returns false when none does.
@@ -126,6 +129,26 @@ private:
     std::array<float, 3> effectColour_{};
     std::string effectInfo_;
     bool showEffects_ = false;
+    // Level entities (ENTI): N cycles which type is shown (off, all, each
+    // type), U moves the camera (or the walking player) to the next one.
+    void loadLevelEntities(const std::filesystem::path& container);
+    void cycleEntityFilter();
+    void gotoNextEntity();
+    [[nodiscard]] bool entityShown(const asura::Entity& e) const;
+    std::vector<asura::Entity> entities_;
+    std::vector<std::uint32_t> entityTypes_; // distinct placed types, sorted
+    int entityFilter_ = -2;                  // -2 hidden, -1 all, else an index into entityTypes_
+    std::size_t entityCursor_ = 0;
+    // Walk mode (P in the Levels tab): a character with collision against the
+    // level's EMOD, stepped at a fixed 60 Hz whatever the frame rate.
+    void toggleWalk();
+    bool walk_ = false;
+    game::CollisionWorld walkWorld_;
+    std::filesystem::path walkContainer_;
+    game::Character player_;
+    game::MoveInput walkInput_;
+    double walkAccum_ = 0;
+    std::uint64_t walkTicks_ = 0;
     std::string soundInfo_;
 
     // Animations: an HCAN played on the skeleton (HSKN) with the same bone
