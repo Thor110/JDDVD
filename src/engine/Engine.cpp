@@ -55,6 +55,7 @@ bool Engine::init() {
         SDL_SetTextureBlendMode(viewTexture_, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(viewTexture_, SDL_SCALEMODE_NEAREST);
     }
+    if (!browserRequested_ && !viewImage_ && data_) initFrontEnd();
     if (browserRequested_) {
         if (!data_) {
             log::error("--browse needs game data (use --data or --install)");
@@ -82,6 +83,109 @@ bool Engine::init() {
     return true;
 }
 
+void Engine::initFrontEnd() {
+    const Uint64 t0 = SDL_GetTicks();
+    index_.build(data_->root);
+    log::info("indexed {} resources from {} containers in {} ms", index_.entries().size(), index_.containersScanned(), SDL_GetTicks() - t0);
+    browser_ = std::make_unique<AssetBrowser>(renderer_, index_);
+    browser_->setGameView(true);
+    if (!browser_->showLevel("sp_menu.")) log::warn("front end: no menu level (envs/sp_menu.pc) for the background");
+
+    std::filesystem::path profiles = config_.profileDir;
+    if (profiles.empty()) {
+        if (char* pref = SDL_GetPrefPath("jddvd", "JDDVD")) {
+            profiles = std::filesystem::path(pref) / "profiles";
+            SDL_free(pref);
+        } else {
+            profiles = "profiles";
+        }
+    }
+    frontend::FrontEnd::Hooks hooks;
+    hooks.startLevel = [this](const std::string& level) {
+        if (!browser_->playLevel(level)) {
+            log::warn("level {} not found or has no collision", level);
+            frontend_->returnToMenus();
+            browser_->showLevel("sp_menu.");
+        }
+    };
+    hooks.resume = [] {};
+    hooks.quitToMenu = [this] { browser_->showLevel("sp_menu."); };
+    hooks.quitApp = [] {
+        SDL_Event quit{};
+        quit.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&quit);
+    };
+    hooks.applyVideo = [this](const frontend::Profile& p) { applyVideo(p); };
+    frontend_ = std::make_unique<frontend::FrontEnd>(window_, renderer_, index_, data_->root, profiles, std::move(hooks));
+    log::info("profiles: {}", profiles.string());
+    SDL_SetRenderLogicalPresentation(renderer_, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    SDL_SetWindowTitle(window_, "Judge Dredd: Dredd vs Death (JDDVD)");
+    script_ = config_.startKeys;
+    screenshotReady_ = script_.empty();
+    frontend_->start();
+}
+
+void Engine::applyVideo(const frontend::Profile& p) {
+    if (!config_.screenshot.empty()) return; // keep test runs at their size
+    if (p.fullscreen) {
+        SDL_DisplayMode mode{};
+        if (SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(window_), p.screenWidth, p.screenHeight, 0.0f, false, &mode))
+            SDL_SetWindowFullscreenMode(window_, &mode);
+        SDL_SetWindowFullscreen(window_, true);
+    } else {
+        SDL_SetWindowFullscreen(window_, false);
+        SDL_SetWindowSize(window_, p.screenWidth, p.screenHeight);
+    }
+}
+
+void Engine::frontEndFrame(double frameTime) {
+    // scripted keys (tests and bug reports)
+    if (!script_.empty()) {
+        // wait until the front end is idle, so no key lands mid-transition
+        scriptTimer_ = frontend_->busy() ? 0.0 : scriptTimer_ + frameTime;
+        if (scriptTimer_ >= 0.35) {
+            scriptTimer_ = 0;
+            const char ch = script_.front();
+            script_.erase(script_.begin());
+            SDL_Event e{};
+            e.type = SDL_EVENT_KEY_DOWN;
+            e.key.down = true;
+            switch (ch) {
+            case 'u': e.key.key = SDLK_UP; e.key.scancode = SDL_SCANCODE_UP; break;
+            case 'd': e.key.key = SDLK_DOWN; e.key.scancode = SDL_SCANCODE_DOWN; break;
+            case 'l': e.key.key = SDLK_LEFT; e.key.scancode = SDL_SCANCODE_LEFT; break;
+            case 'r': e.key.key = SDLK_RIGHT; e.key.scancode = SDL_SCANCODE_RIGHT; break;
+            case 'e': e.key.key = SDLK_RETURN; e.key.scancode = SDL_SCANCODE_RETURN; break;
+            case 'x': e.key.key = SDLK_ESCAPE; e.key.scancode = SDL_SCANCODE_ESCAPE; break;
+            case 'b': e.key.key = SDLK_BACKSPACE; e.key.scancode = SDL_SCANCODE_BACKSPACE; break;
+            default:
+                e.type = SDL_EVENT_TEXT_INPUT;
+                e.text.text = SDL_strdup(std::string(1, ch).c_str()); // owned by the event queue copy below
+                break;
+            }
+            if (e.type == SDL_EVENT_TEXT_INPUT && frontend_->wantsInput()) {
+                // a real key press comes with its text: send the press too (key rebinding listens for it)
+                const char lower = static_cast<char>(SDL_tolower(ch));
+                if (lower >= 'a' && lower <= 'z') {
+                    SDL_Event k{};
+                    k.type = SDL_EVENT_KEY_DOWN;
+                    k.key.down = true;
+                    k.key.scancode = static_cast<SDL_Scancode>(SDL_SCANCODE_A + (lower - 'a'));
+                    k.key.key = static_cast<SDL_Keycode>(lower);
+                    frontend_->handleEvent(k);
+                }
+            }
+            if (frontend_->wantsInput()) frontend_->handleEvent(e);
+            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) frontend_->openPause();
+            if (e.type == SDL_EVENT_TEXT_INPUT) SDL_free(const_cast<char*>(e.text.text));
+        }
+    } else if (!screenshotReady_) {
+        scriptTimer_ += frameTime;
+        if (scriptTimer_ >= 1.6) screenshotReady_ = true;
+    }
+    frontend_->update(static_cast<float>(frameTime));
+}
+
 void Engine::setViewImage(image::Image img, std::string label) {
     viewImage_ = std::move(img);
     viewLabel_ = std::move(label);
@@ -97,7 +201,13 @@ int Engine::run() {
     while (!input_.quitRequested()) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (browser_ && e.type == SDL_EVENT_KEY_DOWN) browser_->handleKey(e.key.key, e.key.repeat);
+            if (frontend_) {
+                if (frontend_->wantsInput()) frontend_->handleEvent(e);
+                else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) frontend_->openPause();
+                else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_SPACE) browser_->handleKey(e.key.key, e.key.repeat);
+            } else if (browser_ && e.type == SDL_EVENT_KEY_DOWN) {
+                browser_->handleKey(e.key.key, e.key.repeat);
+            }
             input_.handleEvent(e);
         }
 
@@ -106,6 +216,7 @@ int Engine::run() {
         last = now;
         frameTime = std::min(frameTime, 0.25); // avoid a spiral of death after a stall
         accumulator += frameTime;
+        if (frontend_) frontEndFrame(frameTime);
 
         while (accumulator >= dt) {
             prevBody_ = body_;
@@ -128,7 +239,7 @@ int Engine::run() {
 void Engine::tick(double dtD) {
     const float dt = static_cast<float>(dtD);
     const auto actions = input_.consumeTick();
-    if ((browser_ || viewTexture_) && actions[static_cast<std::size_t>(Action::Pause)].pressed) {
+    if (((browser_ && !frontend_) || viewTexture_) && actions[static_cast<std::size_t>(Action::Pause)].pressed) {
         SDL_Event quit{};
         quit.type = SDL_EVENT_QUIT;
         SDL_PushEvent(&quit);
@@ -182,7 +293,8 @@ void Engine::renderViewer() {
 }
 
 void Engine::present() {
-    if (!config_.screenshot.empty() && ++framesRendered_ == 10) {
+    if (!config_.screenshot.empty() && ++framesRendered_ >= 10 && screenshotReady_ && framesRendered_ < 1000000) {
+        framesRendered_ = 1000000;
         if (SDL_Surface* shot = SDL_RenderReadPixels(renderer_, nullptr)) {
             if (SDL_SaveBMP(shot, config_.screenshot.c_str())) log::info("saved screenshot {}", config_.screenshot);
             else log::error("screenshot failed: {}", SDL_GetError());
@@ -196,6 +308,16 @@ void Engine::present() {
 }
 
 void Engine::render(double alpha) {
+    if (frontend_) {
+        int w = 0, h = 0;
+        SDL_GetCurrentRenderOutputSize(renderer_, &w, &h);
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+        SDL_RenderClear(renderer_);
+        if (frontend_->showsBackdrop() || frontend_->inGame()) browser_->render(static_cast<float>(w), static_cast<float>(h));
+        frontend_->render(w, h);
+        present();
+        return;
+    }
     if (browser_) {
         browser_->render(kLogicalW, kLogicalH);
         present();

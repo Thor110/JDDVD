@@ -1885,6 +1885,159 @@ void entityReport(const stdfs::path& root) {
     for (const auto& [where, p] : plrd) print(std::format("  {} [{}]:{}\n", where, p.size(), words(p, 32)));
 }
 
+
+// The front end: the game's string table (Misc/English.asr, by id), and the
+// static tables in Dredd.exe that the Ghidra export cannot show (menu item
+// records, default keys, layout constants), with each label's text. Facts
+// for docs/FRONTEND.md; nothing here is copied into the engine as data.
+void frontendReport(const stdfs::path& root) {
+    asura::StringTable text;
+    if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr")) {
+        if (auto d = fs::readFile(*p)) {
+            const auto a = asura::load(*d);
+            for (const auto& c : a.chunks)
+                if (c.tagString() == "LTXT") text = asura::decodeLTXT(c);
+        }
+    }
+    print(std::format("=== Misc/English.asr: {} strings ===\n", text.strings.size()));
+    for (std::size_t i = 0; i < text.strings.size(); ++i) {
+        std::string s = text.strings[i];
+        for (auto& ch : s)
+            if (ch == '\n' || ch == '\r') ch = '|';
+        if (s.size() > 160) s = s.substr(0, 160) + "...";
+        print(std::format("  {:4} 0x{:03X} {}\n", i, i, s));
+    }
+    auto label = [&](std::uint32_t id) { return id < text.strings.size() ? "\"" + text.get(id) + "\"" : std::string("-"); };
+
+    // The game executable (the biggest .exe), its sections parsed quietly.
+    stdfs::path game;
+    std::uintmax_t best = 0;
+    std::error_code ec;
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec) || fs::toLower(it->path().extension().string()) != ".exe") continue;
+        if (it->file_size(ec) > best) { best = it->file_size(ec); game = it->path(); }
+    }
+    if (game.empty()) { print("no .exe found\n"); return; }
+    auto raw = fs::readFile(game);
+    if (!raw) return;
+    const auto& b = *raw;
+    if (b.size() < 0x40 || pe::u32(b, pe::u32(b, 0x3C)) != 0x00004550) { print("not a PE file\n"); return; }
+    const std::size_t coff = pe::u32(b, 0x3C) + 4, opt = coff + 20;
+    const std::uint32_t imageBase = pe::u32(b, opt + 28);
+    struct Sec { std::uint32_t va, vsize, raw, rawSize; };
+    std::vector<Sec> secs;
+    for (std::size_t i = 0, st = opt + pe::u16(b, coff + 16); i < pe::u16(b, coff + 2); ++i)
+        secs.push_back({pe::u32(b, st + i * 40 + 12), pe::u32(b, st + i * 40 + 8), pe::u32(b, st + i * 40 + 20), pe::u32(b, st + i * 40 + 16)});
+    auto off = [&](std::uint32_t va) -> std::optional<std::size_t> {
+        for (const auto& s : secs)
+            if (va - imageBase >= s.va && va - imageBase < s.va + s.rawSize) {
+                const std::size_t o = va - imageBase - s.va + s.raw;
+                if (o + 4 <= b.size()) return o;
+            }
+        return std::nullopt;
+    };
+    auto w = [&](std::uint32_t va) -> std::optional<std::uint32_t> {
+        if (auto o = off(va)) return pe::u32(b, *o);
+        return std::nullopt;
+    };
+    auto f32 = [&](std::uint32_t va) {
+        float f = 0;
+        if (auto v = w(va)) std::memcpy(&f, &*v, 4);
+        return f;
+    };
+    auto str = [&](std::uint32_t va) -> std::string {
+        if (auto o = off(va)) return pe::cstr(b, *o, 120);
+        return {};
+    };
+    auto wstr = [&](std::uint32_t va) -> std::string {
+        std::string s;
+        for (std::uint32_t k = 0; k < 120; ++k) {
+            auto o = off(va + 2 * k);
+            if (!o) break;
+            const auto c = pe::u16(b, *o);
+            if (c == 0) break;
+            s += c < 0x80 ? static_cast<char>(c) : '?';
+        }
+        return s;
+    };
+    print(std::format("\n=== {} (image base 0x{:X}) ===\n", game.filename().string(), imageBase));
+
+    // Menu item records, 0x2C bytes: kind, a, b, chain, literal label,
+    // value text / list, label id, widget type, storage, max, flags.
+    auto items = [&](const char* what, std::uint32_t va, int count) {
+        print(std::format("\n-- {} @0x{:08X} x{} --\n", what, va, count));
+        for (int i = 0; i < count; ++i) {
+            const std::uint32_t r = va + static_cast<std::uint32_t>(i) * 0x2C;
+            if (!w(r)) { print("  (outside the file)\n"); return; }
+            const auto kind = *w(r), a = *w(r + 4), bb = *w(r + 8), chain = *w(r + 12), lit = *w(r + 16), val = *w(r + 20),
+                       id = *w(r + 24), type = *w(r + 28), store = *w(r + 32), mx = *w(r + 36), fl = *w(r + 40);
+            std::string line = std::format("  [{}] kind 0x{:X} a 0x{:08X} b 0x{:X} chain 0x{:08X} label {} {} type {} store 0x{:08X} max {} flags 0x{:X}",
+                                           i, kind, a, bb, chain, id, label(id), type, store, mx, fl);
+            if (lit) line += std::format(" literal \"{}\"", wstr(lit));
+            if (val) line += std::format(" value@0x{:08X}", val);
+            if (chain && w(chain)) line += std::format(" | chain: kind 0x{:X} a 0x{:08X} b 0x{:X}", *w(chain), *w(chain + 4), *w(chain + 8));
+            print(line + "\n");
+        }
+    };
+    items("main menu (screen 0)", 0x614838, 5);
+    items("screen 2", 0x614938, 4);
+    items("screen 7", 0x614E38, 3);
+    items("options (screen 0x0D)", 0x614A08, 7);
+    items("controls (screen 0x0F)", 0x6145D8, 7);
+    items("key bindings (screen 0x10)", 0x6141B8, 24);
+    items("yes/no (screen 0x1A)", 0x614B40, 2);
+    items("graphics (screen 0x25)", 0x617990, 5);
+    items("accept row", 0x614F1C, 1);
+    items("cancel row", 0x614EF0, 1);
+    print("\n-- 16-byte messages (kind, a, b, chain) --\n");
+    for (std::uint32_t va : {0x613EB4u, 0x614F48u, 0x614758u, 0x6147B4u}) {
+        if (!w(va)) continue;
+        print(std::format("  @0x{:08X}: 0x{:X} 0x{:08X} 0x{:X} 0x{:08X}\n", va, *w(va), *w(va + 4), *w(va + 8), *w(va + 12)));
+    }
+    auto ids = [&](const char* what, std::uint32_t va, int count) {
+        print(std::format("\n-- {} @0x{:08X} --\n", what, va));
+        for (int i = 0; i < count; ++i)
+            if (auto v = w(va + 4u * static_cast<std::uint32_t>(i))) print(std::format("  [{}] {} {}\n", i, *v, label(*v)));
+    };
+    ids("difficulty labels", 0x614798, 3);
+    ids("rank names", 0x5ECB8C, 8);
+    ids("options choice ids (sound mode?)", 0x5ED078, 6);
+    ids("MP map description table (mode 0xB)", 0x5EC95C, 11);
+    ids("MP map description table", 0x5EC988, 11);
+    ids("arcade index -> level", 0x5E9FC4, 12);
+    print("\n-- on/off textures, splash entries --\n");
+    for (std::uint32_t va : {0x614ECCu, 0x614ED0u, 0x614ED4u})
+        if (auto v = w(va)) print(std::format("  @0x{:08X} -> 0x{:08X} \"{}\"\n", va, *v, str(*v)));
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        const std::uint32_t r = 0x5ECBF0 + i * 16;
+        if (auto n = w(r)) print(std::format("  splash {}: \"{}\" {} x {} movie {}\n", i, str(*n), w(r + 4).value_or(0), w(r + 8).value_or(0),
+                                             w(r + 12).value_or(0) & 0xFF));
+    }
+    print("\n-- rank thresholds (4 per level), story then arcade --\n");
+    for (std::uint32_t base : {0x5EA1A0u, 0x5EA260u}) {
+        std::string line = std::format("  @0x{:08X}:", base);
+        for (std::uint32_t i = 0; i < 48; ++i) line += std::format(" {}", w(base + 4 * i).value_or(0));
+        print(line + "\n");
+    }
+    print("\n-- default key tables (29 slots each): 3 presets, then 3 AZERTY presets --\n");
+    for (std::uint32_t base : {0x5F7740u, 0x5F7828u})
+        for (std::uint32_t p = 0; p < 3; ++p) {
+            std::string line = std::format("  @0x{:08X}:", base + p * 0x74);
+            for (std::uint32_t i = 0; i < 29; ++i) line += std::format(" {:X}", w(base + p * 0x74 + 4 * i).value_or(0));
+            print(line + "\n");
+        }
+    print("\n-- text spacing S0, S1 --\n");
+    print(std::format("  0x006212EC {}  0x006212F0 {}\n", f32(0x6212EC), f32(0x6212F0)));
+    print("\n-- front-end float constants --\n");
+    for (std::uint32_t va : {0x5E4750u, 0x5ED978u, 0x5ED9DCu, 0x5ED9E0u, 0x5ECD70u, 0x5EA4E4u, 0x5EDB18u, 0x5E83C0u})
+        print(std::format("  0x{:08X} {}\n", va, f32(va)));
+    for (std::uint32_t va = 0x5ECBD0; va < 0x5ECC60; va += 4) print(std::format("  0x{:08X} {}\n", va, f32(va)));
+    for (std::uint32_t va = 0x5ED900; va < 0x5EDB40; va += 4) {
+        const float f = f32(va);
+        if (f != 0 && std::isfinite(f) && std::fabs(f) > 1e-6f && std::fabs(f) < 1e6f) print(std::format("  0x{:08X} {}\n", va, f));
+    }
+}
+
 // Runs every analysis in one pass and writes a single text file to share.
 // It holds structure only (file names, sizes, tags, short hex samples of
 // headers), never whole game files.
@@ -1899,6 +2052,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
         try { fn(); } catch (const std::exception& e) { print(std::format("ERROR: {}\n", e.what())); }
     };
 
+    guarded("front end: string table, menu tables from Dredd.exe", [&] { frontendReport(root); });
     guarded("executable: Dredd.exe header, sections, imports, RTTI class names, gameplay strings", [&] { executableReport(root); });
     guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });

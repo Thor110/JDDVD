@@ -33,6 +33,7 @@ Early groundwork. What works today:
 | Bink audio (music, cutscene speech), speech ids and per-level sound mappings | done, confirmed on game data (64/64 Bink files) |
 | Player movement: fixed 60 Hz steps, collision with the level, latched jump (walk mode in the browser, P) | first version, needs trying on game data |
 | Level entities (ENTI): id, type and placement (position, rotation) | started: placement found by shape, the rest undecoded |
+| Front end: title, profiles, main menu, level select, loading screen, options, graphics, controls, key rebinding, pause (text and fonts from your data) | first version; some row labels and default keys provisional, see [docs/FRONTEND.md](docs/FRONTEND.md) |
 | Bink video, scripting, AI, weapons | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
@@ -99,8 +100,13 @@ installs should use the same Asura data, but a disc is never required.
 ./build/release/bin/jddvd --data /path/to/game
 ```
 
-For now this opens a placeholder test scene that exercises the input and
-timing code (A/D move, Space jump). Other modes:
+This starts the game's front end: the title screen, then the profile page
+(first run) or the main menu. Arrow keys or the mouse move, Enter selects,
+Esc goes back. Single player → Story or Arcade → a chapter and difficulty
+loads that level in walk mode; Esc in the level opens the pause menu.
+Settings and key bindings are saved per profile in your user settings folder
+(`--profile-dir <dir>` puts them elsewhere). Without game data it opens a
+placeholder test scene (A/D move, Space jump). Other modes:
 
 - `--browse [textures|sounds|models|levels|animations]` steps through every texture,
   sound, model and level in your game data. It opens on Textures unless you
@@ -140,7 +146,10 @@ timing code (A/D move, Space jump). Other modes:
   K cycles the rotation readings (the first, from report 16, is the one
   that fits); V draws the skeleton y-up instead of upright.
 - `--keys <keys>` presses those keys once at start, e.g.
-  `jddvd --browse levels --keys g --screenshot fly.bmp`.
+  `jddvd --browse levels --keys g --screenshot fly.bmp`. In the front end
+  the keys are a script, one per step once each page transition ends:
+  `u` `d` `l` `r` arrows, `e` Enter, `x` Esc, `b` Backspace; anything else
+  is typed. `jddvd --keys "ede" --screenshot options.bmp` opens Options.
 - `--screenshot <file.bmp>` saves the 10th frame and quits, so you can send a
   picture of what you see (e.g. `jddvd --browse levels --screenshot l.bmp`).
 - `--view <file.dds|file.tga>` shows a single image.

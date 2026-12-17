@@ -43,7 +43,12 @@
    markers in the browser with N/U), and the navigation mesh (NAV1). Then weapons, AI, scripting and triggers.
    Use the original executable as a behaviour reference: disassemble with
    Ghidra and document the findings in docs/, but do not copy code.
-8. **Front end** — menus, saves, options and rebinding.
+8. **Front end** — first version built from the executable (see
+   FRONTEND.md): title, profiles, every single-player menu page, options,
+   graphics, controls, key rebinding, loading screen and pause, using the
+   game's own string table, fonts, sprites and sounds. Next: the report's
+   front-end section gives the exact row labels, default keys and layout
+   constants; then save games, credits, splash screens and multiplayer setup.
 
 ## Rules
 

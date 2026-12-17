@@ -445,6 +445,11 @@ void AssetBrowser::updateFlyCamera() {
     const float dt = lastFrameTicks_ ? std::min(0.1f, static_cast<float>(now - lastFrameTicks_) / 1000.0f) : 0.0f;
     lastFrameTicks_ = now;
     if (!fly_) return;
+    if (backdrop_) {
+        backdropTime_ += dt;
+        camYaw_ = backdropYaw_ + 0.35f * std::sin(backdropTime_ * 0.08f);
+        return;
+    }
     const bool* k = SDL_GetKeyboardState(nullptr);
     const float speed = radius_ * 0.25f * (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] ? 4.0f : 1.0f) * dt;
     const float turn = 1.6f * dt;
@@ -909,7 +914,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     }
 
     // Start points (STPS): a green square with its index and a facing line.
-    if (mode_ == Mode::Levels) {
+    if (mode_ == Mode::Levels && !gameView_) {
         for (const auto& stp : startPoints_) {
             SDL_FPoint q, f;
             if (!toScreen(stp.position, q)) continue;
@@ -950,6 +955,11 @@ void AssetBrowser::render(float w, float h) {
     SDL_RenderClear(renderer_);
     const float top = 58;
     h -= 12; // room for the key-hint line at the bottom
+    if (gameView_) {
+        if (mode_ == Mode::Levels) renderModel(w, h + 12 + 16, 0);
+        if (mode_ == Mode::Levels && ambience_) updateAmbience();
+        return;
+    }
     if (mode_ == Mode::Textures) renderTexture(w, h, top);
     else if (mode_ == Mode::Models || mode_ == Mode::Levels) renderModel(w, h, top);
     else if (mode_ == Mode::Animations) renderSkeleton(w, h, top);
@@ -1088,6 +1098,35 @@ std::string AssetBrowser::animationName(const asura::ResourceEntry& entry) const
     std::string name;
     for (std::size_t i = 28; i < data->size() && (*data)[i] != std::byte{0}; ++i) name.push_back(static_cast<char>((*data)[i]));
     return name;
+}
+
+bool AssetBrowser::playLevel(std::string_view level) {
+    backdrop_ = false;
+    if (mode_ != Mode::Levels) setMode(Mode::Levels);
+    if (!selectByName(level)) return false;
+    if (zUp_) zUp_ = false;
+    if (!walk_) toggleWalk();
+    return walk_;
+}
+
+bool AssetBrowser::showLevel(std::string_view level) {
+    if (walk_) toggleWalk();
+    if (mode_ != Mode::Levels) setMode(Mode::Levels);
+    if (!selectByName(level)) return false;
+    zUp_ = false;
+    fly_ = true;
+    backdrop_ = true;
+    backdropTime_ = 0;
+    camPitch_ = 0;
+    if (const auto* sp = playerStart()) {
+        camPos_ = {sp->position[0], sp->position[1] + 1.65f, sp->position[2]};
+        backdropYaw_ = sp->yaw();
+    } else {
+        camPos_ = center_;
+        backdropYaw_ = 0;
+    }
+    camYaw_ = backdropYaw_;
+    return true;
 }
 
 bool AssetBrowser::selectByName(std::string_view text) {

@@ -51,6 +51,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Entity.cpp
     src/formats/asura/SoundBank.cpp
     src/game/Character.cpp
+    src/frontend/Profile.cpp
     src/formats/asura/ResourceIndex.cpp
     src/formats/bink/Bink.cpp
     src/formats/image/Dds.cpp
@@ -72,6 +73,9 @@ if(JDDVD_BUILD_GAME)
         src/engine/Engine.cpp
         src/engine/GameData.cpp
         src/engine/Input.cpp
+        src/frontend/UiFont.cpp
+        src/frontend/Menu.cpp
+        src/frontend/FrontEnd.cpp
     )
     target_link_libraries(jddvd PRIVATE jddvd_core SDL3::SDL3 jddvd_warnings)
     if(WIN32)

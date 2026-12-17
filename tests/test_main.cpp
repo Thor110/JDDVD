@@ -14,6 +14,7 @@
 #include "formats/bink/Bink.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "frontend/Profile.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "game/Character.hpp"
 #include "formats/asura/Mesh.hpp"
@@ -390,6 +391,46 @@ void testFont() {
     auto f = asura::decodeFONT(chunkOf(store, "FONT", 2, p));
     CHECK(f.name == "Test.asr" && f.lineHeight == 36.0f && f.texture == "\\fonts\\test_0.tga");
     CHECK(f.firstChar == 32 && f.lastChar == 33 && f.glyphs.size() == 2 && f.glyphs[1].width == 10.0f);
+}
+
+void testStringTable() {
+    Builder p;
+    p.u32(2);
+    p.u32(3); putU16(p, 'O'); putU16(p, 'K'); putU16(p, 0);
+    p.u32(3); putU16(p, 0xE9); putU16(p, 0x20AC); putU16(p, 0);
+    std::vector<std::byte> store;
+    auto t = asura::decodeLTXT(chunkOf(store, "LTXT", 3, p));
+    CHECK(t.strings.size() == 2 && t.get(0) == "OK" && t.get(1) == "\xC3\xA9\xE2\x82\xAC" && t.get(9).empty());
+}
+
+void testProfile() {
+    namespace stdfs = std::filesystem;
+    frontend::Profile p;
+    CHECK(p.screenWidth == 800 && p.screenHeight == 600 && p.textureDetail == 3 && p.brightness == 0.5f);
+    CHECK(p.chaptersAvailable() == 1 && p.arcadeUnlocked[0] && !p.arcadeUnlocked[1]);
+    p.name = "Rico";
+    p.invertMouse = true;
+    p.musicVolume = 0.25f;
+    p.storyRank[2][1] = 3;
+    p.bindings[static_cast<int>(frontend::Bind::Jump)] = 99;
+    p.extras[4] = true;
+    const auto q = frontend::parseProfile(frontend::serialize(p));
+    CHECK(q.name == "Rico" && q.invertMouse && q.musicVolume == 0.25f && q.storyRank[2][1] == 3 && q.storyRank[2][0] == -1);
+    CHECK(q.bindings[static_cast<int>(frontend::Bind::Jump)] == 99 && q.extras[4] && !q.extras[3]);
+    CHECK(q.chaptersAvailable() == 4);
+    const auto r = frontend::parseProfile("texture_detail = 9\nbrightness = 7\nnonsense\nscreen_width = 10\n");
+    CHECK(r.textureDetail == 3 && r.brightness == 1.0f && r.screenWidth == 640);
+
+    const auto dir = stdfs::temp_directory_path() / "jddvd_profile_test";
+    stdfs::remove_all(dir);
+    frontend::ProfileStore store(dir);
+    CHECK(store.list().empty() && store.freeIndex() == 0 && store.lastUsed() == -1);
+    CHECK(store.save(0, p) && store.save(3, q));
+    store.setLastUsed(3);
+    CHECK(store.list().size() == 2 && store.freeIndex() == 1 && store.lastUsed() == 3);
+    CHECK(store.load(3)->name == "Rico");
+    CHECK(store.remove(3) && store.lastUsed() == 0);
+    stdfs::remove_all(dir);
 }
 
 void testMeshes() {
@@ -1023,6 +1064,8 @@ int main() {
         {"ChunkDecoders", testChunkDecoders},
         {"ResourceIndex", testResourceIndex},
         {"Font", testFont},
+        {"StringTable", testStringTable},
+        {"Profile", testProfile},
         {"Meshes", testMeshes},
         {"CmpRoundTrip", testCmpRoundTrip},
         {"MultiMesh", testMultiMesh},

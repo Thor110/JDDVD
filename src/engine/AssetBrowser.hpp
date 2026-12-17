@@ -53,6 +53,17 @@ public:
     std::string currentLabel() const;
     void render(float width, float height);
 
+    // Game view: the level alone, no browser text or markers. Used by the
+    // front end for the menu background and to play a level.
+    void setGameView(bool on) { gameView_ = on; }
+    // Loads the level whose file name contains `level` (e.g. "sp_01.") and
+    // walks from its start point. False when there is no such level.
+    bool playLevel(std::string_view level);
+    // Loads the level and looks out from its first start point with a slow
+    // pan, nothing controllable (the menu background).
+    bool showLevel(std::string_view level);
+    [[nodiscard]] bool walking() const { return walk_; }
+
 private:
     [[nodiscard]] const std::vector<const asura::ResourceEntry*>& list() const;
     void select(long long index);
@@ -98,6 +109,9 @@ private:
     float zoom_ = 1.0f, pitch_ = -0.35f;
     int lighting_ = 2;             // level vertex colours: 0 off, 1 as stored, 2 doubled
     bool fly_ = false;             // free-fly perspective camera (levels)
+    bool gameView_ = false;
+    bool backdrop_ = false;        // showLevel(): camera pans by itself
+    float backdropYaw_ = 0.0f, backdropTime_ = 0.0f;
     std::array<float, 3> camPos_{};
     float camYaw_ = 0.0f, camPitch_ = 0.0f;
     Uint64 lastFrameTicks_ = 0;

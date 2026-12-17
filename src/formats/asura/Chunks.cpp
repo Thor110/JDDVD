@@ -35,6 +35,66 @@ TextureNames decodeTEXT(const Chunk& c) {
     return out;
 }
 
+namespace {
+void appendUtf8(std::string& out, char32_t cp) {
+    if (cp < 0x80) out.push_back(static_cast<char>(cp));
+    else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+} // namespace
+
+const std::string& StringTable::get(std::size_t id) const {
+    static const std::string empty;
+    return id < strings.size() ? strings[id] : empty;
+}
+
+StringTable decodeLTXT(const Chunk& c) {
+    requireTag(c, "LTXT");
+    BinaryReader r(c.payload);
+    StringTable out;
+    const auto n = boundedCount(r, 4);
+    out.strings.reserve(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const std::uint32_t len = r.u32();
+        if (len > r.remaining() / 2) throw ParseError(std::format("LTXT string {}: length {} too large", i, len));
+        std::string s;
+        for (std::uint32_t k = 0; k < len; ++k) {
+            char32_t u = r.u16();
+            if (u >= 0xD800 && u < 0xDC00 && k + 1 < len) {
+                const char32_t lo = r.u16();
+                ++k;
+                u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+            }
+            if (u == 0) {
+                // the game overwrites the last unit with NUL; stop at the first one
+                for (++k; k < len; ++k) (void)r.u16();
+                break;
+            }
+            appendUtf8(s, u);
+        }
+        out.strings.push_back(std::move(s));
+    }
+    // chunks are padded to 4 bytes
+    if (r.remaining() < 4) {
+        bool zero = true;
+        for (auto b : r.bytes(r.remaining())) zero = zero && b == std::byte{0};
+        if (zero) return out;
+    }
+    requireEnd(r, c);
+    return out;
+}
+
 Font decodeFONT(const Chunk& c) {
     requireTag(c, "FONT");
     BinaryReader r(c.payload);

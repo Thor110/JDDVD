@@ -16,6 +16,9 @@
 //   FONT v2  char name[100]; f32 lineHeight; u32 pages; char texture[108];
 //            u16 firstChar, lastChar; u32 texW, texH; glyphs x {f32 u, v, width}
 //            CONFIRMED by exact size on both game fonts (2916 bytes)
+//   LTXT v3  u32 count; count x {u32 n (UTF-16 units incl. NUL), n x u16}
+//            the game's string table (Misc/English.asr etc.); menus and the HUD
+//            refer to strings by index (Dredd.exe 0x438DD0 reads, 0x403680 gets)
 //   RSFL v1  u32 count; count x {cstring (pad 4), u32, u32, u32}  (fits 136/140)
 
 #include "formats/asura/AsuraArchive.hpp"
@@ -66,7 +69,15 @@ struct Font {
     std::vector<Glyph> glyphs;     // lastChar - firstChar + 1 entries
 };
 
+// Localised strings, indexed by the ids the game's code uses. Stored as
+// UTF-16 in the file; kept here as UTF-8.
+struct StringTable {
+    std::vector<std::string> strings;
+    [[nodiscard]] const std::string& get(std::size_t id) const;
+};
+
 TextureNames decodeTEXT(const Chunk& c);
+StringTable decodeLTXT(const Chunk& c);
 Font decodeFONT(const Chunk& c);
 TextureFlags decodeTXFL(const Chunk& c);
 Materials decodeMTRL(const Chunk& c);

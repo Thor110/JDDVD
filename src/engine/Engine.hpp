@@ -3,6 +3,7 @@
 #include "engine/GameData.hpp"
 #include "engine/Input.hpp"
 #include "formats/image/Image.hpp"
+#include "frontend/FrontEnd.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -19,7 +20,10 @@ struct EngineConfig {
     double tickRate = 60.0; // simulation rate, independent of render rate
     std::string screenshot; // when set: save the 10th frame to this .bmp, then quit
     std::string startSelect; // browser: select the first resource whose name contains this
-    std::string startKeys;  // browser keys to press at start, e.g. "4g" (letters, digits, + and -)
+    std::string startKeys;  // browser keys to press at start, e.g. "4g" (letters, digits, + and -);
+                            // front end: a script (u d l r = arrows, e Enter, x Escape, b Backspace,
+                            // anything else typed), one key every 0.9 s
+    std::string profileDir; // front end: where profiles live (default: the user's settings folder)
 };
 
 class Engine {
@@ -67,6 +71,14 @@ private:
     void present();
     asura::ResourceIndex index_;
     std::unique_ptr<AssetBrowser> browser_;
+    // The game: front end over the level view (the browser in game view).
+    std::unique_ptr<frontend::FrontEnd> frontend_;
+    void initFrontEnd();
+    void applyVideo(const frontend::Profile& p);
+    void frontEndFrame(double frameTime);
+    std::string script_;      // config_.startKeys for the front end
+    double scriptTimer_ = 0;
+    bool screenshotReady_ = true;
 };
 
 } // namespace jddvd
