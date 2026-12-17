@@ -31,9 +31,9 @@
 //
 // The format's constant tables (the 16 Huffman code tables, the run-length
 // table, the 16 run scan patterns, the DCT scan order and the intra and
-// inter dequantisation tables) are NOT in this repository yet: they are
-// passed in as VideoTables. videoTables() returns what we have, which is
-// only the plain 4-bit code table; see docs/REMAINING.md.
+// inter dequantisation tables) are passed in as VideoTables; videoTables()
+// returns the real ones (BinkTables.cpp, taken from FFmpeg under the LGPL
+// with the user's approval). Tests pass synthetic ones.
 
 #include "formats/bink/Bink.hpp"
 
@@ -62,7 +62,7 @@ struct VideoTables {
     [[nodiscard]] bool complete() const;
 };
 
-// The tables this repository has (see above).
+// The format's tables (BinkTables.cpp).
 const VideoTables& videoTables();
 
 // The video data of frame `index` (after its audio packets).

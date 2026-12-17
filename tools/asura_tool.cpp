@@ -1466,6 +1466,33 @@ void movieReport(const stdfs::path& root) {
     }
 }
 
+// Decodes a Bink file's video to raw planar YUV 4:2:0 (Y, then Cb, then Cr
+// per frame, cropped to the picture), for comparing with other decoders.
+int cmdBinkYuv(const std::string& in, const std::string& out) {
+    auto data = fs::readFile(in);
+    if (!data) { print(std::format("cannot read {}\n", in)); return 1; }
+    const auto file = bink::parse(*data);
+    bink::VideoDecoder d(file, bink::videoTables());
+    std::ofstream o(out, std::ios::binary);
+    std::size_t frames = 0;
+    for (std::size_t i = 0; i < file.frameCount; ++i) {
+        if (!d.decode(bink::videoPacket(file, *data, i))) {
+            print(std::format("{}\n", d.error()));
+            break;
+        }
+        for (int p = 0; p < 3; ++p) {
+            const auto w = p ? (file.width + 1) / 2 : file.width, h = p ? (file.height + 1) / 2 : file.height;
+            for (std::uint32_t y = 0; y < h; ++y)
+                o.write(reinterpret_cast<const char*>(d.plane(p) + static_cast<std::ptrdiff_t>(y) * d.stride(p)), static_cast<std::streamsize>(w));
+        }
+        ++frames;
+    }
+    print(std::format("{} of {} frames, {} x {}; blocks:", frames, file.frameCount, file.width, file.height));
+    for (auto n : d.blockCounts) print(std::format(" {}", n));
+    print("\n");
+    return frames == file.frameCount ? 0 : 1;
+}
+
 void resourceSamples(const stdfs::path& root) {
     asura::ResourceIndex index;
     index.build(root);
@@ -3010,7 +3037,8 @@ int usage() {
                "  asura-tool list       <game dir>             every resource in the install\n"
                "  asura-tool export     <game dir> <out dir> [textures|sounds|models|levels|all]\n"
                "  asura-tool validate   <game dir>             check every chunk decoder against all data\n"
-               "  asura-tool bink       <file.bik> [out.f32]   Bink header and audio decode (track 0 to raw floats)\n", stderr);
+               "  asura-tool bink       <file.bik> [out.f32]   Bink header and audio decode (track 0 to raw floats)\n"
+               "  asura-tool bink-yuv   <file.bik> <out.yuv>   Bink video decoded to raw YUV 4:2:0 frames\n", stderr);
     return 2;
 }
 
@@ -3036,6 +3064,7 @@ int main(int argc, char** argv) {
         if (cmd == "list") return cmdList(argv[2]);
         if (cmd == "validate") return cmdValidate(argv[2]);
         if (cmd == "bink") return cmdBink(argv[2], argc >= 4 ? argv[3] : "");
+        if (cmd == "bink-yuv" && argc >= 4) return cmdBinkYuv(argv[2], argv[3]);
         if (cmd == "export" && argc >= 4) return cmdExport(argv[2], argv[3], argc >= 5 ? argv[4] : "all");
         if (cmd == "report" && argc >= 4) return cmdReport(argv[2], argv[3], argc >= 5 && std::string(argv[4]) == "all");
         if (cmd == "install" && argc >= 4) return cmdInstall(argv[2], argv[3]);

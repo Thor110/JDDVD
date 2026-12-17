@@ -65,7 +65,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 |---|---|---|---|
 | Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
-| Startup movies (FMVs) | blocked | The sequence (vug, sierra, rebel) is in place and a Bink video decoder of our own is written and tested on synthetic files; it stops at the format's constant tables, so the movies are passed over | The Bink format's constant tables: 15 Huffman code tables, the run-length table, 16 run scan patterns, the DCT scan and the intra/inter dequantisation tables. Where they come from is the user's call (see the round's question) |
+| Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
 | Cutscenes (CUTS) | missing | | Play in-engine cutscenes |
 | Level end and level order | missing | | Exits, next level, scoring screen |
 | Save and load | missing | Save files found | Decode the save format; write it |

@@ -15,19 +15,6 @@ bool VideoTables::complete() const {
     return runLengthsPresent && runPatternsPresent && dctPresent;
 }
 
-const VideoTables& videoTables() {
-    static const VideoTables t = [] {
-        VideoTables v;
-        for (std::uint8_t i = 0; i < 16; ++i) {
-            v.treeCodes[0][i] = i;
-            v.treeLengths[0][i] = 4;
-        }
-        v.treePresent[0] = true;
-        return v;
-    }();
-    return t;
-}
-
 std::span<const std::byte> videoPacket(const File& file, std::span<const std::byte> data, std::size_t index) {
     if (index >= file.frameCount) throw ParseError(std::format("Bink: no frame {}", index));
     std::size_t pos = file.frameOffsets[index];
@@ -129,6 +116,9 @@ void idct(const std::array<int, 64>& block, std::array<int, 64>& out) {
 }
 
 std::uint8_t clip(int v) { return static_cast<std::uint8_t>(std::clamp(v, 0, 255)); }
+// Transform output and corrections wrap modulo 256 rather than saturate,
+// as the reference decoder's do.
+std::uint8_t wrap(int v) { return static_cast<std::uint8_t>(static_cast<unsigned>(v) & 0xFFu); }
 
 struct Failure {
     std::string what;
@@ -555,11 +545,11 @@ bool VideoDecoder::decodePlane(VideoBits& bits, int planeIndex, bool chroma) {
     };
     auto dequant = [&](std::array<int, 64>& block, const std::array<int, 64>& idx, int count, int q, bool intra) {
         const auto& table = (intra ? tables_.intraQuant : tables_.interQuant)[static_cast<std::size_t>(q & 15)];
-        block[0] = (block[0] * table[0]) >> 11;
+        block[0] = static_cast<int>(static_cast<std::uint32_t>(block[0]) * static_cast<std::uint32_t>(table[0])) >> 11;
         for (int i = 0; i < count; ++i) {
             const auto c = static_cast<std::size_t>(idx[static_cast<std::size_t>(i)]);
             auto& v = block[tables_.dctScan[c]];
-            v = (v * table[c]) >> 11;
+            v = static_cast<int>(static_cast<std::uint32_t>(v) * static_cast<std::uint32_t>(table[c])) >> 11;
         }
     };
 
@@ -578,8 +568,9 @@ bool VideoDecoder::decodePlane(VideoBits& bits, int planeIndex, bool chroma) {
             const int dst = by * 8 * stride + bx * 8;
             int type = value(BlockTypes);
             if (type < 0 || type > 9) throw Failure{std::format("block type {}", type)};
-            // A scaled block covers this row and the next: skip it there.
-            if ((by & 1) && type == Scaled) {
+            // A scaled block covers two rows and two columns: its type
+            // comes again on the odd row and odd column, where it is passed over.
+            if (((by & 1) || (bx & 1)) && type == Scaled) {
                 ++bx;
                 continue;
             }
@@ -619,7 +610,7 @@ bool VideoDecoder::decodePlane(VideoBits& bits, int planeIndex, bool chroma) {
                 default: throw Failure{std::format("scaled block of type {}", sub)};
                 }
                 for (int y = 0; y < 16; ++y)
-                    for (int x = 0; x < 16; ++x) cur[dst + y * stride + x] = clip(small[static_cast<std::size_t>((y >> 1) * 8 + (x >> 1))]);
+                    for (int x = 0; x < 16; ++x) cur[dst + y * stride + x] = wrap(small[static_cast<std::size_t>((y >> 1) * 8 + (x >> 1))]);
                 ++bx;
                 break;
             }
@@ -635,7 +626,7 @@ bool VideoDecoder::decodePlane(VideoBits& bits, int planeIndex, bool chroma) {
                 for (int y = 0; y < 8; ++y)
                     for (int x = 0; x < 8; ++x) {
                         auto& p = cur[dst + y * stride + x];
-                        p = clip(p + block[static_cast<std::size_t>(y * 8 + x)]);
+                        p = wrap(p + block[static_cast<std::size_t>(y * 8 + x)]);
                     }
                 break;
             }
@@ -645,7 +636,7 @@ bool VideoDecoder::decodePlane(VideoBits& bits, int planeIndex, bool chroma) {
                 dequant(block, coefIndex, count, q, true);
                 idct(block, out);
                 for (int y = 0; y < 8; ++y)
-                    for (int x = 0; x < 8; ++x) cur[dst + y * stride + x] = clip(out[static_cast<std::size_t>(y * 8 + x)]);
+                    for (int x = 0; x < 8; ++x) cur[dst + y * stride + x] = wrap(out[static_cast<std::size_t>(y * 8 + x)]);
                 break;
             }
             case Fill: {
@@ -662,7 +653,7 @@ bool VideoDecoder::decodePlane(VideoBits& bits, int planeIndex, bool chroma) {
                 for (int y = 0; y < 8; ++y)
                     for (int x = 0; x < 8; ++x) {
                         auto& p = cur[dst + y * stride + x];
-                        p = clip(p + out[static_cast<std::size_t>(y * 8 + x)]);
+                        p = wrap(p + out[static_cast<std::size_t>(y * 8 + x)]);
                     }
                 break;
             }

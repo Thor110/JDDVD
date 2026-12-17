@@ -105,7 +105,7 @@ rest.
   version get the game's 3-button keys.
 - **Layout constants** from 0x5ED95C onwards are printed in the report but
   not yet matched to the drawing code; rows use our spacing.
-- **Splash screens** are Bink movies, not shown yet.
+- **Splash screens** are Bink movies, played by our decoder (sound from track 0).
 - **The menu backdrop** uses the first start point of `sp_menu`; the camera
   the original uses there is not found yet.
 - **Multiplayer**, **co-op** and **saving** are shown disabled; **Load**
@@ -326,7 +326,7 @@ Widget behaviour (`FUN_0049c480` input, `FUN_0049beb0` draw, `FUN_0049c230` refr
    * A movie entry plays `FMVs//<name>.bik` (`FUN_00565ff0`).
    * Any key shortens an image entry and skips the rest of the sequence (`DAT_00671900`). A key during a movie ends that movie only: the skip check compares the movie function's result with 3, and it returns only 0, 1 (could not open) or 2 (ended by a key).
    * After the third entry, `FUN_00492820` runs. The entries (read from the user's exe by the report) are **"vug", "sierra" and "rebel", all movies**; a movie that will not open is passed over.
-   * Ours: the window keeps its size and the movie is drawn centred and scaled (the original resizes its window to the movie). A movie our decoder cannot decode is passed over like a missing one; today that is every movie, until the Bink format tables are added (docs/REMAINING.md).
+   * Ours: the window keeps its size and the movie is drawn centred and scaled (the original resizes its window to the movie). A movie our decoder cannot decode is passed over like a missing one.
 4. **Title / "press start"** (`FUN_00492820` second call):
    * Sets title mode `DAT_00671bbb = 1`.
    * Draws the loading screen with `titl_512.dds` while it loads `graphics\frontend\levels.asr` and `graphics\frontend\skins.asr`.

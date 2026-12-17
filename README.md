@@ -226,3 +226,11 @@ output into an issue or chat; this is how we confirm the formats. Do not share
 the files themselves.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan.
+
+## Third-party code
+
+`src/formats/bink/BinkTables.cpp` holds the Bink video format's constant
+tables (Huffman codes, scan orders, dequantisation tables) from FFmpeg 6.1.1
+(`libavcodec/binkdata.h`), under the GNU LGPL 2.1 or later, Copyright (C)
+2009 Konstantin Shishkov. The file keeps its LGPL notice. Everything else is
+our own; no game data or code from the game is included.

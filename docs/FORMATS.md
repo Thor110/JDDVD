@@ -326,7 +326,7 @@ reports which one matched.
 
 Bink 1, the `BIKi` revision. Used for the music (`Sounds/Music/...`) and the
 cutscene speech (`Sounds/Spch_En/Cutscene/...`), plus `FMVs/rebel.bik`. The
-audio has its own decoder (see *Bink audio* below); video has one too (*Bink video* below), still missing the format's constant tables.
+audio has its own decoder (see *Bink audio* below); video has one too (*Bink video* below).
 
 ### Animation (HCAN v1) — `src/formats/asura/Animation.cpp`
 
@@ -402,11 +402,26 @@ scaled 16 x 16, motion, run, residue, intra DCT, fill, inter DCT, pattern,
 raw) and an AAN inverse DCT. Tested on synthetic two-frame files (fill,
 pattern, raw, motion, skip, the chroma order and a missing-table error).
 
-Not in the repository: the format's constant tables (Huffman code tables 1-15,
-the run-length table, the 16 run scan patterns, the DCT scan and the
-dequantisation tables). The decoder takes them as a parameter and reports
-the first one a file needs; the report's "movies" section shows that per
-FMV.
+The format's constant tables (Huffman code tables 0-15, the run-length
+table, the 16 run scan patterns, the DCT scan and the intra/inter
+dequantisation tables) are in `src/formats/bink/BinkTables.cpp`, taken with
+the user's approval from FFmpeg 6.1.1 (`libavcodec/binkdata.h`, LGPL 2.1 or
+later, Copyright (C) 2009 Konstantin Shishkov); that file keeps the LGPL
+notice and is the only FFmpeg-derived file. Only the tables were taken: the
+decoder is our own.
+
+Details that matter for an exact match (checked against FFmpeg's decoder):
+a scaled block type met on an odd row or odd column stands for the second
+half of a 16 x 16 block and covers two columns; the intra DCT, the inter DCT
+add and the residue add wrap modulo 256 instead of clamping; dequantising
+multiplies as unsigned 32-bit and shifts right 11.
+
+Cross-check (scratchpad, not in the repository): a random generator wrote
+synthetic BIKi files using every block type, both tree forms, run codes and
+fill modes, at sizes that are and are not multiples of 16. `asura-tool
+bink-yuv <file> <out.yuv>` and `ffmpeg -f rawvideo -pix_fmt yuv420p` gave
+identical bytes for all 68 files. `bink-yuv` stays in the tool for checking
+the user's own FMVs the same way.
 
 ### Bink audio (music, cutscene speech) — `src/formats/bink/Bink.cpp`
 

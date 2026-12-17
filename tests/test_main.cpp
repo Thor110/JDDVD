@@ -1002,11 +1002,26 @@ struct BitWriter {
 };
 
 void testBinkVideo() {
-    // Without the format tables nothing past plain 4-bit trees decodes;
-    // here synthetic tables (identity scans, unit quantisers) drive the
-    // decoder through fill, pattern, raw, motion and skip blocks.
-    CHECK(!bink::videoTables().complete() && bink::videoTables().treePresent[0]);
-    bink::VideoTables tables = bink::videoTables();
+    // Synthetic tables (plain codes, identity scans, unit quantisers) drive
+    // the decoder through fill, pattern, raw, motion and skip blocks. The
+    // real tables are checked for shape here.
+    const auto& real = bink::videoTables();
+    CHECK(real.complete() && real.runLengths[3] == 32);
+    {
+        std::array<int, 64> seen{};
+        for (auto v : real.dctScan) ++seen[v];
+        bool perm = true;
+        for (int n : seen) perm = perm && n == 1;
+        CHECK(perm);
+        double kraft = 0;
+        for (std::size_t i = 0; i < 16; ++i) kraft += std::ldexp(1.0, -real.treeLengths[7][i]);
+        CHECK(std::fabs(kraft - 1.0) < 1e-9);
+    }
+    bink::VideoTables tables;
+    for (std::uint8_t i = 0; i < 16; ++i) {
+        tables.treeCodes[0][i] = i;
+        tables.treeLengths[0][i] = 4;
+    }
     tables.treePresent.fill(true);
     for (std::size_t t = 1; t < 16; ++t) { tables.treeCodes[t] = tables.treeCodes[0]; tables.treeLengths[t] = tables.treeLengths[0]; }
     tables.runLengths = {4, 8, 12, 32};
@@ -1114,7 +1129,7 @@ void testBinkVideo() {
     std::vector<std::uint32_t> rgba;
     bink::toRgba(dec, rgba);
     CHECK(rgba.size() == 256 && (rgba[0] >> 24) == 0xFF);
-    // The repository's own tables stop at the first Huffman table it lacks.
+    // Tables without code table 5 stop where a stream asks for it.
     BitWriter f3;
     f3.put(0, 32);
     f3.put(5, 4);
@@ -1127,7 +1142,11 @@ void testBinkVideo() {
     c.u32(52 | 1); c.u32(total3);
     c.out.insert(c.out.end(), f3.out.begin(), f3.out.end());
     const auto file3 = bink::parse(c.out);
-    bink::VideoDecoder plain(file3, bink::videoTables());
+    bink::VideoTables onlyPlain;
+    onlyPlain.treeCodes[0] = tables.treeCodes[0];
+    onlyPlain.treeLengths[0] = tables.treeLengths[0];
+    onlyPlain.treePresent[0] = true;
+    bink::VideoDecoder plain(file3, onlyPlain);
     const bool ok3 = plain.decode(bink::videoPacket(file3, c.out, 0));
     CHECK(!ok3 && plain.error().find("Huffman table 5") != std::string::npos);
     if (ok3 || plain.error().find("Huffman table 5") == std::string::npos) {

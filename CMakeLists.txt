@@ -61,6 +61,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/ResourceIndex.cpp
     src/formats/bink/Bink.cpp
     src/formats/bink/BinkVideo.cpp
+    src/formats/bink/BinkTables.cpp
     src/formats/image/Dds.cpp
     src/formats/image/Tga.cpp
     src/install/Installer.cpp
