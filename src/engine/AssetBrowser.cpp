@@ -31,6 +31,7 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
             textureByStem_.emplace(stemOf(e.name), &e);
         } else if (e.isSound()) {
             sounds_.push_back(&e);
+            soundByName_.emplace(asura::ResourceIndex::normalize(e.name), &e);
         } else if (e.isMesh()) {
             models_.push_back(&e);
         }
@@ -49,6 +50,7 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
 
 AssetBrowser::~AssetBrowser() {
     clearLoaded();
+    mixer_.reset();
     if (stream_) SDL_DestroyAudioStream(stream_);
 }
 
@@ -78,6 +80,10 @@ void AssetBrowser::clearLoaded() {
     triangles_.clear();
     triangleColors_.clear();
     modelTextureName_.clear();
+    stopAmbience();
+    emitters_.clear();
+    soundPaths_.clear();
+    soundInfo_.clear();
 }
 
 SDL_Texture* AssetBrowser::uploadTexture(const image::Image& img) {
@@ -141,8 +147,77 @@ void AssetBrowser::clearMaterialTextures() {
     materialTextures_.clear();
 }
 
+void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
+    std::string error;
+    try {
+        for (const auto* c : index_.chunksIn(container, "SNDN"))
+            if (auto data = asura::ResourceIndex::readData(*c))
+                for (auto& n : asura::decodeSNDN(*data)) soundPaths_[n.id] = std::move(n.path);
+        for (const auto* c : index_.chunksIn(container, "PHON"))
+            if (auto data = asura::ResourceIndex::readData(*c))
+                for (auto& e : asura::decodePHON(*data)) emitters_.push_back(e);
+    } catch (const std::exception& ex) {
+        error = ex.what();
+    }
+    std::size_t found = 0;
+    for (const auto& e : emitters_) {
+        auto it = soundPaths_.find(e.soundId);
+        if (it != soundPaths_.end() && soundByName_.contains(asura::ResourceIndex::normalize(it->second))) ++found;
+    }
+    soundInfo_ = std::format("sounds: {} names, {} emitters ({} with a sound){}", soundPaths_.size(), emitters_.size(), found,
+                             error.empty() ? "" : "  [" + error + "]");
+    if (ambience_) startAmbience();
+}
+
+void AssetBrowser::startAmbience() {
+    stopAmbience();
+    if (emitters_.empty()) return;
+    if (!mixer_) mixer_ = std::make_unique<AudioMixer>();
+    if (!mixer_->ok()) { status_ = std::string("audio device failed: ") + SDL_GetError(); return; }
+    std::unordered_map<std::string, std::shared_ptr<const AudioClip>> clips;
+    emitterVoices_.assign(emitters_.size(), -1);
+    for (std::size_t i = 0; i < emitters_.size(); ++i) {
+        auto it = soundPaths_.find(emitters_[i].soundId);
+        if (it == soundPaths_.end()) continue;
+        const auto key = asura::ResourceIndex::normalize(it->second);
+        auto& clip = clips[key];
+        if (!clip) {
+            auto entry = soundByName_.find(key);
+            if (entry == soundByName_.end()) continue;
+            if (auto data = asura::ResourceIndex::readData(*entry->second)) clip = AudioMixer::loadWav(*data);
+            if (!clip) continue;
+        }
+        emitterVoices_[i] = mixer_->play(clip, true, 0.0f);
+    }
+    updateAmbience();
+}
+
+void AssetBrowser::stopAmbience() {
+    if (mixer_) mixer_->stopAll();
+    emitterVoices_.clear();
+}
+
+void AssetBrowser::updateAmbience() {
+    if (!mixer_ || emitterVoices_.empty()) return;
+    // Listener: the fly camera, or the centre of the orbit view.
+    const auto listener = fly_ ? camPos_ : center_;
+    for (std::size_t i = 0; i < emitters_.size() && i < emitterVoices_.size(); ++i) {
+        if (emitterVoices_[i] < 0) continue;
+        const auto& e = emitters_[i];
+        const float dx = e.position[0] - listener[0], dy = e.position[1] - listener[1], dz = e.position[2] - listener[2];
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        float g = 1.0f;
+        if (d >= e.maxDistance) g = 0.0f;
+        else if (d > e.minDistance && e.maxDistance > e.minDistance) g = 1.0f - (d - e.minDistance) / (e.maxDistance - e.minDistance);
+        const float volume = e.volume[0] > 0 ? std::min(e.volume[0], 1.0f) : 1.0f;
+        mixer_->setGain(emitterVoices_[i], g * volume);
+    }
+    mixer_->update();
+}
+
 void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
+    loadLevelSounds(emodEntry.container);
     const auto envs = index_.chunksIn(emodEntry.container, "Env");
     std::string envError;
     if (!showStructure_ && !envs.empty()) {
@@ -348,6 +423,13 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
         case SDLK_B:
             if (mode_ == Mode::Levels) lighting_ = (lighting_ + 1) % 3;
             break;
+        case SDLK_H:
+            if (mode_ == Mode::Levels) {
+                ambience_ = !ambience_;
+                if (ambience_) startAmbience();
+                else stopAmbience();
+            }
+            break;
         case SDLK_SPACE: if (mode_ == Mode::Sounds) playCurrent(); break;
         case SDLK_T: useTexture_ = !useTexture_; break;
         case SDLK_E:
@@ -496,6 +578,32 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         }
     }
     flush();
+
+    // Sound emitters (H): a yellow square at each, brighter when audible.
+    if (mode_ == Mode::Levels && ambience_) {
+        for (std::size_t i = 0; i < emitters_.size(); ++i) {
+            const auto& p = emitters_[i].position;
+            std::array<float, 3> v{};
+            if (perspective) {
+                float x = p[0], y = p[1], z = p[2];
+                if (zUp_) { const float t = y; y = z; z = -t; }
+                x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
+                const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;
+                v = {rx, y * fcp - rz * fsp, y * fsp + rz * fcp};
+                if (v[2] < nearZ) continue;
+            } else {
+                float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
+                if (zUp_) { const float t = y; y = z; z = -t; }
+                const float rx = x * cy + z * sy, rz = -x * sy + z * cy;
+                v = {rx, y * cp - rz * sp, y * sp + rz * cp};
+            }
+            const auto q = project(v);
+            const bool audible = i < emitterVoices_.size() && emitterVoices_[i] >= 0;
+            SDL_SetRenderDrawColor(renderer_, 255, audible ? 220 : 120, 0, 255);
+            const SDL_FRect box{q.x - 3, q.y - 3, 6, 6};
+            SDL_RenderFillRect(renderer_, &box);
+        }
+    }
 }
 
 void AssetBrowser::render(float w, float h) {
@@ -505,6 +613,7 @@ void AssetBrowser::render(float w, float h) {
     h -= 12; // room for the key-hint line at the bottom
     if (mode_ == Mode::Textures) renderTexture(w, h, top);
     else if (mode_ == Mode::Models || mode_ == Mode::Levels) renderModel(w, h, top);
+    if (mode_ == Mode::Levels && ambience_) updateAmbience();
 
     // Mode bar: [1] Textures  [2] Sounds  [3] Models, the active one highlighted.
     const std::array<std::pair<Mode, std::string>, 4> tabs{{
@@ -531,8 +640,8 @@ void AssetBrowser::render(float w, float h) {
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
                        : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
                        : mode_ == Mode::Levels
-                           ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  B light  E/T/M as orbit"
-                                   : "  G fly  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
+                           ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  H sound  B light  E/T/M as orbit"
+                                   : "  G fly  H sound  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
                            : "";
     if (items.empty()) {
         SDL_RenderDebugText(renderer_, 8, 20, "none found in this category");
@@ -566,6 +675,10 @@ void AssetBrowser::render(float w, float h) {
         const auto line = std::format("{}{}light {}{}", levelInfo_, levelInfo_.empty() ? "" : "  |  ", lightNames[lighting_],
                                       fly_ ? "  |  fly camera" : "");
         SDL_RenderDebugText(renderer_, 8, 44, line.c_str());
+        if (!soundInfo_.empty()) {
+            const auto snd = soundInfo_ + (ambience_ ? "  [H: playing]" : "  [H: play]");
+            SDL_RenderDebugText(renderer_, 8, 60, snd.c_str());
+        }
     }
     if (!status_.empty()) SDL_RenderDebugText(renderer_, 8, h - 12, status_.c_str());
 }

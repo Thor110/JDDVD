@@ -10,6 +10,8 @@
 #include "formats/asura/Collision.hpp"
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Skeleton.hpp"
+#include "formats/asura/Animation.hpp"
+#include "formats/asura/Sound.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -618,6 +620,43 @@ void testCollisionLayoutV3() {
     CHECK(m.triangles().size() == 1 && r.remaining() == 0);
 }
 
+void testAnimation() {
+    // Header and bone table as in the real "Walter_Walk" sample (2 bones here).
+    auto build = [](std::uint32_t secondPosStart) {
+        Builder b;
+        b.u32(2); putF(b, 1.367f); putF(b, 0.3f); putF(b, 0); b.u32(7); b.u32(2); b.u32(1);
+        b.raw(std::string("Walk\0\0\0\0", 8));
+        b.u32(6); b.u32(0); b.u32(1); b.u32(0);
+        b.u32(1); b.u32(6); b.u32(1); b.u32(secondPosStart);
+        b.raw(std::string(7 * 6 + 2 * 12 + 12, '\0'));
+        return b;
+    };
+    auto a = asura::decodeHCAN(build(1).out);
+    CHECK(a.name == "Walk" && a.tracks.size() == 2 && a.rotKeys == 7 && a.extraCount == 1);
+    CHECK(a.dataOffset == 28 + 8 + 32 && a.dataFits(6, 12, 12) && !a.dataFits(8, 12, 12));
+    bool threw = false;
+    try { (void)asura::decodeHCAN(build(5).out); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+}
+
+void testSound() {
+    Builder n;
+    n.u32(2);
+    n.u32(12); n.raw(std::string("sounds\\a.wav\0\0\0", 16));
+    n.u32(2); n.raw(std::string("b.wav\0\0\0", 8));
+    auto names = asura::decodeSNDN(n.out);
+    CHECK(names.size() == 2 && names[0].id == 12 && names[0].path == "sounds\\a.wav" && names[1].path == "b.wav");
+    Builder p;
+    p.u32(1);
+    p.u32(12);
+    for (float f : {-60.0f, -5.0f, -47.0f, 200.0f, 300.0f, 0.0f, 0.0f, 0.0f, 0.12f, 0.12f, 1.0f, 1.0f, 492.0f, 5.0f, 5.0f, 5.0f, 10.0f, 10.0f, 10.0f})
+        putF(p, f);
+    p.u32(100000);
+    CHECK(p.out.size() == 4 + 84);
+    auto e = asura::decodePHON(p.out);
+    CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].delays[5] == 10.0f);
+}
+
 void testCmpRoundTrip() {
     // Same code-length table as the real envs/Epilogue.pc header.
     const std::uint32_t counts[11] = {0, 1, 0, 0, 2, 3, 19, 54, 111, 65, 2};
@@ -689,6 +728,8 @@ int main() {
         {"LevelMesh", testLevelMesh},
         {"Skeleton", testSkeleton},
         {"CollisionLayoutV3", testCollisionLayoutV3},
+        {"Animation", testAnimation},
+        {"Sound", testSound},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

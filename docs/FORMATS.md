@@ -285,3 +285,37 @@ Bink 1, the `BIKi` revision. Used for the music (`Sounds/Music/...`) and the
 cutscene speech (`Sounds/Spch_En/Cutscene/...`). This needs a decoder; the plan is optional FFmpeg
 (libavcodec has Bink video and audio) behind a CMake option. The music is Bink
 too, so audio playback depends on this.
+
+### Animation (HCAN v1) — `src/formats/asura/Animation.cpp`
+
+Header and bone table confirmed on the report-9 samples (the starts are
+running sums of the counts, and the counts add up to the header totals):
+
+```
+u32 boneCount               = the skeleton's (31 for "Walter_Walk")
+f32 duration                seconds
+f32 a                       0.3..8 when set (blend time?)
+f32 turn                    0, pi/2, pi, 3pi/2 (turn animations?)
+u32 rotKeyCount, posKeyCount
+u32 extraCount              0..11 (2 in a walk cycle: footsteps?)
+cstring name (pad 4)
+boneCount x {u32 rotCount, rotStart, posCount, posStart}
+key data
+```
+
+The key data's layout is open. Sizes suggest 6-byte rotation keys, 12-byte
+position keys and 12-byte extras ("Standard_Rest_Anim": 1 + 1 keys in 18
+bytes); `asura-tool validate` tries every combination on all 1,801 chunks
+and the report dumps the key data.
+
+### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
+
+```
+SNDN: u32 count, count x {u32 id, cstring path (pad 4)}   "sounds\environments\...\x.wav"
+PHON: u32 count, count x 84 bytes:                       ambient emitters placed in the level
+  u32 soundId (SNDN id), f32 position[3], f32 minDistance, maxDistance,
+  f32 unknown[3] (0), f32 volume[2], f32 pitch[2], f32 unknown,
+  f32 delay[6] (5,5,5,10,10,10 in most), u32 uniqueId (100000 + index)
+```
+
+Both fit the report-9 samples exactly (16 emitters x 84 + 4 = 1,348 bytes).

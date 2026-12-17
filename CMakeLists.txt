@@ -46,6 +46,8 @@ add_library(jddvd_core STATIC
     src/formats/asura/Collision.cpp
     src/formats/asura/LevelMesh.cpp
     src/formats/asura/Skeleton.cpp
+    src/formats/asura/Animation.cpp
+    src/formats/asura/Sound.cpp
     src/formats/asura/ResourceIndex.cpp
     src/formats/image/Dds.cpp
     src/formats/image/Tga.cpp
@@ -62,6 +64,7 @@ if(JDDVD_BUILD_GAME)
     add_executable(jddvd
         src/main.cpp
         src/engine/AssetBrowser.cpp
+        src/engine/AudioMixer.cpp
         src/engine/Engine.cpp
         src/engine/GameData.cpp
         src/engine/Input.cpp

@@ -16,7 +16,9 @@
    811/811. EMOD 38/38 and the texture mapping are confirmed. Skeletons
    decode on all 469. Next: animation (HCAN), then a real 3D renderer (SDL3 GPU) with
    a depth buffer in place of the painter's sort.
-6. **Audio** — sound banks and music through SDL3 audio.
+6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters
+   (PHON/SNDN) in the browser (H). Next: sound mappings (RSCF type 5),
+   environment effects (esfx, MRVB), speech, and Bink music.
 7. **Gameplay** — player controller (movement and jumping on the fixed-step
    loop), weapons, AI, scripting and triggers. Use the original executable as a
    behaviour reference: disassemble with Ghidra and document the findings in

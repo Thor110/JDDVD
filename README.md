@@ -28,7 +28,9 @@ Early groundwork. What works today:
 | AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, confirmed on game data |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
 | Skeleton decoding (HSKN), including skin records | done, confirmed on game data (469/469) |
-| Animation, music (Bink), scripting, gameplay | not started |
+| Level ambience: sound emitters (PHON) played through a multi-voice SDL3 mixer | done, pending a check on game data |
+| Animation (HCAN): header and bone tracks | done; key data being worked out |
+| Music (Bink), scripting, gameplay | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
 has been confirmed against the GOG release. Most chunk types are still being
@@ -106,7 +108,8 @@ timing code (A/D move, Space jump). Other modes:
   W/A/S/D turn the view and +/- zoom. Levels show the textured level mesh
   with its baked lighting; E switches to the untextured structure (EMOD, one
   colour per object) and M tries the level's next texture list. B cycles the
-  lighting (off, as stored, doubled). G switches to a fly camera: W/S/A/D
+  lighting (off, as stored, doubled). H plays the level's ambient sound
+  emitters (yellow markers), louder as the camera gets closer. G switches to a fly camera: W/S/A/D
   move, Space/C up and down, I/J/K/L look, Shift for speed; G again returns
   to orbiting. Esc quits.
 - `--keys <keys>` presses those keys once at start, e.g.

@@ -7,11 +7,15 @@
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
+#include "formats/asura/Sound.hpp"
+#include "engine/AudioMixer.hpp"
 #include "formats/image/Image.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <array>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -90,6 +94,20 @@ private:
     std::vector<SDL_Vertex> scratch_;
 
     SDL_AudioStream* stream_ = nullptr;
+
+    // Level ambience: the level's placed sound emitters (PHON), whose sounds
+    // the SNDN list names. H toggles them; volume follows the camera distance.
+    void loadLevelSounds(const std::filesystem::path& container);
+    void startAmbience();
+    void stopAmbience();
+    void updateAmbience();
+    std::unique_ptr<AudioMixer> mixer_;
+    std::unordered_map<std::string, const asura::ResourceEntry*> soundByName_;
+    std::unordered_map<std::uint32_t, std::string> soundPaths_; // SNDN id -> path
+    std::vector<asura::SoundEmitter> emitters_;
+    std::vector<int> emitterVoices_;
+    bool ambience_ = false;
+    std::string soundInfo_;
 };
 
 } // namespace jddvd

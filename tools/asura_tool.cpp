@@ -26,6 +26,8 @@
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Skeleton.hpp"
+#include "formats/asura/Animation.hpp"
+#include "formats/asura/Sound.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -516,6 +518,9 @@ int cmdValidate(const stdfs::path& root) {
     std::map<std::string, int> hskn;
     std::map<int, int> bodyLayouts;
     std::vector<std::string> hsknNotes;
+    struct AnimSize { std::uint32_t rot, pos, extra; std::size_t bytes; };
+    std::vector<AnimSize> anims;
+    std::size_t soundNames = 0, emitters = 0;
 
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
@@ -543,6 +548,12 @@ int cmdValidate(const stdfs::path& root) {
                         hsknNotes.push_back(std::move(n));
                     }
                 }
+                else if (tag == "HCAN") {
+                    auto an = asura::decodeHCAN(c.payload);
+                    anims.push_back({an.rotKeys, an.posKeys, an.extraCount, an.data.size()});
+                }
+                else if (tag == "SNDN") soundNames += asura::decodeSNDN(c.payload).size();
+                else if (tag == "PHON") emitters += asura::decodePHON(c.payload).size();
                 else if (tag == "RSCF") {
                     auto res = asura::parseResource(c);
                     if (!res.resource) throw ParseError(res.error);
@@ -618,6 +629,35 @@ int cmdValidate(const stdfs::path& root) {
     for (const auto& [k, n] : bodyLayouts) print(std::format("  [{}] x{}", k, n));
     print("\n");
     for (const auto& n : hsknNotes) print("    " + n + "\n");
+    print(std::format("level sounds: {} SNDN names, {} PHON emitters\n", soundNames, emitters));
+    // HCAN key data: find key sizes (rotation, position, extra) that make
+    // rot*r + pos*p + extra*e == data bytes (up to 3 bytes of padding) for the most animations.
+    if (!anims.empty()) {
+        struct Fit { int r, p, e; std::size_t n; };
+        std::vector<Fit> fits;
+        for (int r = 0; r <= 32; ++r)
+            for (int pz = 0; pz <= 32; ++pz)
+                for (int e = 0; e <= 64; e += 2) {
+                    std::size_t n = 0;
+                    for (const auto& a : anims) {
+                        const std::size_t need = a.rot * static_cast<std::size_t>(r) + a.pos * static_cast<std::size_t>(pz) +
+                                                 a.extra * static_cast<std::size_t>(e);
+                        if (a.bytes >= need && a.bytes - need < 4) ++n;
+                    }
+                    if (n * 10 >= anims.size()) fits.push_back({r, pz, e, n});
+                }
+        std::sort(fits.begin(), fits.end(), [](const Fit& a, const Fit& b) { return a.n > b.n; });
+        print(std::format("animation key sizes (rotation, position, extra bytes) fitting the most of {} HCAN:", anims.size()));
+        for (std::size_t i = 0; i < fits.size() && i < 8; ++i) print(std::format("  {}/{}/{} x{}", fits[i].r, fits[i].p, fits[i].e, fits[i].n));
+        print("\n");
+        int shown = 0;
+        print("  sample sizes (rot keys, pos keys, extra, data bytes):");
+        for (const auto& a : anims) {
+            if (shown++ >= 24) break;
+            print(std::format("  ({},{},{},{})", a.rot, a.pos, a.extra, a.bytes));
+        }
+        print("\n");
+    }
     for (const auto& n : envNotes) print("    " + n + "\n");
     print("other resource kinds:");
     for (const auto& [k, n] : otherKinds) print(std::format("  [{}] x{}", k, n));
@@ -662,6 +702,29 @@ void deepSamples(const stdfs::path& root, const std::vector<std::string>& tagsWa
             ++n;
             print(std::format("--- {} v{} [{} bytes] {} @0x{:X}\n", tag, c.version, c.payload.size(), path.filename().string(), c.offset));
             hexBlock(c.payload, bytes);
+        }
+    });
+}
+
+// HCAN: whole small animations, and the start of the key data of larger ones.
+void animationSamples(const stdfs::path& root) {
+    int small = 0, large = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "HCAN") continue;
+            asura::Animation an;
+            try { an = asura::decodeHCAN(c.payload); } catch (const std::exception&) { continue; }
+            const bool isSmall = c.payload.size() <= 512;
+            if (isSmall ? small >= 6 : large >= 3) continue;
+            (isSmall ? small : large)++;
+            print(std::format("--- HCAN '{}' [{} bytes] {}: {} bones, {:.4g}s, a {:.4g}, turn {:.4g}, keys {}/{}, extra {}, data at 0x{:X} ({} bytes)\n",
+                              an.name, c.payload.size(), path.filename().string(), an.tracks.size(), an.duration, an.blend, an.turn,
+                              an.rotKeys, an.posKeys, an.extraCount, an.dataOffset, an.data.size()));
+            std::string counts = "    per bone rot/pos:";
+            for (std::size_t i = 0; i < an.tracks.size() && i < 40; ++i)
+                counts += std::format(" {}/{}", an.tracks[i].rotCount, an.tracks[i].posCount);
+            print(counts + "\n");
+            hexBlock(std::span<const std::byte>(an.data), isSmall ? an.data.size() : 1536);
         }
     });
 }
@@ -892,7 +955,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("resources: types, extensions, samples of unknown types", [&] { resourceSamples(root); });
     guarded("level structure: EMOD and field statistics", [&] { levelStats(root); });
     guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
-    guarded("skeletons: HSKN v4 (not decoded yet), 8 KiB", [&] { deepSamples(root, {"HSKN"}, 2, 8192, 4); });
+    guarded("animations: HCAN key data", [&] { animationSamples(root); });
     guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",
