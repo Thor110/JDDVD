@@ -29,6 +29,7 @@
 #include "formats/bink/Bink.hpp"
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
+#include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -38,10 +39,13 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <span>
+#include <cstdint>
 
 #include <cstdio>
 #include <exception>
@@ -902,265 +906,312 @@ void animationHypotheses(const stdfs::path& root) {
 // Audio: every Bink file decoded in full (a packet that runs out of bits
 // mid-block counts as failed), the speech lists and which file their offsets
 // point into, the sound mappings, and the per-level esfx / MRVB values.
+// A 32-bit word as an int when it looks like one (small, or all ones), else as a float.
+std::string mixedWord(std::uint32_t w) {
+    if (w < 0x00100000u || w >= 0xFFFF0000u) return std::format("#{}", static_cast<std::int32_t>(w));
+    float f;
+    std::memcpy(&f, &w, 4);
+    return std::format("{:.4g}", f);
+}
+
+struct WavInfo {
+    bool ok = false;
+    std::uint16_t format = 0, channels = 0, bits = 0, blockAlign = 0;
+    std::uint32_t rate = 0, dataBytes = 0, riffSize = 0;
+    std::string chunks; // chunk ids in order
+};
+
+WavInfo wavInfo(std::span<const std::byte> d) {
+    WavInfo w;
+    auto u32 = [&](std::size_t o) { std::uint32_t v = 0; if (o + 4 <= d.size()) std::memcpy(&v, d.data() + o, 4); return v; };
+    auto u16 = [&](std::size_t o) { std::uint16_t v = 0; if (o + 2 <= d.size()) std::memcpy(&v, d.data() + o, 2); return v; };
+    if (d.size() < 12 || std::memcmp(d.data(), "RIFF", 4) != 0 || std::memcmp(d.data() + 8, "WAVE", 4) != 0) return w;
+    w.riffSize = u32(4);
+    for (std::size_t o = 12; o + 8 <= d.size();) {
+        const std::string id(reinterpret_cast<const char*>(d.data() + o), 4);
+        const auto size = u32(o + 4);
+        w.chunks += (w.chunks.empty() ? "" : ",") + id;
+        if (id == "fmt ") {
+            w.format = u16(o + 8);
+            w.channels = u16(o + 10);
+            w.rate = u32(o + 12);
+            w.blockAlign = u16(o + 20);
+            w.bits = u16(o + 22);
+        } else if (id == "data") {
+            w.dataBytes = size;
+            w.ok = w.rate != 0;
+        }
+        o += 8 + size + (size & 1);
+    }
+    return w;
+}
+
 void audioReport(const stdfs::path& root) {
     std::error_code ec;
+    // --- Bink: every packet of every file parsed (no transform); one line per failure.
     std::vector<stdfs::path> biks;
     for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec || !it->is_regular_file(ec)) continue;
-        auto ext = it->path().extension().string();
-        for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (ext == ".bik") biks.push_back(it->path());
+        if (fs::toLower(it->path().extension().string()) == ".bik") biks.push_back(it->path());
     }
     std::sort(biks.begin(), biks.end());
     std::size_t okFiles = 0, totalPackets = 0, totalFailed = 0;
+    std::map<std::string, int> kinds;
     for (const auto& path : biks) {
         const auto rel = stdfs::relative(path, root, ec).generic_string();
         try {
             auto raw = fs::readFile(path);
             if (!raw) { print(std::format("  {}: unreadable\n", rel)); continue; }
             const auto f = bink::parse(*raw);
-            std::string line = std::format("  {}: BIK{} {} frames {}/{} fps {}x{} vflags 0x{:X}", rel, f.version, f.frameCount, f.fpsNumerator,
-                                           f.fpsDenominator, f.width, f.height, f.videoFlags);
             bool allOk = true;
             for (std::size_t t = 0; t < f.tracks.size(); ++t) {
                 const auto& tr = f.tracks[t];
-                bink::AudioDecoder dec(tr.sampleRate, tr.channels(), tr.usesDct());
-                std::vector<float> pcm;
                 const auto packets = bink::audioPackets(f, *raw, t);
-                std::size_t failed = 0, clipped = 0;
-                for (const auto& p : packets) failed += dec.decodePacket(p, pcm) ? 0 : 1;
-                float peak = 0;
-                double sq = 0;
-                for (float v : pcm) {
-                    peak = std::max(peak, std::fabs(v));
-                    sq += static_cast<double>(v) * v;
-                    if (std::fabs(v) > 1.0f) ++clipped;
-                }
-                const double secs = static_cast<double>(pcm.size()) / tr.channels() / std::max<int>(1, tr.sampleRate);
-                const double videoSecs = f.fpsNumerator ? static_cast<double>(f.frameCount) * f.fpsDenominator / f.fpsNumerator : 0.0;
-                line += std::format(" | track {}: {} Hz {}ch {} flags 0x{:04X}, {} packets, {} failed, {:.1f}s (video {:.1f}s), peak {:.3f}, rms {:.4f}, {} clipped",
-                                    tr.id, tr.sampleRate, tr.channels(), tr.usesDct() ? "DCT" : "RDFT", tr.flags, packets.size(), failed, secs,
-                                    videoSecs, peak, pcm.empty() ? 0.0 : std::sqrt(sq / static_cast<double>(pcm.size())), clipped);
+                bink::AudioDecoder parser(tr.sampleRate, tr.channels(), tr.usesDct());
+                parser.transform = false;
+                std::vector<float> none;
+                std::size_t failed = 0;
+                for (const auto& p : packets) failed += parser.decodePacket(p, none) ? 0 : 1;
+                ++kinds[std::format("{}x{} video, audio {} Hz {}ch {}", f.width, f.height, tr.sampleRate, tr.channels(), tr.usesDct() ? "DCT" : "RDFT")];
+                if (failed) print(std::format("  {}: track {}: {} of {} packets failed\n", rel, t, failed, packets.size()));
                 totalPackets += packets.size();
                 totalFailed += failed;
                 allOk &= failed == 0;
             }
             okFiles += allOk;
-            print(line + "\n");
         } catch (const std::exception& ex) {
             print(std::format("  {}: FAIL {}\n", rel, ex.what()));
         }
     }
-    print(std::format("Bink: {} files, {} decode every packet; {} audio packets, {} failed\n\n", biks.size(), okFiles, totalPackets, totalFailed));
+    print(std::format("Bink: {} files, {} decode every packet; {} audio packets, {} failed\n", biks.size(), okFiles, totalPackets, totalFailed));
+    for (const auto& [k, n] : kinds) print(std::format("  {} x{}\n", k, n));
+    std::fflush(g_out);
 
-    std::map<std::string, std::pair<int, std::string>> esfx, mrvb;
+    // --- Every sound resource's WAV format, and the speech list resolved through SoundBank.
+    asura::ResourceIndex index;
+    index.build(root);
+    std::map<std::string, int> formats;
+    std::size_t bad = 0, sizeMismatch = 0;
+    for (const auto& e : index.entries()) {
+        if (!e.isSound()) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        const auto w = data ? wavInfo(*data) : WavInfo{};
+        if (!w.ok) { ++bad; continue; }
+        if (w.riffSize + 8 != e.dataSize) ++sizeMismatch;
+        ++formats[std::format("{} fmt 0x{:X} {} Hz {}ch {} bit align {} [{}]", e.type == 3 ? "sound " : "speech", w.format, w.rate, w.channels,
+                              w.bits, w.blockAlign, w.chunks)];
+    }
+    print(std::format("\nWAV resources: {} without RIFF/fmt/data, {} where RIFF size + 8 != resource size\n", bad, sizeMismatch));
+    for (const auto& [k, n] : formats) print(std::format("  {} x{}\n", k, n));
+
+    asura::SoundBank bank;
+    bank.build(index);
+    std::size_t riffOk = 0, riffBad = 0;
+    std::map<std::string, int> speechFormats;
+    std::vector<std::uint32_t> ids;
+    for (const auto& [id, e] : bank.speechEntries()) {
+        ids.push_back(id);
+        auto data = asura::ResourceIndex::readData(e);
+        const auto w = data ? wavInfo(*data) : WavInfo{};
+        if (!w.ok) { ++riffBad; continue; }
+        ++riffOk;
+        ++speechFormats[std::format("fmt 0x{:X} {} Hz {}ch {} bit", w.format, w.rate, w.channels, w.bits)];
+    }
+    std::sort(ids.begin(), ids.end());
+    print(std::format("\nspeech ids: {} (resolved to WAV data: {}, not: {}; with an indexed resource name at that offset: {})\n", bank.speechCount(),
+                      riffOk, riffBad, bank.speechNamed()));
+    for (const auto& [k, n] : speechFormats) print(std::format("  {} x{}\n", k, n));
+    for (std::size_t i = 0; i < ids.size(); i += std::max<std::size_t>(1, ids.size() / 40))
+        print(std::format("    {} -> {}\n", ids[i], bank.speech(ids[i])->name));
+
+    // --- Sound mappings per level, each id resolved against the level's SNDN and the speech ids.
+    print("\nsound mappings resolved (sndn = the level's SNDN path, speech = speech resource):\n");
+    for (const auto& m : index.chunks()) {
+        if (m.chunkTag != "SMAP") continue;
+        auto data = asura::ResourceIndex::readData(m);
+        if (!data) continue;
+        std::map<std::uint32_t, std::string> names;
+        for (const auto* c : index.chunksIn(m.container, "SNDN"))
+            if (auto d = asura::ResourceIndex::readData(*c))
+                try { for (auto& n : asura::decodeSNDN(*d)) names[n.id] = n.path; } catch (const std::exception&) {}
+        auto describe = [&](std::uint32_t id) {
+            if (auto it = names.find(id); it != names.end()) return std::format("{} sndn:{}", id, it->second);
+            if (const auto* s = bank.speech(id)) return std::format("{} speech:{}", id, s->name);
+            return std::format("{} ?", id);
+        };
+        try {
+            for (const auto& x : asura::decodeSoundMappings(*data))
+                print(std::format("  {}: {}  ->  {}\n", m.container.filename().string(), describe(x.from), describe(x.to)));
+        } catch (const std::exception& ex) {
+            print(std::format("  {}: {}\n", m.container.filename().string(), ex.what()));
+        }
+    }
+
+    // --- esfx (environment effect), MRVB, every RSCF id (for the mapping ids), and music names.
+    std::vector<std::string> stems; // Bink file names without extension, lower case
+    for (const auto& b : biks) stems.push_back(fs::toLower(b.stem().string()));
+    std::map<std::string, std::map<std::string, std::set<std::string>>> stemHits; // stem -> string -> where
+    auto scanStrings = [&](std::span<const std::byte> bytes, const std::string& where) {
+        const auto* p = reinterpret_cast<const char*>(bytes.data());
+        const std::size_t n = bytes.size();
+        for (std::size_t i = 0; i < n;) {
+            std::size_t j = i;
+            while (j < n && std::isprint(static_cast<unsigned char>(p[j]))) ++j;
+            if (j - i >= 4 && j - i <= 160) {
+                const std::string s(p + i, j - i);
+                const auto low = fs::toLower(s);
+                bool hit = low.find(".bik") != std::string::npos || low.find("music") != std::string::npos;
+                if (hit) {
+                    auto& m = stemHits["(.bik or music)"];
+                    if (m.size() < 60 || m.contains(s)) m[s].insert(where);
+                }
+                for (const auto& st : stems)
+                    if (low.find(st) != std::string::npos) {
+                        auto& m = stemHits[st];
+                        if (m.size() < 8 || m.contains(s)) m[s].insert(where);
+                    }
+            }
+            i = j + 1;
+        }
+    };
+    std::map<std::string, std::pair<int, std::string>> shortForms;
+    std::map<std::uint32_t, std::set<std::string>> rscfIds; // id -> "type T name"
+    std::map<std::uint32_t, std::uint32_t> type3Count;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto where = path.filename().string();
+        bool longMrvb = false;
         for (const auto& c : a.chunks) {
             const auto tag = c.tagString();
+            scanStrings(c.payload, std::format("{} v{} in {}", tag, c.version, where));
             try {
-                if (tag == "esfx" || tag == "MRVB") {
-                    std::string key = std::format("{} v{}:", tag, c.version);
-                    if (tag == "esfx") for (float v : asura::decodeESFX(c.payload)) key += std::format(" {:.4g}", v);
-                    else for (auto w : asura::decodeMRVB(c.payload)) key += std::format(" {}", w);
-                    auto& e = (tag == "esfx" ? esfx : mrvb)[key];
-                    if (e.first++ == 0) e.second = path.filename().string();
-                } else if (tag == "RSCF") {
+                if (tag == "RSCF") {
                     auto res = asura::parseResource(c);
                     if (!res.resource) continue;
                     const auto& r = *res.resource;
-                    if (r.type == 5) {
-                        const auto m = asura::decodeSoundMappings(r.data);
-                        std::string l = std::format("sound mappings '{}' in {}: {} pairs:", r.name, path.filename().string(), m.size());
-                        for (const auto& x : m) l += std::format(" {}->{}", x.from, x.to);
+                    auto& names = rscfIds[r.unknown];
+                    if (names.size() < 3) names.insert(std::format("type {} {}", r.type, r.name));
+                    if (r.type == 3) ++type3Count[r.unknown];
+                } else if (tag == "esfx") {
+                    const auto fx = asura::decodeEnvEffect(c.version, c.payload);
+                    if (fx.points.empty() && fx.extras.empty()) {
+                        auto& e = shortForms[std::format("esfx v{}: type {} size {:.3g} colour {:.3g} {:.3g} {:.3g} param {:.3g}", c.version, fx.type, fx.size,
+                                                         fx.colour[0], fx.colour[1], fx.colour[2], fx.param)];
+                        if (e.first++ == 0) e.second = where;
+                        continue;
+                    }
+                    std::array<float, 4> lo{1e30f, 1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f, -1e30f};
+                    std::map<float, int> ys;
+                    for (const auto& p : fx.points) {
+                        for (int k = 0; k < 4; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
+                        ++ys[std::round(p[1] * 100) / 100];
+                    }
+                    print(std::format("\nesfx v{} in {}: type {} size {:.3g} colour {:.3g} {:.3g} {:.3g} param {:.3g}; {} points, {} extras\n", c.version, where,
+                                      fx.type, fx.size, fx.colour[0], fx.colour[1], fx.colour[2], fx.param, fx.points.size(), fx.extras.size()));
+                    print(std::format("  x {:.2f}..{:.2f}  y {:.2f}..{:.2f}  z {:.2f}..{:.2f}  w {:.4g}..{:.4g}; {} distinct y values\n", lo[0], hi[0], lo[1],
+                                      hi[1], lo[2], hi[2], lo[3], hi[3], ys.size()));
+                    // Extras: are they {start, count} runs over the points?
+                    std::uint64_t sumB = 0;
+                    std::uint32_t maxA = 0, maxB = 0;
+                    bool running = true;
+                    for (std::size_t i = 0; i < fx.extras.size(); ++i) {
+                        const auto [x, y] = fx.extras[i];
+                        if (x != sumB) running = false;
+                        sumB += y;
+                        maxA = std::max(maxA, x);
+                        maxB = std::max(maxB, y);
+                    }
+                    print(std::format("  extras: max first {} max second {} sum of second {} (points {}); first = running sum of second: {}\n", maxA, maxB,
+                                      sumB, fx.points.size(), running ? "yes" : "no"));
+                    for (std::size_t i = 0; i < fx.extras.size() && i < 240; i += 12) {
+                        std::string l = std::format("  {:4}:", i);
+                        for (std::size_t k = i; k < fx.extras.size() && k < i + 12; ++k) l += std::format(" {}/{}", mixedWord(fx.extras[k][0]), mixedWord(fx.extras[k][1]));
                         print(l + "\n");
-                    } else if (r.type == 0 && r.unknown == 3) {
-                        const auto list = asura::decodeSpeechList(r.data);
-                        std::uint32_t end = 0;
-                        bool rising = true;
-                        for (std::size_t i = 0; i < list.size(); ++i) {
-                            end = std::max(end, list[i].offset + list[i].size);
-                            if (i && list[i].offset < list[i - 1].offset) rising = false;
-                        }
-                        print(std::format("speech list '{}' in {}: {} entries, ids {}..{}, offsets {}rising, data ends at {}\n", r.name,
-                                          path.filename().string(), list.size(), list.empty() ? 0 : list.front().id,
-                                          list.empty() ? 0 : list.back().id, rising ? "" : "NOT ", end));
-                        // Which file do the offsets point into? Count entries that land on a RIFF header of the right size.
-                        std::vector<std::pair<std::size_t, std::string>> hits;
-                        for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
-                            if (ec || !it->is_regular_file(ec) || it->file_size(ec) < end) continue;
-                            std::ifstream in(it->path(), std::ios::binary);
-                            std::size_t n = 0, tried = 0;
-                            for (std::size_t i = 0; i < list.size() && tried < 200; i += 1 + list.size() / 200, ++tried) {
-                                char hdr[8] = {};
-                                in.seekg(list[i].offset);
-                                if (!in.read(hdr, 8)) { in.clear(); continue; }
-                                std::uint32_t riffSize = 0;
-                                std::memcpy(&riffSize, hdr + 4, 4);
-                                if (std::memcmp(hdr, "RIFF", 4) == 0 && (riffSize + 8 == list[i].size || riffSize + 8 <= list[i].size)) ++n;
-                            }
-                            if (n) hits.push_back({n, std::format("{} ({}/{} sampled entries)", stdfs::relative(it->path(), root, ec).generic_string(), n, tried)});
-                        }
-                        std::sort(hits.rbegin(), hits.rend());
-                        if (hits.empty()) print("  no file has RIFF headers at these offsets\n");
-                        for (std::size_t i = 0; i < hits.size() && i < 3; ++i) print("  offsets land on RIFF in " + hits[i].second + "\n");
-                        for (std::size_t i = 0; i < list.size() && i < 6; ++i)
-                            print(std::format("    id {} offset {} size {}\n", list[i].id, list[i].offset, list[i].size));
+                    }
+                    for (std::size_t i = 0; i < fx.points.size() && i < 24; i += 3) {
+                        std::string l = "  pts:";
+                        for (std::size_t k = i; k < fx.points.size() && k < i + 3; ++k)
+                            l += std::format("  ({:.2f} {:.2f} {:.2f} {:.4g})", fx.points[k][0], fx.points[k][1], fx.points[k][2], fx.points[k][3]);
+                        print(l + "\n");
+                    }
+                } else if (tag == "MRVB") {
+                    const auto w = asura::decodeMRVB(c.payload);
+                    if (w.size() <= 2) {
+                        std::string k = std::format("MRVB v{}:", c.version);
+                        for (auto x : w) k += " " + mixedWord(x);
+                        auto& e = shortForms[k];
+                        if (e.first++ == 0) e.second = where;
+                        continue;
+                    }
+                    longMrvb = true;
+                    std::map<std::int32_t, int> hist;
+                    for (std::size_t i = 2; i < w.size(); ++i) ++hist[static_cast<std::int32_t>(w[i])];
+                    std::string h;
+                    for (const auto& [v, n] : hist) h += std::format(" {}:{}", v, n);
+                    print(std::format("\nMRVB v{} in {}: {} words, first {} second {}, value counts{}\n", c.version, where, w.size(), w[0], w[1], h));
+                    std::string row;
+                    for (std::size_t i = 2; i < w.size(); ++i) {
+                        const auto v = static_cast<std::int32_t>(w[i]);
+                        row += v < 0 ? "." : std::to_string(v);
+                        if ((i - 2) % 64 == 63 || i + 1 == w.size()) { print("  " + row + "\n"); row.clear(); }
                     }
                 }
             } catch (const std::exception& ex) {
-                print(std::format("  {} {}: {}\n", path.filename().string(), tag, ex.what()));
+                print(std::format("  {} {}: {}\n", where, tag, ex.what()));
             }
+        }
+        if (longMrvb) {
+            // Every chunk of that level with its first word: which one counts 535 things?
+            print(std::format("  chunks in {} (tag vN bytes first-word), RSCF counted:\n", where));
+            std::string l;
+            int rscf = 0;
+            for (const auto& c : a.chunks) {
+                if (c.tagString() == "RSCF") { ++rscf; continue; }
+                std::uint32_t first = 0;
+                if (c.payload.size() >= 4) std::memcpy(&first, c.payload.data(), 4);
+                l += std::format(" {}v{}:{}:{}", c.tagString(), c.version, c.payload.size(), first);
+                if (l.size() > 150) { print("   " + l + "\n"); l.clear(); }
+            }
+            if (!l.empty()) print("   " + l + "\n");
+            print(std::format("   RSCF x{}\n", rscf));
         }
     });
-    for (const auto* m : {&esfx, &mrvb})
-        for (const auto& [k, v] : *m) print(std::format("{}  x{} (e.g. {})\n", k, v.first, v.second));
-}
+    print("\nesfx / MRVB short forms:\n");
+    for (const auto& [k, v] : shortForms) print(std::format("  {}  x{} (e.g. {})\n", k, v.first, v.second));
 
-// HCAN rotation packing against the skeletons' rest poses: a bone with a
-// single rotation key holds still for the whole animation, so in most cases
-// its key should decode to the skeleton's rest rotation for that bone.
-// Searches field encodings, sign bits, scales, component order and conjugate.
-// The skeleton named `name` (case-insensitive), bone by bone: parent, rest
-// rotation and position, to check the animation rotations against.
-void skeletonDump(const stdfs::path& root, const std::string& name) {
-    bool done = false;
-    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
-        if (done) return;
-        for (const auto& c : a.chunks) {
-            if (c.tagString() != "HSKN") continue;
-            try {
-                auto sk = asura::decodeHSKN(c.version, c.payload);
-                std::string n = sk.name;
-                for (auto& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                if (n != name) continue;
-                print(std::format("--- HSKN v{} '{}' in {}: {} bones (rotation x y z w | position)\n", c.version, sk.name, path.filename().string(),
-                                  sk.bones.size()));
-                for (std::size_t i = 0; i < sk.bones.size(); ++i) {
-                    const auto& b = sk.bones[i];
-                    print(std::format("  {:2} parent {:3}  {:+.4f} {:+.4f} {:+.4f} {:+.4f} | {:+.4f} {:+.4f} {:+.4f}  {}\n", i, b.parent, b.rot[0], b.rot[1],
-                                      b.rot[2], b.rot[3], b.pos[0], b.pos[1], b.pos[2], b.name));
-                }
-                done = true;
-                return;
-            } catch (const std::exception&) {
-            }
-        }
-    });
-    if (!done) print(std::format("no skeleton named '{}'\n", name));
-}
+    // The sound mapping ids against every RSCF id (all types, all containers).
+    std::set<std::uint32_t> mappingIds;
+    for (const auto& m : index.chunks()) {
+        if (m.chunkTag != "SMAP") continue;
+        if (auto d = asura::ResourceIndex::readData(m))
+            try { for (const auto& x : asura::decodeSoundMappings(*d)) { mappingIds.insert(x.from); mappingIds.insert(x.to); } } catch (const std::exception&) {}
+    }
+    if (!type3Count.empty())
+        print(std::format("\ntype 3 (sound) resource ids: {} distinct, {}..{}\n", type3Count.size(), type3Count.begin()->first, type3Count.rbegin()->first));
+    print(std::format("sound mapping ids against RSCF ids: {} distinct ids\n", mappingIds.size()));
+    for (auto id : mappingIds) {
+        std::string l = std::format("  {}:", id);
+        if (auto it = rscfIds.find(id); it != rscfIds.end()) for (const auto& n : it->second) l += "  " + n;
+        else l += "  (no RSCF with this id)";
+        print(l + "\n");
+    }
 
-void rotationVsBind(const stdfs::path& root) {
-    skeletonDump(root, "walter");
-    struct Sample { std::uint32_t word; std::array<float, 4> bind; std::string where; };
-    std::vector<Sample> single;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
-    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
-        std::vector<asura::Skeleton> skeletons;
-        for (const auto& c : a.chunks)
-            if (c.tagString() == "HSKN") {
-                try { skeletons.push_back(asura::decodeHSKN(c.version, c.payload)); } catch (const std::exception&) {}
-            }
-        for (const auto& c : a.chunks) {
-            if (c.tagString() != "HCAN") continue;
-            asura::Animation an;
-            try { an = asura::decodeHCAN(c.payload); } catch (const std::exception&) { continue; }
-            if (!an.hasKeys()) continue;
-            for (const auto& t : an.tracks)
-                for (std::uint32_t k = 0; k + 1 < t.rotCount && pairs.size() < 60000; ++k)
-                    pairs.push_back({an.rotationWords[t.rotStart + k], an.rotationWords[t.rotStart + k + 1]});
-            const asura::Skeleton* best = nullptr;
-            std::size_t bestScore = 0;
-            std::string animName = an.name;
-            for (auto& ch : animName) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            for (const auto& sk : skeletons) {
-                if (sk.bones.size() != an.tracks.size()) continue;
-                std::string n = sk.name;
-                for (auto& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                const std::size_t score = 1 + (animName.rfind(n, 0) == 0 ? n.size() : 0);
-                if (score > bestScore) { bestScore = score; best = &sk; }
-            }
-            if (!best) continue;
-            for (std::size_t b = 0; b < an.tracks.size() && single.size() < 40000; ++b)
-                if (an.tracks[b].rotCount == 1)
-                    single.push_back({an.rotationWords[an.tracks[b].rotStart], best->bones[b].rot,
-                                      std::format("{} '{}' bone {} '{}'", path.filename().string(), an.name, b, best->bones[b].name)});
+    // Loose files that are not Asura containers or Bink (the executable, ini files, ...).
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec) || it->file_size(ec) > (64u << 20)) continue;
+        if (fs::toLower(it->path().extension().string()) == ".bik") continue;
+        auto prefix = fs::readFilePrefix(it->path(), 8).value_or(std::vector<std::byte>{});
+        if (asura::detect(prefix) != asura::ContainerKind::Unknown) continue;
+        if (auto raw = fs::readFile(it->path())) scanStrings(*raw, stdfs::relative(it->path(), root, ec).generic_string());
+    }
+    print(std::format("\nstrings naming a Bink file (by its name without .bik), or mentioning .bik or music; up to 8 strings per name:\n"));
+    for (const auto& [stem, strings] : stemHits) {
+        print(std::format("  {}:\n", stem));
+        for (const auto& [s, where] : strings) {
+            std::string w;
+            int k = 0;
+            for (const auto& x : where) { if (k++ == 3) { w += std::format(" +{} more", where.size() - 3); break; } w += (k > 1 ? "; " : "") + x; }
+            print(std::format("    \"{}\"  [{}]\n", s, w));
         }
-    });
-    print(std::format("{} single-key bones matched to a skeleton; {} key pairs for smoothness\n", single.size(), pairs.size()));
-    if (single.empty()) return;
-    print("  samples (word, skeleton rest rotation x y z w):\n");
-    // Spread over the whole set (report 15 printed only the first by mistake).
-    const std::size_t step = std::max<std::size_t>(1, single.size() / 400);
-    for (std::size_t i = 0, shown = 0; i < single.size() && shown < 400; i += step, ++shown)
-        print(std::format("    {:08X}  {:+.4f} {:+.4f} {:+.4f} {:+.4f}  {}\n", single[i].word, single[i].bind[0], single[i].bind[1], single[i].bind[2],
-                          single[i].bind[3], single[i].where));
-
-    using E = asura::RotationPacking::Encoding;
-    const float k = 0.70710678f;
-    struct Result { double bindErr, close, smooth; std::string name; };
-    std::vector<Result> results;
-    const int perms[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-    const std::array<std::pair<std::uint8_t, std::uint8_t>, 2> firstField = {{{0, 11}, {2, 9}}};
-    for (const auto& ff : firstField)
-        for (int enc = 0; enc < 8; ++enc)
-            for (int sp = 0; sp < 6; ++sp)
-                for (int sc = 0; sc < 8; ++sc) {
-                    asura::RotationPacking pk{"", {{{ff.first, ff.second, E::Offset, 0, 1}, {11, 9, E::Offset, 0, 1}, {20, 9, E::Offset, 0, 1}}}};
-                    bool anyMag = false;
-                    for (int f = 0; f < 3; ++f) {
-                        auto& fd = pk.fields[static_cast<std::size_t>(f)];
-                        fd.encoding = (enc >> f) & 1 ? E::SignMagnitude : E::Offset;
-                        fd.signBit = static_cast<std::int8_t>(29 + perms[sp][f]);
-                        fd.scale = (sc >> f) & 1 ? k : 1.0f;
-                        anyMag |= fd.encoding == E::SignMagnitude;
-                    }
-                    if (!anyMag && sp) continue;
-                    double smooth = 0;
-                    for (const auto& [a, b] : pairs) {
-                        const auto qa = asura::unpackRotation(a, pk), qb = asura::unpackRotation(b, pk);
-                        smooth += 1 - std::fabs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]);
-                    }
-                    smooth /= static_cast<double>(std::max<std::size_t>(1, pairs.size()));
-                    std::vector<asura::Quat> dec;
-                    dec.reserve(single.size());
-                    for (const auto& smp : single) dec.push_back(asura::unpackRotation(smp.word, pk));
-                    for (int pm = 0; pm < 6; ++pm)
-                        for (int conj = 0; conj < 2; ++conj) {
-                            double err = 0, close = 0;
-                            for (std::size_t i = 0; i < single.size(); ++i) {
-                                const auto& q = dec[i];
-                                const auto& r = single[i].bind;
-                                const float sgn = conj ? -1.0f : 1.0f;
-                                double d = q[3] * r[3];
-                                for (int c = 0; c < 3; ++c) d += sgn * q[static_cast<std::size_t>(perms[pm][c])] * r[static_cast<std::size_t>(c)];
-                                const double e = 1 - std::fabs(d);
-                                err += e;
-                                if (e < 0.0005) close += 1;
-                            }
-                            std::string name = std::format("x@{} ", ff.first);
-                            for (int f = 0; f < 3; ++f) {
-                                const auto& fd = pk.fields[static_cast<std::size_t>(f)];
-                                name += fd.encoding == E::Offset ? "off" : std::format("sm{}", fd.signBit);
-                                name += fd.scale < 1 ? "/r2 " : "/1 ";
-                            }
-                            name += std::format("order {}{}{}{}", "xyz"[perms[pm][0]], "xyz"[perms[pm][1]], "xyz"[perms[pm][2]], conj ? " conj" : "");
-                            results.push_back({err / static_cast<double>(single.size()), close / static_cast<double>(single.size()), smooth, name});
-                        }
-                }
-    std::sort(results.begin(), results.end(), [](const Result& a, const Result& b) { return a.close != b.close ? a.close > b.close : a.bindErr < b.bindErr; });
-    print("  best by share of single-key bones within ~3.6 degrees of the rest pose (share, mean 1-|dot|, smoothness, packing):\n");
-    for (std::size_t i = 0; i < results.size() && i < 25; ++i)
-        print(std::format("    {:.3f}  {:.4f}  {:.4f}  {}\n", results[i].close, results[i].bindErr, results[i].smooth, results[i].name));
-    print("  the browser's packings (K):\n");
-    for (const auto& pk : asura::rotationPackings()) {
-        double err = 0, close = 0;
-        for (const auto& smp : single) {
-            const auto q = asura::unpackRotation(smp.word, pk);
-            const double e = 1 - std::fabs(q[0] * smp.bind[0] + q[1] * smp.bind[1] + q[2] * smp.bind[2] + q[3] * smp.bind[3]);
-            err += e;
-            if (e < 0.0005) close += 1;
-        }
-        print(std::format("    {:.3f}  {:.4f}  {}\n", close / static_cast<double>(single.size()), err / static_cast<double>(single.size()), pk.name));
     }
 }
 
@@ -1418,8 +1469,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
     guarded("animations: HCAN key data hypotheses", [&] { animationHypotheses(root); });
     guarded("animations: HCAN key data", [&] { animationSamples(root); });
-    guarded("animations: rotation packing against skeleton rest poses", [&] { rotationVsBind(root); });
-    guarded("audio: Bink music and speech, speech lists, sound mappings, esfx, MRVB", [&] { audioReport(root); });
+    guarded("audio: Bink, WAV formats, speech ids, sound mappings, esfx, MRVB, music references", [&] { audioReport(root); });
     guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",

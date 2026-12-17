@@ -153,6 +153,22 @@ AudioDecoder::AudioDecoder(std::uint32_t sampleRate, int channels, bool dct) : o
         bands_[i] = static_cast<std::uint32_t>((static_cast<std::uint64_t>(kCriticalFreqs[i - 1]) * frameLen_ / half) & ~1ull);
     bands_[numBands] = frameLen_;
     previous_.assign(static_cast<std::size_t>(channels_), std::vector<float>(overlapLen_));
+    if (dct) {
+        dctCos_.resize(2 * frameLen_);
+        dctSin_.resize(2 * frameLen_);
+        for (std::uint32_t i = 0; i < 2 * frameLen_; ++i) {
+            const double a = 3.14159265358979323846 * i / frameLen_;
+            dctCos_[i] = static_cast<float>(std::cos(a));
+            dctSin_[i] = static_cast<float>(std::sin(a));
+        }
+        dctTwiddleCos_.resize(frameLen_);
+        dctTwiddleSin_.resize(frameLen_);
+        for (std::uint32_t i = 0; i < frameLen_; ++i) {
+            const double a = 3.14159265358979323846 * i / (2.0 * frameLen_);
+            dctTwiddleCos_[i] = static_cast<float>(std::cos(a));
+            dctTwiddleSin_[i] = static_cast<float>(std::sin(a));
+        }
+    }
     cosTable_.resize(frameLen_);
     sinTable_.resize(frameLen_);
     for (std::uint32_t i = 0; i < frameLen_; ++i) {
@@ -177,16 +193,19 @@ void AudioDecoder::inverseRdft(std::vector<float>& c) const {
     for (std::size_t i = 0; i < n; ++i) c[i] = 0.5f * a[i].real();
 }
 
-// DCT-III: x[k] = (2 / N) * (c[0] / 2 + sum_{n >= 1} c[n] cos(pi n (k + 1/2) / N)).
+// DCT-III: x[k] = (2 / N) * (c[0] / 2 + sum_{n >= 1} c[n] cos(pi n (k + 1/2) / N)),
+// done as a 2N-point FFT: x[k] = (2/N) Re sum_n c'[n] e^{-i pi n / 2N} e^{-2 pi i n k / 2N}
+// (the real part is the same for either sign of the exponent).
 void AudioDecoder::inverseDct(std::vector<float>& c) const {
     const std::size_t n = frameLen_;
-    std::vector<float> out(n);
-    for (std::size_t k = 0; k < n; ++k) {
-        double s = 0.5 * c[0];
-        for (std::size_t m = 1; m < n; ++m) s += c[m] * std::cos(3.14159265358979323846 * static_cast<double>(m) * (static_cast<double>(k) + 0.5) / static_cast<double>(n));
-        out[k] = static_cast<float>(s * 2.0 / static_cast<double>(n)); // normalised by 2/N (checked against a reference decoder)
+    std::vector<std::complex<float>> a(2 * n);
+    for (std::size_t m = 0; m < n; ++m) {
+        const float v = m == 0 ? 0.5f * c[0] : c[m];
+        a[m] = {v * dctTwiddleCos_[m], -v * dctTwiddleSin_[m]};
     }
-    c.swap(out);
+    fft(a, dctCos_, dctSin_);
+    const float scale = 2.0f / static_cast<float>(n); // checked against a reference decoder
+    for (std::size_t k = 0; k < n; ++k) c[k] = a[k].real() * scale;
 }
 
 bool AudioDecoder::decodeBlock(BitReader& bits, std::vector<float>& out) {
@@ -219,6 +238,7 @@ bool AudioDecoder::decodeBlock(BitReader& bits, std::vector<float>& out) {
             }
             if (bits.left() < 0) return false;
         }
+        if (!transform) continue;
         if (dct_) {
             coeffs[0] *= 2.0f;
             inverseDct(coeffs);
@@ -226,6 +246,7 @@ bool AudioDecoder::decodeBlock(BitReader& bits, std::vector<float>& out) {
             inverseRdft(coeffs);
         }
     }
+    if (!transform) return true;
     // Cross-fade the start of this block with the end of the previous one.
     for (std::size_t c = 0; c < ch.size(); ++c) {
         auto& o = ch[c];

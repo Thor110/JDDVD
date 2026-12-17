@@ -10,6 +10,7 @@
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Sound.hpp"
+#include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
 #include "formats/image/Image.hpp"
 
@@ -116,11 +117,15 @@ private:
     void stopAmbience();
     void updateAmbience();
     std::unique_ptr<AudioMixer> mixer_;
-    std::unordered_map<std::string, const asura::ResourceEntry*> soundByName_;
-    std::unordered_map<std::uint32_t, std::string> soundPaths_; // SNDN id -> path
+    asura::SoundBank bank_; // speech ids, level sound ids and mappings
     std::vector<asura::SoundEmitter> emitters_;
     std::vector<int> emitterVoices_;
     bool ambience_ = false;
+    // The level's environment effect (esfx): its points, drawn with X.
+    std::vector<std::array<float, 3>> effectPoints_;
+    std::array<float, 3> effectColour_{};
+    std::string effectInfo_;
+    bool showEffects_ = false;
     std::string soundInfo_;
 
     // Animations: an HCAN played on the skeleton (HSKN) with the same bone

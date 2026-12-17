@@ -85,6 +85,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     e.container = path;
                     e.memory = memory;
                     if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, memory);
+                    if (e.type == 5) addChunk(path, "SMAP", 0, e.dataOffset, e.dataSize, memory);
                     add(std::move(e));
                 }
             } catch (const std::exception& err) {
@@ -126,6 +127,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     e.dataOffset = pos + kChunkHeaderSize + r.tell();
                     if (e.dataOffset + e.dataSize > pos + size) throw ParseError("data overruns chunk");
                     if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, nullptr);
+                    if (e.type == 5) addChunk(path, "SMAP", 0, e.dataOffset, e.dataSize, nullptr);
                     add(std::move(e));
                 } catch (const ParseError& err) {
                     errors_.push_back(std::format("{}: RSCF at 0x{:X}: {}", path.filename().string(), pos, err.what()));

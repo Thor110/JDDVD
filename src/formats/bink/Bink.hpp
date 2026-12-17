@@ -66,6 +66,9 @@ public:
     [[nodiscard]] std::size_t bands() const { return bands_.size() - 1; }
     // Blocks decoded so far, and those whose last bits ran past their packet.
     std::size_t blocks = 0, overruns = 0;
+    // false: parse the bitstream only (no transform, no samples) - a fast
+    // check that every block of every packet reads cleanly.
+    bool transform = true;
 
 private:
     bool decodeBlock(class BitReader& bits, std::vector<float>& out);
@@ -82,7 +85,9 @@ private:
     std::vector<std::uint32_t> bands_;
     std::vector<std::vector<float>> previous_;
     bool first_ = true;
-    std::vector<float> cosTable_, sinTable_;
+    std::vector<float> cosTable_, sinTable_;            // e^{-2 pi i k / N}
+    std::vector<float> dctCos_, dctSin_;                // e^{-2 pi i k / 2N}, DCT only
+    std::vector<float> dctTwiddleCos_, dctTwiddleSin_;  // e^{-i pi n / 2N}, DCT only
 };
 
 // Decodes a whole track. Returns interleaved samples; `rate` and `channels`

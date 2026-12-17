@@ -78,6 +78,29 @@ std::vector<float> decodeESFX(std::span<const std::byte> payload) {
     return v;
 }
 
+EnvEffect decodeEnvEffect(std::uint32_t version, std::span<const std::byte> payload) {
+    BinaryReader r(payload);
+    EnvEffect e;
+    e.type = r.u32();
+    e.size = r.f32();
+    if (version < 3) {
+        if (r.remaining() != 0) throw ParseError(std::format("esfx v{}: {} bytes, expected 8", version, payload.size()));
+        return e;
+    }
+    for (auto& c : e.colour) c = r.f32();
+    e.param = r.f32();
+    if (r.remaining() == 0) return e;
+    const std::uint64_t points = r.u32(), extras = r.u32();
+    if (points * 16 + extras * 8 != r.remaining())
+        throw ParseError(std::format("esfx: {} points and {} extras need {} bytes, {} left", points, extras, points * 16 + extras * 8, r.remaining()));
+    e.points.resize(points);
+    for (auto& p : e.points)
+        for (auto& f : p) f = r.f32();
+    e.extras.resize(extras);
+    for (auto& x : e.extras) x = {r.u32(), r.u32()};
+    return e;
+}
+
 std::vector<std::uint32_t> decodeMRVB(std::span<const std::byte> payload) {
     if (payload.size() % 4) throw ParseError(std::format("MRVB: {} bytes is not whole words", payload.size()));
     BinaryReader r(payload);

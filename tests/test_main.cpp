@@ -13,6 +13,7 @@
 #include "formats/asura/Animation.hpp"
 #include "formats/bink/Bink.hpp"
 #include "formats/asura/Sound.hpp"
+#include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -765,6 +766,24 @@ void testSound() {
     try { (void)asura::decodeSoundMappings(sm.out); } catch (const ParseError&) { bad = true; }
     CHECK(bad);
     CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].delays[5] == 10.0f);
+    // esfx: v2 short, v3 short, v3 with points and extras (exact size required).
+    Builder f2;
+    f2.u32(0); putF(f2, 0.2f);
+    CHECK(asura::decodeEnvEffect(2, f2.out).size == 0.2f);
+    Builder f3;
+    f3.u32(6);
+    for (float v : {0.045f, 0.7f, 0.5f, 0.3f, 10.0f}) putF(f3, v);
+    CHECK(asura::decodeEnvEffect(3, f3.out).points.empty());
+    f3.u32(2); f3.u32(1);
+    for (int i = 0; i < 8; ++i) putF(f3, static_cast<float>(i));
+    f3.u32(0); f3.u32(2);
+    const auto fx = asura::decodeEnvEffect(3, f3.out);
+    CHECK(fx.type == 6 && fx.colour[1] == 0.5f && fx.param == 10.0f && fx.points.size() == 2 && fx.points[1][3] == 7.0f && fx.extras.size() == 1 &&
+          fx.extras[0][1] == 2);
+    f3.u32(0);
+    bool badFx = false;
+    try { (void)asura::decodeEnvEffect(3, f3.out); } catch (const ParseError&) { badFx = true; }
+    CHECK(badFx);
 }
 
 void testCmpRoundTrip() {
@@ -811,6 +830,33 @@ void testCmpRoundTrip() {
     CHECK(a.kind == asura::ContainerKind::Cmp && a.chunks.size() == 2);
 }
 
+void testSoundBank() {
+    // A memory-backed "container" with two WAV-ish blobs at offsets 8 and 20.
+    auto memory = std::make_shared<std::vector<std::byte>>(40, std::byte{0});
+    for (std::size_t i = 0; i < 4; ++i) { (*memory)[8 + i] = std::byte("RIFF"[i]); (*memory)[20 + i] = std::byte("RIFF"[i]); }
+    asura::ResourceEntry list;
+    list.type = 0; list.id = 3; list.container = "Sounds/en_gmsnd.asr"; list.memory = memory;
+    const std::vector<asura::SpeechEntry> entries = {{10006, 8, 12}, {10007, 20, 16}};
+    asura::SoundBank bank;
+    bank.addSpeechList(list, entries);
+    CHECK(bank.speechCount() == 2 && bank.speechNamed() == 0);
+    const auto* s = bank.speech(10007);
+    CHECK(s && s->dataOffset == 20 && s->dataSize == 16 && s->name == "speech 10007" && s->isSound());
+    auto data = s ? asura::ResourceIndex::readData(*s) : std::nullopt;
+    CHECK(data && data->size() == 16 && std::memcmp(data->data(), "RIFF", 4) == 0);
+    CHECK(s && bank.speechIdOf(*s) == 10007);
+    // Level mappings redirect once; unknown ids resolve to null.
+    const std::vector<asura::SoundMapping> maps = {{6149, 10006}, {10006, 10007}};
+    bank.setLevel({}, maps);
+    asura::ResourceIndex empty;
+    CHECK(bank.mapped(6149) == 10006 && bank.mapped(1) == 1);
+    const auto* viaMap = bank.sound(empty, 6149);
+    CHECK(viaMap && viaMap->dataOffset == 8); // not followed on to 10007
+    CHECK(bank.sound(empty, 42) == nullptr);
+    bank.setLevel({}, {});
+    CHECK(bank.sound(empty, 6149) == nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -841,6 +887,7 @@ int main() {
         {"Animation", testAnimation},
         {"Sound", testSound},
         {"BinkAudio", testBinkAudio},
+        {"SoundBank", testSoundBank},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

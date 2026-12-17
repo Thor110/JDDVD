@@ -29,8 +29,9 @@ Early groundwork. What works today:
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
 | Skeleton decoding (HSKN), including skin records | done, confirmed on game data (469/469) |
 | Level ambience: sound emitters (PHON) played through a multi-voice SDL3 mixer | done, confirmed on game data (1,220 emitters) |
-| Animation (HCAN): bone tracks, key times and positions; rotations provisional. Played on skeletons in the browser | 1801/1801 tables; rotation packing pending a check |
-| Music (Bink), scripting, gameplay | not started |
+| Animation (HCAN): bone tracks, key times, positions and rotations, played on skeletons in the browser | done, confirmed on game data (1801/1801, walk cycle by eye) |
+| Bink audio (music, cutscene speech), speech ids and per-level sound mappings | done, confirmed on game data (64/64 Bink files) |
+| Bink video, scripting, gameplay | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
 has been confirmed against the GOG release. Most chunk types are still being
@@ -105,11 +106,14 @@ timing code (A/D move, Space jump). Other modes:
   top shows which one is active. Left/Right step, Up/Down move by 10,
   PgUp/PgDn by 100. Space plays a sound; the Sounds tab also lists the
   Bink music and cutscene speech (`Sounds/**/*.bik`), decoded by the
-  engine's own Bink audio decoder. In model and level modes, T toggles
+  engine's own Bink audio decoder. Playing a speech line shows its speech
+  id. In model and level modes, T toggles
   the texture, V flips texture V, Y switches the up axis, R toggles spinning,
   W/A/S/D turn the view and +/- zoom. Levels show the textured level mesh
   with its baked lighting; E switches to the untextured structure (EMOD, one
-  colour per object) and M tries the level's next texture list. B cycles the
+  colour per object) and M tries the level's next texture list. X shows
+  the level's environment-effect points (esfx), where it has any (SP_06,
+  SP_08, SP_11). B cycles the
   lighting (off, as stored, doubled). H plays the level's ambient sound
   emitters (yellow markers), louder as the camera gets closer. G switches to a fly camera: W/S/A/D
   move, Space/C up and down, I/J/K/L look, Shift for speed; G again returns

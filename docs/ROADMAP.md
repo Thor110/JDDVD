@@ -20,9 +20,12 @@
 6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters
    (PHON/SNDN) in the browser (H). A Bink audio decoder (checked against
    ffmpeg on synthetic files) plays the music and cutscene speech from the
-   Sounds tab. The speech list, sound mappings, esfx and MRVB are parsed;
-   next: confirm Bink on the game's files, find the speech data file, and
-   work out the esfx/MRVB values.
+   Sounds tab; confirmed on all 64 game files (report 17). Speech ids
+   resolve to the WAVs in `Sounds/en_gmsnd.asr`, and level sounds resolve
+   through the per-level sound mappings (`SoundBank`); speech confirmed on
+   all 1,391 ids (report 18). Next: what the mapping ids refer to, the MRVB
+   table, and which music each level plays (no data file names the music,
+   so it is probably chosen by the executable or by script).
 7. **Gameplay** — player controller (movement and jumping on the fixed-step
    loop), weapons, AI, scripting and triggers. Use the original executable as a
    behaviour reference: disassemble with Ghidra and document the findings in

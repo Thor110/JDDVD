@@ -87,9 +87,9 @@ u8   data[dataSize]
 | 0 | 1 | Skinned mesh | See *Meshes* below |
 | 0 | 2 | Rigid mesh | See *Meshes* below |
 | 0 | 5 | Multi-part mesh | HUD weapons and props. See *Meshes* below (exact size on both samples) |
-| 0 | 3 | Speech index | "replaceable sounds from ...en_sound_list_speech.ini": u32 0, u32 count, then count × {u32 sound id, u32 offset, u32 size}. Exact size (16700 = 8 + 1391 × 12). The file the offsets point into is not identified yet. |
+| 0 | 3 | Speech index | "replaceable sounds from ...en_sound_list_speech.ini": u32 0, u32 count, then count × {u32 sound id, u32 offset, u32 size}. Exact size (16700 = 8 + 1391 × 12). **Confirmed (report 17):** the offsets are absolute file offsets into `Sounds/en_gmsnd.asr` itself and land on the RIFF headers of its speech WAVs (199/199 sampled). |
 | 0 | 0 | Level mesh ("Env", one per level) | The textured level geometry. See *Level mesh* below. |
-| 5 | 0 | "Sound Mappings" | One 24-byte table: u32 0, u32 count 2, then pairs of sound ids |
+| 5 | 0 | "Sound Mappings" | One per level: u32 0, u32 count, then {from, to} pairs of sound ids (1-5 pairs, report 17). The index lists each with chunk tag `SMAP`, since every level uses the same name. |
 | 6 | 0 | Container reference | Zero bytes; the name is another container, e.g. `PCChars\x.asr`. Levels list the character packs they need this way. |
 
 A total of 4,233 unique resources, plus 4,572 duplicate copies across levels.
@@ -282,9 +282,8 @@ reports which one matched.
 ## Bink (`.bik`)
 
 Bink 1, the `BIKi` revision. Used for the music (`Sounds/Music/...`) and the
-cutscene speech (`Sounds/Spch_En/Cutscene/...`). This needs a decoder; the plan is optional FFmpeg
-(libavcodec has Bink video and audio) behind a CMake option. The music is Bink
-too, so audio playback depends on this.
+cutscene speech (`Sounds/Spch_En/Cutscene/...`), plus `FMVs/rebel.bik`. The
+audio has its own decoder (see *Bink audio* below); video is not decoded yet.
 
 ### Animation (HCAN v1) — `src/formats/asura/Animation.cpp`
 
@@ -370,10 +369,19 @@ block, per channel: 2 floats (5-bit exponent, 23-bit mantissa, sign),
 RDFT stereo is coded as one interleaved stream at twice the rate.
 ```
 
-The report (section "audio") decodes every Bink file and counts packets
-that run out of bits, clipped samples, and audio length against video length.
-The browser's Sounds tab lists the Bink files with the embedded WAVs; Space
-plays one.
+**Confirmed on game data (report 17):** all 64 files decode every packet
+(115,918 packets, 0 failed), and each track's length matches its video's.
+Music is 44.1 kHz stereo, DCT (flags 0x7000) except `lawgiver.bik` and
+`concrete.bik` (RDFT, 0xE000); `CS03_1.bik` is 48 kHz. The music files carry
+a 4x4 placeholder video at 15 fps; `FMVs/rebel.bik` is 640x480 at 25 fps.
+Decoded peaks reach 1.1-1.6 (the cutscenes most), which is ordinary Bink
+overshoot, so the output is clamped to +-1 before playback.
+
+Report 17 first stalled here: the DCT-III was a direct O(N^2) sum with a
+cos() per term (minutes per track); it is now a 2N-point FFT, still matching
+ffmpeg to 1e-4. The report now parses every packet (bits only) and prints a
+line per file only on failure. The browser's Sounds tab lists the Bink files
+with the embedded WAVs; Space plays one.
 
 ### Speech list, sound mappings, esfx, MRVB — `src/formats/asura/Sound.cpp`
 
@@ -381,13 +389,53 @@ plays one.
 speech list (RSCF type 0 id 3, en_sound_list_speech.ini):
   u32 0, u32 count (1391), count x {u32 id, u32 offset, u32 size}
 sound mappings (RSCF type 5): u32 0, u32 count, count x {u32 from, u32 to}
-esfx v2: f32[2] (0, 0.2); v3: f32[6] (0, 0.2, 0, 0, 0, 24)
-MRVB v0: u32[2] (0, 0 in the samples)
+esfx v2: u32 type, f32 size                                   (0, 0.2)
+esfx v3: u32 type, f32 size, f32 colour[3], f32 param         (0, 0.2, 0 0 0, 24)
+  type 6 adds: u32 pointCount, u32 extraCount,
+  pointCount x f32[4] (x, y, z, w), extraCount x u32[2]       exact on all 3
+MRVB v0: u32 count, u32 ?, count x i32 (-1 or 0..6)          (0, 0 in 37 levels)
 ```
 
-Which file the speech offsets point into is still open: the report checks
-every file for RIFF headers at those offsets. The meaning of the esfx and
-MRVB values is open too; the report lists their distinct values per level.
+The speech offsets are absolute offsets into the speech list's own
+container, `Sounds/en_gmsnd.asr` (report 17), where they land on the RIFF
+headers of the speech WAVs (RSCF type 0 id 4). `SoundBank`
+(`src/formats/asura/SoundBank.cpp`) turns each entry into a resource for that
+byte range, so speech is playable by id; the browser shows the id when it
+plays one ("playing speech id 10007").
+
+Speech is confirmed on the game data (report 18): all 1,391 ids resolve to
+WAV data (16-bit mono PCM, 16 kHz for 1,353 and 22.05 kHz for 38), and 1,329
+of them start where an indexed resource does, which gives their names
+(`...\dialogue\street_judge_male\street_judge_male_spottedplayer3.wav`,
+`...\scripted\07_hospital\...`). Every WAV in the game is plain PCM
+(format 1), 5-44.1 kHz, mono, mostly 16-bit; 993 carry trailing bytes after
+the RIFF chunk (resource size > RIFF size + 8).
+
+Sound mappings, per level (report 17): `6149->6107` and `6150->6108` in most
+levels; others such as `6993->10991`, `10962->6992`, `7044->7043`, and
+`501->15` in SP_04. The same pairs appear both ways in different levels
+(ar_01 `6993->10991`, SP_08 `10991->6993`), so `SoundBank` applies one
+redirect and does not follow chains. Level ambience now resolves emitter
+sound ids through the level's mappings and then its SNDN names, falling
+back to speech ids. **Open (report 18):** the mapping ids (501, 6107,
+6149, 10323, 10991, ...) are neither the level's SNDN ids (small numbers)
+nor speech ids, so in the game they redirect something else; report 19
+checks them against every RSCF id.
+
+esfx (report 18) looks like a visual environment effect rather than audio.
+Most levels hold type 0 (size 0.2, colour 0, param 24); SP_03 type 1;
+DM_Guns type 2 (size 0.02, white). SP_06, SP_08 and SP_11 hold type 6 with
+placed points: 17,489, 2,387 and 9,242 of them, with 696, 176 and 91 extra
+pairs; the sizes fit exactly. The points sit on floors (runs of the same
+y), and their colours are (0.7, 0.5, 0.3), (0.5, 0.45, 0.28) and
+(1, 0.85, 0.7), so dust, litter or debris seems likely. w is -0.8..1.8
+(SP_06, SP_08) or about +-91 (SP_11): a random rotation? The browser draws
+the points in the Levels tab (X); report 19 tests whether the pairs are
+{start, count} runs over the points.
+
+MRVB: 37 levels hold `0 0`. SP_02 holds 535 then 0, then 535 values of -1
+or 0..6, so the first word is a count. Report 19 lists every chunk of SP_02
+with its first word, to find what else in that level counts 535 things.
 
 ### Level sounds (SNDN v1, PHON v6) — `src/formats/asura/Sound.cpp`
 

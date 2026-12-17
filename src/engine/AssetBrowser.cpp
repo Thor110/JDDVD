@@ -33,7 +33,6 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
             textureByStem_.emplace(stemOf(e.name), &e);
         } else if (e.isSound()) {
             sounds_.push_back(&e);
-            soundByName_.emplace(asura::ResourceIndex::normalize(e.name), &e);
         } else if (e.isMesh()) {
             models_.push_back(&e);
         }
@@ -49,6 +48,7 @@ AssetBrowser::AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& i
         if (c.chunkTag == "HCAN") animations_.push_back(&c);
     }
     std::sort(levels_.begin(), levels_.end(), byName);
+    bank_.build(index);
     loadCurrent();
 }
 
@@ -87,7 +87,9 @@ void AssetBrowser::clearLoaded() {
     modelTextureName_.clear();
     stopAmbience();
     emitters_.clear();
-    soundPaths_.clear();
+    effectPoints_.clear();
+    effectInfo_.clear();
+    bank_.setLevel({}, {});
     soundInfo_.clear();
 }
 
@@ -158,23 +160,34 @@ void AssetBrowser::clearMaterialTextures() {
 
 void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
     std::string error;
+    std::vector<asura::SoundName> names;
+    std::vector<asura::SoundMapping> mappings;
     try {
         for (const auto* c : index_.chunksIn(container, "SNDN"))
             if (auto data = asura::ResourceIndex::readData(*c))
-                for (auto& n : asura::decodeSNDN(*data)) soundPaths_[n.id] = std::move(n.path);
+                for (auto& n : asura::decodeSNDN(*data)) names.push_back(std::move(n));
+        for (const auto* c : index_.chunksIn(container, "SMAP"))
+            if (auto data = asura::ResourceIndex::readData(*c))
+                for (const auto& m : asura::decodeSoundMappings(*data)) mappings.push_back(m);
         for (const auto* c : index_.chunksIn(container, "PHON"))
             if (auto data = asura::ResourceIndex::readData(*c))
                 for (auto& e : asura::decodePHON(*data)) emitters_.push_back(e);
+        for (const auto* c : index_.chunksIn(container, "esfx"))
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                const auto fx = asura::decodeEnvEffect(c->chunkVersion, *data);
+                effectColour_ = fx.colour;
+                for (const auto& p : fx.points) effectPoints_.push_back({p[0], p[1], p[2]});
+                effectInfo_ = std::format("esfx type {} size {:.3g} colour {:.2g} {:.2g} {:.2g} param {:.3g}, {} points",
+                                          fx.type, fx.size, fx.colour[0], fx.colour[1], fx.colour[2], fx.param, fx.points.size());
+            }
     } catch (const std::exception& ex) {
         error = ex.what();
     }
+    bank_.setLevel(names, mappings);
     std::size_t found = 0;
-    for (const auto& e : emitters_) {
-        auto it = soundPaths_.find(e.soundId);
-        if (it != soundPaths_.end() && soundByName_.contains(asura::ResourceIndex::normalize(it->second))) ++found;
-    }
-    soundInfo_ = std::format("sounds: {} names, {} emitters ({} with a sound){}", soundPaths_.size(), emitters_.size(), found,
-                             error.empty() ? "" : "  [" + error + "]");
+    for (const auto& e : emitters_) found += bank_.sound(index_, e.soundId) ? 1 : 0;
+    soundInfo_ = std::format("sounds: {} names, {} mappings, {} emitters ({} with a sound){}", names.size(), mappings.size(),
+                             emitters_.size(), found, error.empty() ? "" : "  [" + error + "]");
     if (ambience_) startAmbience();
 }
 
@@ -186,14 +199,11 @@ void AssetBrowser::startAmbience() {
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> clips;
     emitterVoices_.assign(emitters_.size(), -1);
     for (std::size_t i = 0; i < emitters_.size(); ++i) {
-        auto it = soundPaths_.find(emitters_[i].soundId);
-        if (it == soundPaths_.end()) continue;
-        const auto key = asura::ResourceIndex::normalize(it->second);
-        auto& clip = clips[key];
+        const auto* entry = bank_.sound(index_, emitters_[i].soundId);
+        if (!entry) continue;
+        auto& clip = clips[std::format("{}|{}", entry->container.generic_string(), entry->dataOffset)];
         if (!clip) {
-            auto entry = soundByName_.find(key);
-            if (entry == soundByName_.end()) continue;
-            if (auto data = asura::ResourceIndex::readData(*entry->second)) clip = AudioMixer::loadWav(*data);
+            if (auto data = asura::ResourceIndex::readData(*entry)) clip = AudioMixer::loadWav(*data);
             if (!clip) continue;
         }
         emitterVoices_[i] = mixer_->play(clip, true, 0.0f);
@@ -397,7 +407,9 @@ void AssetBrowser::playCurrent() {
             const Uint64 t0 = SDL_GetTicks();
             std::uint32_t rate = 0;
             int channels = 0;
-            const auto pcm = bink::decodeTrack(*data, 0, rate, channels);
+            auto pcm = bink::decodeTrack(*data, 0, rate, channels);
+            // Bink overshoots full scale (report 17: peaks up to 1.6 in the cutscenes); clamp like a 16-bit output would.
+            for (auto& v : pcm) v = std::clamp(v, -1.0f, 1.0f);
             SDL_AudioSpec spec{SDL_AUDIO_F32, channels, static_cast<int>(rate)};
             stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
             if (!stream_) { status_ = std::string("audio device failed: ") + SDL_GetError(); return; }
@@ -421,7 +433,9 @@ void AssetBrowser::playCurrent() {
     if (stream_) {
         SDL_PutAudioStreamData(stream_, buf, static_cast<int>(len));
         SDL_ResumeAudioStreamDevice(stream_);
-        status_ = std::format("playing: {} Hz, {} ch, format 0x{:X}, {:.2f}s", spec.freq, spec.channels,
+        const auto speechId = bank_.speechIdOf(entry);
+        status_ = std::format("playing{}: {} Hz, {} ch, format 0x{:X}, {:.2f}s",
+                              speechId ? std::format(" speech id {}", speechId) : std::string(), spec.freq, spec.channels,
                               static_cast<unsigned>(spec.format),
                               static_cast<double>(len) / (spec.freq * spec.channels * SDL_AUDIO_BYTESIZE(spec.format)));
     } else {
@@ -472,6 +486,9 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
         case SDLK_B:
             if (mode_ == Mode::Levels) lighting_ = (lighting_ + 1) % 3;
             if (mode_ == Mode::Animations) showBind_ = !showBind_;
+            break;
+        case SDLK_X:
+            if (mode_ == Mode::Levels) showEffects_ = !showEffects_;
             break;
         case SDLK_H:
             if (mode_ == Mode::Levels) {
@@ -639,25 +656,44 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     }
     flush();
 
+    // A level-space point on screen, or false when behind the fly camera.
+    auto toScreen = [&](const std::array<float, 3>& p, SDL_FPoint& q) {
+        std::array<float, 3> v{};
+        if (perspective) {
+            float x = p[0], y = p[1], z = p[2];
+            if (zUp_) { const float t = y; y = z; z = -t; }
+            x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
+            const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;
+            v = {rx, y * fcp - rz * fsp, y * fsp + rz * fcp};
+            if (v[2] < nearZ) return false;
+        } else {
+            float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
+            if (zUp_) { const float t = y; y = z; z = -t; }
+            const float rx = x * cy + z * sy, rz = -x * sy + z * cy;
+            v = {rx, y * cp - rz * sp, y * sp + rz * cp};
+        }
+        q = project(v);
+        return true;
+    };
+
+    // Environment effect points (X, esfx type 6): small dots in the effect's colour.
+    if (mode_ == Mode::Levels && showEffects_ && !effectPoints_.empty()) {
+        const auto& c = effectColour_;
+        SDL_SetRenderDrawColor(renderer_, static_cast<Uint8>(std::clamp(c[0], 0.2f, 1.0f) * 255), static_cast<Uint8>(std::clamp(c[1], 0.2f, 1.0f) * 255),
+                               static_cast<Uint8>(std::clamp(c[2], 0.2f, 1.0f) * 255), 255);
+        std::vector<SDL_FRect> dots;
+        dots.reserve(effectPoints_.size());
+        SDL_FPoint q;
+        for (const auto& p : effectPoints_)
+            if (toScreen(p, q)) dots.push_back({q.x - 1, q.y - 1, 2, 2});
+        SDL_RenderFillRects(renderer_, dots.data(), static_cast<int>(dots.size()));
+    }
+
     // Sound emitters (H): a yellow square at each, brighter when audible.
     if (mode_ == Mode::Levels && ambience_) {
         for (std::size_t i = 0; i < emitters_.size(); ++i) {
-            const auto& p = emitters_[i].position;
-            std::array<float, 3> v{};
-            if (perspective) {
-                float x = p[0], y = p[1], z = p[2];
-                if (zUp_) { const float t = y; y = z; z = -t; }
-                x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
-                const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;
-                v = {rx, y * fcp - rz * fsp, y * fsp + rz * fcp};
-                if (v[2] < nearZ) continue;
-            } else {
-                float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
-                if (zUp_) { const float t = y; y = z; z = -t; }
-                const float rx = x * cy + z * sy, rz = -x * sy + z * cy;
-                v = {rx, y * cp - rz * sp, y * sp + rz * cp};
-            }
-            const auto q = project(v);
+            SDL_FPoint q;
+            if (!toScreen(emitters_[i].position, q)) continue;
             const bool audible = i < emitterVoices_.size() && emitterVoices_[i] >= 0;
             SDL_SetRenderDrawColor(renderer_, 255, audible ? 220 : 120, 0, 255);
             const SDL_FRect box{q.x - 3, q.y - 3, 6, 6};
@@ -702,8 +738,8 @@ void AssetBrowser::render(float w, float h) {
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
                        : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
                        : mode_ == Mode::Levels
-                           ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  H sound  B light  E/T/M as orbit"
-                                   : "  G fly  H sound  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
+                           ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  H sound  X effects  B light  E/T/M as orbit"
+                                   : "  G fly  H sound  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
                        : mode_ == Mode::Animations ? "  Space play  ,/. frame  N/P next playable  K packing  B bind  R spin  WASD  +/-"
                            : "";
     if (items.empty()) {
@@ -741,6 +777,10 @@ void AssetBrowser::render(float w, float h) {
         if (!soundInfo_.empty()) {
             const auto snd = soundInfo_ + (ambience_ ? "  [H: playing]" : "  [H: play]");
             SDL_RenderDebugText(renderer_, 8, 60, snd.c_str());
+        }
+        if (!effectInfo_.empty()) {
+            const auto fx = effectInfo_ + (showEffects_ ? "  [X: shown]" : "  [X: show]");
+            SDL_RenderDebugText(renderer_, 8, 72, fx.c_str());
         }
     }
     if (mode_ == Mode::Animations) SDL_RenderDebugText(renderer_, 8, 44, animInfo_.c_str());

@@ -48,6 +48,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Skeleton.cpp
     src/formats/asura/Animation.cpp
     src/formats/asura/Sound.cpp
+    src/formats/asura/SoundBank.cpp
     src/formats/asura/ResourceIndex.cpp
     src/formats/bink/Bink.cpp
     src/formats/image/Dds.cpp
