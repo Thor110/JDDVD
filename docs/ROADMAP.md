@@ -41,7 +41,16 @@
    A first set of game rules (shooting, damage, perps that notice and shoot
    back, challenge, surrender and arrest, a HUD) and the original's walk
    model (forward, back and side speeds, acceleration, crouch) are in; see
-   [GAMEPLAY.md](GAMEPLAY.md). Next: check the character table and NPC
+   [GAMEPLAY.md](GAMEPLAY.md).
+   After the round 29 report: the character table is the executable's own
+   78 entries, movement uses the original's speeds, acceleration and
+   gravity, every placed object's model hash is read from its 40-byte tail
+   (so doors appear), NPC health comes from the templates, and the HUD
+   Lawgiver is kept small (F7 hides it) until it is posed on its skeleton.
+   After the round 30 report: doors (type 0x13, 224 of 233) now find their
+   models. The player starts with fists only, as in the original, and picks
+   up guns that armed perps drop. Next: pose the HUD weapon and arms from Lawgiver.asr's skeleton (the
+   report's "hud weapon" section), the doors' own data. Earlier next: check the character table and NPC
    templates against the report, read the doors' and pickups' own data,
    animate the characters with their HCAN clips, weapon sounds.
 6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters

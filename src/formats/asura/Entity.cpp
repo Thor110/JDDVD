@@ -45,8 +45,14 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.position = pos;
         e.rotation = q;
         e.placementValue = f32(p, at + 32);
-        if (at + 40 <= p.size()) e.modelHash = u32(p, at + 36);
         break;
+    }
+    // Every placed object ends in a 40-byte tail that opens with its model
+    // hash: hash, 0, 0, 0, 1, -1, 64 or 65, 2, 0, 0 (the round 29 report, across
+    // types 7, 8, 0x13, 0x15, 0x17, 0x8004 and 0x8009).
+    if (e.placed && p.size() >= e.placementOffset + 36 + 40) {
+        const std::size_t tail = p.size() - 40;
+        if (u32(p, tail + 16) == 1 && u32(p, tail + 20) == 0xFFFFFFFFu) e.modelHash = u32(p, tail);
     }
     // First run of 6+ name characters.
     std::string cur;

@@ -84,10 +84,13 @@ This is what the player code does, in order:
    Contacts closer than 0.1 are pushed out. A short probe down (0.02)
    keeps the body on the ground.
 
-The gravity, the walk and run speeds and the acceleration are globals
-whose values are not in the export. `asura_tool report` prints them in
-the section "player movement globals, by name". Until a report shows
-them, the engine's values in `src/game/Character.hpp` are provisional.
+The walk and run speeds and the acceleration are globals whose values are
+not in the export; `asura_tool report` prints them in the section "player
+movement globals, by name". The round 29 report read forward 8
+(0x5EFF20), back and sideways 4 (0x5EFF24), acceleration 64 (0x5EFF2C)
+and a 0.25 speed scale for body flags 2, 4 or 8 (0x5E494C). The gravity
+global (0x61FF58) is set to 10.0 at startup. `src/game/Character.hpp` uses
+these values.
 The jump of 5, the one-second jump timer and the ground limit of 0.458
 come from the code itself.
 

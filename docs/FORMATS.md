@@ -578,14 +578,43 @@ AI spawn groups ("Hoods_subway", "Zombies", ...) with a box. 0x801C (68
 bytes, in deathmatch and arcade levels) ends with a position; the word
 before 30.0 looks like a yaw in degrees.
 
-Right after the placement block's value, many placed types hold a 32-bit
-**model hash**: the hash a rigid mesh (RSCF type 0 id 2) starts with, the
-one its SHAP chunk names by source path. Props (type 7, 2,441 placed) all
-carry one (the entity report's samples: 0xEEF69EA5 and 0x1489F28F after the value).
+Every placed object ends in the same 40-byte tail, which opens with a
+32-bit **model hash**: the hash a rigid mesh (RSCF type 0 id 2) starts with,
+the one its SHAP chunk names by source path.
+
+```
+u32 model hash, 0, 0, 0, 1, 0xFFFFFFFF, 64 or 65, 2, 0, 0
+```
+
+The round 29 report found the hash at (chunk size - 40) for every type
+that has one: props (type 7, sizes 104..152), type 8, type 0x13 (233
+placed, the likely doors and movers), 0x15, 0x17, 0x8004 and 0x8009. Only
+for the shortest props is that the word right after the placement value,
+which is where the decoder used to read it, so most doors and other
+objects were missed. The decoder takes the hash only when the tail's 1 and
+0xFFFFFFFF are in place.
 The browser draws every placed entity whose hash finds a mesh, preferring
 the copy in the level's own file (the resource index lists every rigid mesh
 with tag "RIGD", duplicates included). A rigid mesh has no material of its
 own: its texture is the one name in the TEXT list stored just before it.
+
+### Mount points (HMPT v1) — not decoded yet
+
+Read from the hex of `PCChars/Lawgiver.asr` in the round 30 report, not yet
+checked against other files. A u32 count (11 in HUD_Lawgiver), then that
+many records:
+
+```
+char name[]      nul-terminated, padded to a multiple of 4 bytes
+f32  position[3]
+f32  rotation[9] a 3x3 matrix
+u32  ?           0 in every record seen: perhaps the bone it hangs from
+```
+
+HUD_Lawgiver's points are the model itself, "Muzzle" (where shots and the
+flash start; the original asks for it by name), "eject" (spent cases) and
+"LBarrel01".."RBarrel0n". The same file's HSKN v4 names the skeleton
+"HUD_Lawgiver" (9 bones, the first "Box01").
 
 ### NPC templates (npct v2) — `src/formats/asura/Npc.cpp`
 
@@ -598,8 +627,10 @@ character, weapon and behaviour joined by underscores.
 char name[32]
 u32  character   index into the executable's table of character names;
                  the model is PCChars/<name>.asr (13 = business_female)
-u32  +0x24       6 in the samples; not known yet
-f32  +0x28       30.0 in the samples; we use it as health for now
+u32  +0x24       1..33; not known yet
+f32  +0x28       health: civilians 30, menial bots 5, hoods 20, undead
+                 40, cult guards 50, judges 100, Judge Mortis and the
+                 Tek Judge 200, Judge Fear 800 (the round 29 report)
 ...              undecoded
 ```
 

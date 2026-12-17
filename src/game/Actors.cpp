@@ -199,16 +199,20 @@ Events Rules::step(std::vector<Actor>& actors, Player& player, const CollisionWo
 
 Hit Rules::fire(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events) {
     if (player.dead() || player.reloadTimer > 0 || player.fireCooldown > 0) return {};
-    if (player.ammo <= 0) {
+    const bool punch = player.punching();
+    if (!punch && player.ammo <= 0) {
         reload(player);
         return {};
     }
-    --player.ammo;
-    player.fireCooldown = tuning.lawgiverInterval;
-    Hit hit = hitscan(actors, world, eye, dir, tuning.lawgiverRange);
+    if (punch) player.fireCooldown = tuning.punchInterval;
+    else {
+        --player.ammo;
+        player.fireCooldown = tuning.lawgiverInterval;
+    }
+    Hit hit = hitscan(actors, world, eye, dir, punch ? tuning.punchRange : tuning.lawgiverRange);
     if (!hit.actor) return hit;
     auto& a = actors[hit.index];
-    a.health -= tuning.lawgiverDamage;
+    a.health -= punch ? tuning.punchDamage : tuning.lawgiverDamage;
     if (a.faction == Faction::Civilian || a.faction == Faction::Judge) ++player.civiliansHurt;
     // Being shot at makes anyone hostile notice at once.
     if (a.state == Actor::State::Idle || a.state == Actor::State::Surrender) { a.state = Actor::State::Alert; a.timer = 0.6f; }
@@ -223,7 +227,7 @@ Hit Rules::fire(std::vector<Actor>& actors, Player& player, const CollisionWorld
 }
 
 void Rules::reload(Player& player) const {
-    if (player.reloadTimer > 0 || player.ammo >= player.magazine || player.reserve <= 0) return;
+    if (player.weapon.empty() || player.reloadTimer > 0 || player.ammo >= player.magazine || player.reserve <= 0) return;
     player.reloadTimer = tuning.reloadTime;
 }
 
@@ -258,6 +262,33 @@ bool Rules::arrest(std::vector<Actor>& actors, Player& player, const Vec3& feet,
     ++player.arrests;
     events.arrested.push_back(best);
     return true;
+}
+
+void Rules::dropWeapon(const Actor& actor, std::vector<Pickup>& pickups) const {
+    if (!actor.armed) return;
+    const auto weapon = splitTemplateName(actor.templateName).weapon;
+    if (weapon.empty()) return;
+    pickups.push_back({actor.position, weapon, tuning.dropAmmo, false});
+}
+
+int Rules::collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const {
+    int taken = 0;
+    for (auto& p : pickups) {
+        if (p.taken || distance(p.position, feet) > tuning.pickupRange) continue;
+        if (player.weapon.empty() || (player.ammo <= 0 && player.reserve <= 0)) {
+            player.weapon = p.weapon;
+            player.magazine = tuning.magazineSize;
+            player.ammo = std::min(p.ammo, player.magazine);
+            player.reserve = p.ammo - player.ammo;
+        } else if (player.weapon == p.weapon) {
+            player.reserve += p.ammo;
+        } else {
+            continue;
+        }
+        p.taken = true;
+        ++taken;
+    }
+    return taken;
 }
 
 } // namespace jddvd::game

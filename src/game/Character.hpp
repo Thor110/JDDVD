@@ -55,20 +55,22 @@ struct CharacterParams {
     float height = 1.8f;      // feet to top of head
     float eyeHeight = 1.65f;
     float walkSpeed = 4.0f;   // m/s (our "walk" for the browser's Shift-less walking)
-    float runSpeed = 7.0f;    // forward, full stick
+    float runSpeed = 8.0f;    // forward, full stick (the original's 0x5EFF20)
     // The original moves backwards and sideways at its own, lower speed and
     // brings the walk velocity towards the wanted one by at most a fixed
     // acceleration per second (docs/EXECUTABLE_MAP.md, "Player movement").
-    // The values are ours until the report reads the globals.
-    float backSpeed = 4.5f;   // backwards and sideways
-    float acceleration = 40.0f;
-    // Crouching swaps to a shorter body and scales the speeds down.
-    float crouchHeight = 1.1f, crouchEyeHeight = 0.95f, crouchSpeedScale = 0.5f;
+    // Both values are the original's globals (the round 29 report).
+    float backSpeed = 4.0f;   // backwards and sideways (0x5EFF24)
+    float acceleration = 64.0f; // units/s per second (0x5EFF2C)
+    // Crouching swaps to a shorter body and scales the speeds down. The
+    // original scales by 0.25 (0x5E494C) under some body flags; which flag
+    // is the crouch is not yet confirmed.
+    float crouchHeight = 1.1f, crouchEyeHeight = 0.95f, crouchSpeedScale = 0.25f;
     // From the original's jump (docs/EXECUTABLE_MAP.md, "Player movement"):
     // a jump adds 5 units/s upward and cannot repeat for one second.
     float jumpSpeed = 5.0f;
     float jumpCooldown = 1.0f; // seconds
-    float gravity = 16.0f;    // provisional: the original's value is a .data global (report section "player movement globals")
+    float gravity = 10.0f;    // the original sets its gravity global (0x61FF58) to 10 at startup
     // The original counts a contact as ground when the normal points up by
     // more than 0.458 (about 62.7 degrees from vertical).
     float maxSlopeCos = 0.458f;

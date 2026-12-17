@@ -1338,18 +1338,21 @@ void testNpcTemplates() {
 }
 
 void testEntityModelHash() {
-    // id, type 7, then 2, junk, 6, position, rotation, value, the mesh hash.
-    std::vector<std::byte> p(8 + 12 + 12 + 16 + 4 + 4 + 16);
+    // id, type 0x13, then 2, junk, 6, position, rotation, value, eight
+    // bytes of other data, then the 40-byte tail that opens with the hash.
+    std::vector<std::byte> p(8 + 12 + 12 + 16 + 4 + 8 + 40);
     auto put = [&](std::size_t at, const void* v) { std::memcpy(p.data() + at, v, 4); };
-    const std::uint32_t id = 100032, type = 7, two = 2, junk = 0x12F724, six = 6, hash = 0xEEF69EA5u;
+    const std::uint32_t id = 100032, type = 0x13, two = 2, junk = 0x12F724, six = 6, hash = 0xEEF69EA5u;
     const float pos[3] = {42.25f, 14.29f, -74.13f}, q[4] = {0, 0.9961f, 0, 0.0878f}, value = 5;
     put(0, &id); put(4, &type); put(8, &two); put(12, &junk); put(16, &six);
     for (std::size_t i = 0; i < 3; ++i) put(20 + i * 4, &pos[i]);
     for (std::size_t i = 0; i < 4; ++i) put(32 + i * 4, &q[i]);
     put(48, &value);
-    put(52, &hash);
+    const std::size_t tail = p.size() - 40;
+    const std::uint32_t one = 1, all = 0xFFFFFFFFu, sixtyFour = 64;
+    put(tail, &hash); put(tail + 16, &one); put(tail + 20, &all); put(tail + 24, &sixtyFour); put(tail + 28, &two);
     const auto e = asura::decodeENTI(p);
-    CHECK(e.placed && e.type == 7 && e.position[0] == 42.25f && e.placementValue == 5.0f && e.modelHash == hash);
+    CHECK(e.placed && e.type == 0x13 && e.position[0] == 42.25f && e.placementValue == 5.0f && e.modelHash == hash);
 }
 
 void testActors() {
@@ -1402,8 +1405,22 @@ void testActors() {
     CHECK(std::fabs(std::fabs(actors[0].yaw) - 3.14159f) < 0.3f); // faces the player (-z)
     CHECK(shots >= 2 && player.health < 100 && player.health == 100 - static_cast<float>(shots) * rules.tuning.perpDamage);
 
-    // Three Lawgiver rounds put it down; the shots used come off the magazine.
+    // The player starts with fists only: a punch does not reach 6 units.
+    CHECK(player.weapon.empty() && player.ammo == 0 && player.reserve == 0 && player.punching());
     game::Events ev;
+    const float healthBefore = actors[0].health;
+    (void)rules.fire(actors, player, world, eye, {0, 0, 1}, ev);
+    CHECK(actors[0].health == healthBefore && player.fireCooldown == rules.tuning.punchInterval);
+    player.fireCooldown = 0;
+    // Picking up guns: the first goes in the hand, the same gun again adds
+    // its rounds to the reserve, another kind is left on the floor.
+    std::vector<game::Pickup> floor{{feet, "LawGiver", 12, false}, {feet, "LawGiver", 12, false}, {feet, "Pistol", 12, false},
+                                    {{0, 0, 30}, "LawGiver", 12, false}};
+    CHECK(rules.collect(floor, player, feet) == 2);
+    CHECK(player.weapon == "LawGiver" && player.ammo == 12 && player.reserve == 12 && !player.punching());
+    CHECK(floor[0].taken && floor[1].taken && !floor[2].taken && !floor[3].taken);
+
+    // Three Lawgiver rounds put it down; the shots used come off the magazine.
     int fired = 0;
     for (int i = 0; i < 60 && actors[0].alive(); ++i) {
         const int before = player.ammo;
@@ -1411,12 +1428,24 @@ void testActors() {
         fired += before - player.ammo;
         player.fireCooldown = 0;
     }
-    CHECK(!actors[0].alive() && fired == 3 && player.ammo == 22 && player.kills == 1 && ev.died.size() == 1);
+    CHECK(!actors[0].alive() && fired == 3 && player.ammo == 9 && player.kills == 1 && ev.died.size() == 1);
     // Reload tops the magazine up from the reserve after the reload time.
     rules.reload(player);
     game::Events none;
     for (int i = 0; i < 120; ++i) (void)rules.step(actors, player, world, feet, eye, 1.0f / 60);
-    CHECK(player.ammo == 25 && player.reserve == 97);
+    CHECK(player.ammo == 21 && player.reserve == 0);
+    // The armed perp drops a gun; the unarmed one nothing.
+    std::vector<game::Pickup> drops;
+    rules.dropWeapon(actors[0], drops);
+    rules.dropWeapon(game::Actor{}, drops);
+    CHECK(drops.size() == 1 && drops[0].weapon == "Pistol" && drops[0].ammo == rules.tuning.dropAmmo);
+    // A punch reaches someone at arm's length.
+    std::vector<game::Actor> close(1);
+    close[0].faction = Faction::Perp;
+    close[0].position = {0, 0, 1};
+    game::Player fists;
+    (void)rules.fire(close, fists, world, eye, {0, 0, 1}, none);
+    CHECK(close[0].health == 100 - rules.tuning.punchDamage && close[0].state == game::Actor::State::Alert);
 
     // Challenge: an unarmed perp in range always gives up and can be arrested
     // up close.

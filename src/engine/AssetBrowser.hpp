@@ -250,18 +250,22 @@ private:
     void gameAction(frontend::Bind slot);
     void respawnPlayer();
     void queueViewWeapon();
+    void queuePickups();
     void drawGameHud(float w, float h);
     std::vector<asura::NpcTemplate> npcTemplates_;
     bool npcLoaded_ = false;
     std::unordered_map<std::string, std::optional<ActorMesh>> actorMeshes_;
     std::unordered_map<std::string, std::vector<const asura::ResourceEntry*>> skinnedByContainer_, texturesByContainer_;
     std::vector<game::Actor> actors_;
+    std::vector<game::Pickup> pickups_;
+    std::vector<bool> actorDropped_; // whether an actor's gun has been dropped
     std::vector<ActorDraw> actorDraws_;
     std::size_t levelTriangles_ = 0;
     game::Rules rules_;
     game::Player gamePlayer_;
     std::string actorInfo_, gameMessage_;
     float gameMessageTime_ = 0, weaponKick_ = 0, muzzleFlash_ = 0;
+    bool showWeapon_ = true; // F7 toggles the first-person weapon
     std::vector<render::Vertex> weaponVerts_;                // view space
     std::vector<std::array<std::uint32_t, 3>> weaponTris_;
     std::vector<std::uint32_t> weaponMaterials_;

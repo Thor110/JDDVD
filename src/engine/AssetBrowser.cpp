@@ -109,6 +109,8 @@ void AssetBrowser::clearLoaded() {
     actorDraws_.clear();
     actorMeshes_.clear();
     actorInfo_.clear();
+    pickups_.clear();
+    actorDropped_.clear();
     movers_.clear();
     propMeshes_.clear();
     propInfo_.clear();
@@ -691,6 +693,14 @@ void AssetBrowser::handleGameEvent(const SDL_Event& e) {
         camPitch_ = std::clamp(camPitch_ + (controls_->invertMouse ? dy : -dy), -1.5f, 1.5f); // the game clamps at 1.5
         return;
     }
+    // F7 shows or hides the first-person weapon (ours: a debug key until the
+    // weapon is posed on its skeleton).
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F7) {
+        showWeapon_ = !showWeapon_;
+        gameMessage_ = showWeapon_ ? "Weapon shown (F7)" : "Weapon hidden (F7)";
+        gameMessageTime_ = 1.5f;
+        return;
+    }
     std::uint32_t code = 0;
     if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) code = static_cast<std::uint32_t>(e.key.scancode);
     else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) code = frontend::kMouseBase + e.button.button;
@@ -900,6 +910,10 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
                 if (ambience_) startAmbience();
                 else stopAmbience();
             }
+            break;
+        case SDLK_F7:
+            showWeapon_ = !showWeapon_;
+            status_ = showWeapon_ ? "first-person weapon shown" : "first-person weapon hidden";
             break;
         case SDLK_F:
             raster_ = !raster_;
@@ -1262,7 +1276,10 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     }
     std::sort(blended.begin(), blended.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
     for (const auto& [depth, t] : blended) drawTriangle(t, &rasterTextures_[triangleMaterials_[t]]);
-    if (walk_) queueViewWeapon();
+    if (walk_) {
+        queuePickups();
+        queueViewWeapon();
+    }
     static const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     rasterizer_.flush(threads);
     SDL_UpdateTexture(rasterTarget_, nullptr, rasterizer_.pixels(), rw * 4);

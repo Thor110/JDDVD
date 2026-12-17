@@ -72,13 +72,27 @@ struct Hit {
 // Whether nothing in the level lies between two points.
 [[nodiscard]] bool lineOfSight(const CollisionWorld& world, const Vec3& a, const Vec3& b);
 
+// The player starts every level with no gun and no ammunition: only fists,
+// the challenge, the jump and so on. A gun is picked up from a perp who has
+// been stopped (ours: the drop and its ammunition are not traced yet).
 struct Player {
     float health = 100, maxHealth = 100;
-    int ammo = 25, magazine = 25, reserve = 100;
+    std::string weapon;      // empty: fists; else the gun's name, as in templates ("LawGiver", "Pistol")
+    int ammo = 0, magazine = 0, reserve = 0;
     float fireCooldown = 0, reloadTimer = 0;
     float hurtFlash = 0;     // seconds of red screen left
     int kills = 0, arrests = 0, civiliansHurt = 0;
     [[nodiscard]] bool dead() const { return health <= 0; }
+    // Whether the next press of fire is a punch: no gun, or no rounds left.
+    [[nodiscard]] bool punching() const { return weapon.empty() || (ammo <= 0 && reserve <= 0); }
+};
+
+// A gun on the floor, dropped by a perp who died or was arrested.
+struct Pickup {
+    Vec3 position{};
+    std::string weapon;
+    int ammo = 0;
+    bool taken = false;
 };
 
 struct Tuning {
@@ -92,6 +106,10 @@ struct Tuning {
     float perpInterval = 1.2f;      // seconds between a perp's shots
     float perpAccuracy = 0.45f;     // chance a shot hits at 10 units, less further away
     float meleeDamage = 10, meleeRange = 1.6f, meleeInterval = 1.0f;
+    float punchDamage = 15, punchRange = 1.5f, punchInterval = 0.5f; // the player's fists
+    int magazineSize = 25;          // every gun, for now
+    int dropAmmo = 12;              // rounds in a dropped gun
+    float pickupRange = 1.2f;
     float walkSpeed = 2.2f;         // perps and undead closing in
     float turnRate = 4.0f;          // radians per second
     float challengeRange = 15;      // "Freeze!" reaches this far
@@ -114,9 +132,10 @@ public:
     Events step(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& playerFeet,
                 const Vec3& playerEye, float dt);
 
-    // The player fires along `dir` (unit length). Returns what was hit; does
-    // nothing (hit.actor and hit.level false) while reloading, cooling down
-    // or out of ammo.
+    // The player fires along `dir` (unit length): a shot with a gun that has
+    // rounds, else a punch that reaches punchRange. Returns what was hit;
+    // does nothing (hit.actor and hit.level false) while reloading or
+    // cooling down.
     Hit fire(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events);
 
     void reload(Player& player) const;
@@ -126,6 +145,14 @@ public:
 
     // Cuffs the nearest surrendered perp in reach; true when one was arrested.
     bool arrest(std::vector<Actor>& actors, Player& player, const Vec3& feet, Events& events);
+
+    // An armed perp's gun falls where they stood (nothing for anyone else).
+    void dropWeapon(const Actor& actor, std::vector<Pickup>& pickups) const;
+
+    // Picks up the guns within reach of the player's feet: a first gun is
+    // taken into the hand with its rounds loaded; the same gun again adds its
+    // rounds to the reserve; any other gun is left. Returns the number taken.
+    int collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const;
 
     void seed(std::uint32_t s) { rng_.seed(s); }
 

@@ -2112,6 +2112,19 @@ void entityModelReport(const stdfs::path& root) {
         print(std::format("  type 0x{:04X} +{}: {} / {}\n", key.first, key.second, h.count, perType[key.first]));
         for (const auto& x : h.examples) print("      " + x + "\n");
     }
+    // What the engine uses: decodeENTI's model hash (the 40-byte tail).
+    std::map<std::uint16_t, std::pair<int, int>> decoded; // type -> (has a hash, hash is a mesh)
+    for (const auto& e : ents) {
+        try {
+            const auto d = asura::decodeENTI(e.raw);
+            if (!d.modelHash) continue;
+            auto& [has, mesh] = decoded[e.type];
+            ++has;
+            mesh += hashes.count(d.modelHash) ? 1 : 0;
+        } catch (const std::exception&) {}
+    }
+    print("decodeENTI model hash (type: with a tail hash, of which a known mesh / entities of the type):\n");
+    for (const auto& [type, v] : decoded) print(std::format("  type 0x{:04X}: {} {} / {}\n", type, v.first, v.second, perType[type]));
     print("Entity strings that name a resource (type: hits / entities of the type):\n");
     for (const auto& [type, h] : nameHits) {
         print(std::format("  type 0x{:04X}: {} / {}\n", type, h.count, perType[type]));
@@ -2157,6 +2170,58 @@ void npcReport(const stdfs::path& root) {
         }
     });
     if (!found) print("no npct chunk found\n");
+}
+
+// The first-person weapon: every chunk of PCChars/Lawgiver.asr, the parts of
+// each mesh with their bounds, and the start of the skeleton chunks (HSKN,
+// HMPT, HSBB), so the parts can be attached to their bones.
+void hudWeaponReport(const stdfs::path& root) {
+    bool found = false;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = fs::toLower(path.filename().string());
+        if (file.find("lawgiver") == std::string::npos && file.find("dreddrightarm") == std::string::npos) return;
+        found = true;
+        print(std::format("{}: {} chunks\n", path.filename().string(), a.chunks.size()));
+        std::map<std::string, int> shown;
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            print(std::format("  {} v{} [{} bytes]\n", tag, c.version, c.payload.size()));
+            if (tag == "RSCF") {
+                try {
+                    auto res = asura::parseResource(c);
+                    if (!res.resource) continue;
+                    const auto& r = *res.resource;
+                    print(std::format("    resource type {} id {} '{}' {} bytes\n", r.type, r.unknown, r.name, r.data.size()));
+                    if (r.type != 0 || !asura::isMeshId(r.unknown)) continue;
+                    const auto m = asura::decodeMesh(r.unknown, r.data);
+                    print(std::format("    mesh '{}': {} vertices, {} indices, {} parts, relative {}\n", m.name, m.vertices.size(), m.indices.size(),
+                                      m.parts.size(), m.partIndicesRelative));
+                    std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+                    for (const auto& v : m.vertices)
+                        for (std::size_t i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], v.pos[i]); hi[i] = std::max(hi[i], v.pos[i]); }
+                    if (!m.vertices.empty())
+                        print(std::format("    bounds ({:.3f} {:.3f} {:.3f}) .. ({:.3f} {:.3f} {:.3f})\n", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]));
+                    for (std::size_t pi = 0; pi < m.parts.size() && pi < 64; ++pi) {
+                        const auto& part = m.parts[pi];
+                        std::array<float, 3> pl{1e30f, 1e30f, 1e30f}, ph{-1e30f, -1e30f, -1e30f};
+                        for (std::uint32_t k = part.vertexStart; k < part.vertexStart + part.vertexCount && k < m.vertices.size(); ++k)
+                            for (std::size_t i = 0; i < 3; ++i) { pl[i] = std::min(pl[i], m.vertices[k].pos[i]); ph[i] = std::max(ph[i], m.vertices[k].pos[i]); }
+                        print(std::format("      part {:2}: material {:2} vertices {:5}+{:4} indices {:5}+{:4}", pi, part.material, part.vertexStart,
+                                          part.vertexCount, part.indexStart, part.indexCount));
+                        if (part.vertexCount) print(std::format("  ({:.3f} {:.3f} {:.3f}) .. ({:.3f} {:.3f} {:.3f})", pl[0], pl[1], pl[2], ph[0], ph[1], ph[2]));
+                        print("\n");
+                    }
+                    if (!m.vertices.empty()) {
+                        print("    first vertex record:\n");
+                        hexBlock(r.data, std::min<std::size_t>(r.data.size(), 256), "      ");
+                    }
+                } catch (const std::exception& ex) { print(std::string("    decode failed: ") + ex.what() + "\n"); }
+            } else if ((tag == "HSKN" || tag == "HMPT" || tag == "HSBB") && shown[tag]++ < 3) {
+                hexBlock(c.payload, 768, "    ");
+            }
+        }
+    });
+    if (!found) print("no Lawgiver.asr found\n");
 }
 
 void frontendReport(const stdfs::path& root) {
@@ -2376,6 +2441,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
     guarded("entity models: mesh hashes and resource names inside ENTI", [&] { entityModelReport(root); });
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
+    guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });
     guarded("scan", [&] { cmdScan(root); });

@@ -38,15 +38,30 @@ How we use it:
   backwards and sideways share a lower one. The walk velocity moves towards
   the wanted one by at most a fixed acceleration. Crouch swaps to a shorter
   body, slows you down, and stays on while something is overhead.
-- The jump (5 units/s, one second between jumps) and the slope limit come
-  from the original code. The speeds, acceleration, gravity and crouch
-  sizes are ours until the report reads the globals.
+- The jump (5 units/s, one second between jumps), the slope limit and the
+  movement values come from the original: forward 8 units/s, back and
+  sideways 4, acceleration 64 units/s², gravity 10. Crouching scales the
+  speeds by 0.25, the original's value for some body flags (which flag is
+  the crouch is not confirmed). The crouch body sizes are ours.
+
+## What the player carries
+
+The player starts every level with no gun and no ammunition: fists, the
+challenge, the jump and the action key (confirmed by the user against the
+original). Fire punches (15 damage, 1.5 units, twice a second: our
+numbers). Armed perps who are killed or arrested drop their gun, drawn for
+now as a small turning gold box; walking over it picks it up with 12 rounds
+(ours). A first gun goes into the hand; the same gun again adds its rounds
+to the reserve; another kind is left on the floor. With no rounds left at
+all, fire punches again. Dying returns you to the start with fists only.
+The gun model is drawn only while you hold a Lawgiver.
 
 ## Rules (ours, for now)
 
 | What | Value |
 |---|---|
-| Lawgiver | 25 rounds a magazine, 100 in reserve, 4 shots a second, 34 damage, 1.5 s reload |
+| Fists | 15 damage within 1.5 units, twice a second |
+| Guns | 25 rounds a magazine, 12 in a dropped gun, 4 shots a second, 34 damage, 1.5 s reload |
 | Perps | notice you within 30 units with a clear line of sight; turn, wait 0.6 s, then fire about every 1.2 s for 6 damage; accuracy falls off past 10 units |
 | Undead and unarmed perps | walk up and hit for 10 within 1.6 units, once a second |
 | Moving in | 2.2 units/s, stopping at walls and ledges |
@@ -67,9 +82,15 @@ you; the original's sentencing score is not traced yet.
   the way while the player is within 3 units. That is how doors behave
   for now. The original's door, lift and trigger logic (ENTI types 3, 0x13,
   0x16 and the level's CTTR/CTAC chunks are the leads) is not traced yet.
+- **Other placed objects** are found by the model hash in their 40-byte
+  tail (FORMATS.md), so doors (likely type 0x13) are now drawn.
 - **The Lawgiver in your hand** is the multi-part mesh whose name holds
-  "HUD" and "Lawgiver", with its file's TEXT and MTRL. It is placed in view
-  space and kicks back on each shot.
+  "HUD" and "Lawgiver", with its file's TEXT and MTRL. Its parts are stored
+  each about its own bone: the original builds a model instance, finds the
+  "muzzle" bone and plays HUD_Lawgiver_* animations on it. Until we pose it
+  on its skeleton it is shrunk into a small box low on the right of the
+  view, so it cannot cover the screen. F7 hides or shows it. The report
+  section "hud weapon" lists its parts and skeleton chunks for that work.
 
 ## Not done yet
 

@@ -41,9 +41,10 @@ struct Entity {
     std::array<float, 3> position{};
     std::array<float, 4> rotation{0, 0, 0, 1}; // x, y, z, w
     float placementValue = 0;          // the float after the rotation
-    // The word after that: in props (type 7) and other placed objects, the
-    // hash a rigid mesh carries (its SHAP source path), so the model it shows.
-    // Not every type has one; check it against the meshes before using it.
+    // The first word of the 40-byte tail every placed object ends in (props,
+    // doors and other movers alike): the hash a rigid mesh carries (its SHAP
+    // source path), so the model it shows. 0 when the tail is not there.
+    // Check it against the meshes before using it.
     std::uint32_t modelHash = 0;
     std::string name;                  // the first embedded name, if any (e.g. "Hostage_CasualFemale")
 };

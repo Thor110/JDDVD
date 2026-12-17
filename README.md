@@ -108,7 +108,7 @@ Esc goes back. Single player → Story or Arcade → a chapter and difficulty
 loads that level in walk mode; Esc in the level opens the pause menu.
 In a level the mouse looks around (it is captured while you play) and the
 keys follow your profile's bindings: by default W/S/A/D move and strafe,
-Space jumps, the fire button shoots the Lawgiver, E challenges ("Freeze!
+Space jumps, the fire button punches (or shoots, once you hold a gun), E challenges ("Freeze!
 Judge!"), the action key arrests a perp who has given up, reload reloads and
 crouch crouches, with the sensitivity and invert settings from Options →
 Controls. The level's characters stand where the game places them, with
@@ -116,6 +116,9 @@ their own models; perps who see you turn and shoot, and a health and ammo
 display shows how you are doing. The rules and numbers behind that are a
 first version of our own, written down in
 [docs/GAMEPLAY.md](docs/GAMEPLAY.md) until the original's are traced.
+You start with fists only, as in the original: fire punches until you pick
+up a gun dropped by a perp you stopped. F7 hides or shows the Lawgiver in
+your hand, which is drawn small and unposed until its skeleton is used.
 On first launch the game runs full screen at your desktop's resolution.
 Options → Adjust audio/video sets the resolution (every mode your display
 reports, plus the common 16:9, 16:10 and 21:9 sizes that fit your desktop)

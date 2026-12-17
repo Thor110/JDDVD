@@ -10,6 +10,7 @@
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <cmath>
 #include <format>
@@ -234,6 +235,8 @@ void AssetBrowser::spawnActors() {
     actors_.clear();
     actorDraws_.clear();
     actorMeshes_.clear(); // their materials belong to the previous level
+    pickups_.clear();
+    actorDropped_.clear();
     gamePlayer_ = {};
     if (!npcLoaded_) {
         npcLoaded_ = true;
@@ -352,30 +355,25 @@ void AssetBrowser::loadViewWeapon() {
             try { materials = asura::decodeMTRL(c).entries; } catch (const std::exception&) {}
             break;
         }
-    // Its own space: put it in front of the eye, below and to the right, with
-    // the axes turned so it points away from the viewer (a proper rotation,
-    // never a mirror).
-    std::vector<std::array<float, 3>> pos;
-    std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f}, mean{};
-    for (const auto& v : mesh.vertices) {
-        pos.push_back(v.pos);
-        for (std::size_t i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], v.pos[i]); hi[i] = std::max(hi[i], v.pos[i]); mean[i] += v.pos[i]; }
-    }
-    if (pos.empty()) { weaponInfo_ = "HUD weapon: no vertices"; return; }
-    for (auto& m : mean) m /= static_cast<float>(pos.size());
-    // The game's view space is y-down like its world: flip y and z (a turn
-    // about x), then check the gun ends up below the eye and in front.
-    float sx = 1, sy = -1, sz = -1;
-    if (mean[2] * sz < 0) { sz = -sz; sx = -sx; }
-    if (mean[1] * sy > 0) { sy = -sy; sx = -sx; }
+    // Its parts are stored each about its own bone and need the skeleton and
+    // an animation to be put together (the original builds a model instance
+    // and plays HUD_Lawgiver_* animations on it), which we do not do yet.
+    // Until then the whole model is fitted into a small box low on the right
+    // of the view, so it can never cover the screen: its longest side is
+    // 0.3 units, its centre 0.45 in front of the eye. The data is y-down, so
+    // y and z are flipped (a turn about x, never a mirror).
+    std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (const auto& v : mesh.vertices)
+        for (std::size_t i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], v.pos[i]); hi[i] = std::max(hi[i], v.pos[i]); }
+    if (mesh.vertices.empty()) { weaponInfo_ = "HUD weapon: no vertices"; return; }
     const float extent = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-3f});
-    const float scale = extent > 3.0f ? 0.6f / extent : 1.0f;
-    const bool centred = std::fabs(mean[2]) < extent * 0.25f; // not placed in view space: put it there
-    for (std::size_t k = 0; k < pos.size(); ++k) {
-        auto p = pos[k];
-        float x = p[0] * sx * scale, y = p[1] * sy * scale, z = p[2] * sz * scale;
-        if (centred) { x += 0.16f - mean[0] * sx * scale; y += -0.16f - mean[1] * sy * scale; z += 0.42f - mean[2] * sz * scale; }
-        weaponVerts_.push_back({x, y, z, mesh.vertices[k].uv[0], mesh.vertices[k].uv[1], 1, 1, 1});
+    const float scale = 0.3f / extent;
+    const std::array<float, 3> centre{(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
+    for (const auto& v : mesh.vertices) {
+        const float x = (v.pos[0] - centre[0]) * scale + 0.2f;
+        const float y = -(v.pos[1] - centre[1]) * scale - 0.2f;
+        const float z = -(v.pos[2] - centre[2]) * scale + 0.45f;
+        weaponVerts_.push_back({x, y, z, v.uv[0], v.uv[1], 1, 1, 1});
     }
     std::uint32_t maxMaterial = 0;
     auto addStrip = [&](std::uint32_t start, std::uint32_t count, std::uint32_t base, std::uint32_t material) {
@@ -413,7 +411,9 @@ void AssetBrowser::loadViewWeapon() {
 }
 
 void AssetBrowser::queueViewWeapon() {
-    if (weaponTris_.empty() || gamePlayer_.dead()) return;
+    // Only while holding a Lawgiver with rounds: fists have no model yet.
+    if (!showWeapon_ || weaponTris_.empty() || gamePlayer_.dead() || gamePlayer_.punching()) return;
+    if (fs::toLower(gamePlayer_.weapon).find("lawgiver") == std::string::npos) return;
     // Recoil: back and up for a moment after each shot.
     const float back = weaponKick_ * 0.06f, up = weaponKick_ * 0.015f;
     for (std::size_t t = 0; t < weaponTris_.size(); ++t) {
@@ -430,10 +430,42 @@ void AssetBrowser::queueViewWeapon() {
     }
 }
 
+// Dropped guns: a small gold box each, turning, until picked up (ours: the
+// original's pickup models are not mapped yet).
+void AssetBrowser::queuePickups() {
+    const float cy = std::cos(camYaw_), sy = std::sin(camYaw_), cp = std::cos(camPitch_), sp = std::sin(camPitch_);
+    const float spin = static_cast<float>(SDL_GetTicks()) * 0.002f;
+    auto toView = [&](float x, float y, float z) {
+        x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
+        const float rx = x * cy - z * sy, rz = x * sy + z * cy;
+        return std::array<float, 3>{rx, y * cp - rz * sp, y * sp + rz * cp};
+    };
+    static constexpr int kFaces[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 3, 7}, {1, 5, 6, 2}, {3, 2, 6, 7}, {4, 5, 1, 0}};
+    for (const auto& p : pickups_) {
+        if (p.taken) continue;
+        std::array<std::array<float, 3>, 8> c;
+        const float hx = 0.25f, hy = 0.08f, hz = 0.1f, cs = std::cos(spin), sn = std::sin(spin);
+        for (int k = 0; k < 8; ++k) {
+            const float x = (k & 1) == ((k >> 1) & 1) ? -hx : hx, y = (k & 2) ? hy : -hy, z = (k & 4) ? hz : -hz;
+            c[static_cast<std::size_t>(k)] = toView(p.position[0] + x * cs - z * sn, p.position[1] + 0.3f + y, p.position[2] + x * sn + z * cs);
+        }
+        for (int f = 0; f < 6; ++f) {
+            const float shade = 0.6f + 0.08f * static_cast<float>(f);
+            render::Vertex v[4];
+            for (int k = 0; k < 4; ++k) {
+                const auto& q = c[static_cast<std::size_t>(kFaces[f][k])];
+                v[k] = {q[0], q[1], q[2], 0, 0, 1.0f * shade, 0.8f * shade, 0.2f * shade};
+            }
+            rasterizer_.draw(v[0], v[1], v[2], nullptr);
+            rasterizer_.draw(v[0], v[2], v[3], nullptr);
+        }
+    }
+}
+
 void AssetBrowser::respawnPlayer() {
     walk_ = false;
     toggleWalk();
-    gamePlayer_ = {};
+    gamePlayer_ = {}; // back to fists: what you carried is lost
     gameMessage_ = "Back on duty";
     gameMessageTime_ = 2;
 }
@@ -469,7 +501,12 @@ void AssetBrowser::stepGame(float dt) {
     if (fire && !wasDead) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
         const int before = gamePlayer_.ammo;
-        rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
+        const bool punch = gamePlayer_.punching();
+        const auto hit = rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
+        if (punch && hit.actor) {
+            gameMessage_ = "Punch!";
+            gameMessageTime_ = 0.4f;
+        }
         if (gamePlayer_.ammo < before) {
             weaponKick_ = 1;
             muzzleFlash_ = 0.05f;
@@ -482,6 +519,23 @@ void AssetBrowser::stepGame(float dt) {
         gameMessageTime_ = 2;
     }
     (void)stepEv;
+    // Armed perps who are down or cuffed drop their guns; walking over one
+    // picks it up.
+    actorDropped_.resize(actors_.size(), false);
+    for (std::size_t i = 0; i < actors_.size(); ++i)
+        if (!actors_[i].alive() && !actorDropped_[i]) {
+            actorDropped_[i] = true;
+            rules_.dropWeapon(actors_[i], pickups_);
+        }
+    if (!gamePlayer_.dead()) {
+        const std::string had = gamePlayer_.weapon;
+        const int reserve = gamePlayer_.reserve;
+        if (rules_.collect(pickups_, gamePlayer_, player_.position) > 0) {
+            gameMessage_ = had.empty() || had != gamePlayer_.weapon ? "Picked up a " + gamePlayer_.weapon
+                                                                    : std::format("+{} rounds", gamePlayer_.reserve - reserve);
+            gameMessageTime_ = 2;
+        }
+    }
     if (!wasDead && gamePlayer_.dead()) {
         gameMessage_ = "You are dead. Jump or Fire to return to duty.";
         gameMessageTime_ = 1e9f;
@@ -493,6 +547,10 @@ void AssetBrowser::stepGame(float dt) {
 }
 
 void AssetBrowser::drawGameHud(float w, float h) {
+    auto upper = [](std::string s) {
+        for (auto& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return s;
+    };
     const float cx = w / 2, cy = h / 2;
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     if (gamePlayer_.hurtFlash > 0 || gamePlayer_.dead()) {
@@ -527,7 +585,9 @@ void AssetBrowser::drawGameHud(float w, float h) {
     SDL_SetRenderScale(renderer_, 2, 2);
     SDL_SetRenderDrawColor(renderer_, 240, 240, 240, 255);
     SDL_RenderDebugText(renderer_, 10, (by - 22) / 2, std::format("HEALTH {:.0f}", gamePlayer_.health).c_str());
-    const auto ammo = gamePlayer_.reloadTimer > 0 ? std::string("RELOADING") : std::format("LAWGIVER {:2} / {}", gamePlayer_.ammo, gamePlayer_.reserve);
+    std::string ammo = "FISTS";
+    if (gamePlayer_.reloadTimer > 0) ammo = "RELOADING";
+    else if (!gamePlayer_.punching()) ammo = std::format("{} {:2} / {}", upper(gamePlayer_.weapon), gamePlayer_.ammo, gamePlayer_.reserve);
     SDL_RenderDebugText(renderer_, (w - 20) / 2 - static_cast<float>(ammo.size()) * 8, (by - 2) / 2, ammo.c_str());
     std::size_t alive = 0;
     for (const auto& a : actors_) alive += a.alive() && a.hostile() ? 1 : 0;
