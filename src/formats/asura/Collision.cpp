@@ -1,7 +1,10 @@
 #include "formats/asura/Collision.hpp"
 
 #include "core/BinaryReader.hpp"
+#include "formats/asura/Resources.hpp"
 
+#include <algorithm>
+#include <array>
 #include <format>
 #include <string>
 #include <utility>
@@ -24,82 +27,91 @@ CollisionMesh readCollisionBody(BinaryReader& r) {
     const std::size_t end = r.tell() + size;
     CollisionMesh m;
     m.unknown = r.u32();
-    const std::uint32_t vertexCount = r.u32();
-    const std::uint32_t polyCount = r.u32();
-    const std::uint32_t hasExtra = r.u32();
-    const std::uint32_t boundsCount = r.u32();
-    if (hasExtra > 1) throw ParseError(std::format("collision body: hasExtra is {}", hasExtra));
-    const std::uint64_t expect = 20 + 32ull * boundsCount + 12ull * vertexCount + 10ull * polyCount + (hasExtra ? 2ull * polyCount : 0);
-    if (expect != size)
-        throw ParseError(std::format("collision body: size {} but {} vertices / {} polygons / {} bounds need {}", size, vertexCount, polyCount, boundsCount, expect));
+    const std::uint64_t nv = r.u32();
+    const std::uint64_t np = r.u32();
+    m.field4 = r.u32();
+    m.field5 = r.u32();
+    const std::uint64_t f4 = m.field4, f5 = m.field5;
+    // A u32 of 0xFFFF0000 here is the bounds record's {0, 0xFFFF} pair.
+    const bool hasPair = r.remaining() >= 4 && (r.u32() == 0xFFFF0000u);
+    r.seek(end - size + 20);
+    const std::uint64_t base = 20 + 12 * nv + 8 * np;
+    const bool fit0 = base + 32 + 2 * np * (f4 + f5) == size && f4 + f5 <= 16;
+    const bool fit1 = base + 28 + 12 * f4 + 2 * np * f5 == size && f5 <= 16;
+    const bool fit2 = base + 32 + 12 * f4 + 2 * np * f5 == size && f5 <= 16;
+    if (fit0 && hasPair) m.layout = 0;
+    else if (fit1 && !hasPair) m.layout = 1;
+    else if (fit2 && hasPair) m.layout = 2;
+    else if (fit0) m.layout = 0;
+    else if (fit1) m.layout = 1;
+    else
+        throw ParseError(std::format("collision body: size {} fits no layout ({} vertices, {} polygons, fields {} / {}, unknown {}, "
+                                     "bounds pair {})",
+                                     size, nv, np, m.field4, m.field5, m.unknown, hasPair ? "yes" : "no"));
 
-    m.bounds.resize(boundsCount);
-    for (auto& b : m.bounds) {
-        b.a = r.u16();
-        b.b = r.u16();
-        for (auto& f : b.minMax) f = r.f32();
-        b.radius = r.f32();
+    CollisionBounds bounds;
+    if (m.layout != 1) {
+        bounds.a = r.u16();
+        bounds.b = r.u16();
     }
-    m.vertices.resize(vertexCount);
+    for (auto& f : bounds.minMax) f = r.f32();
+    bounds.radius = r.f32();
+    m.bounds.push_back(bounds);
+    m.vertices.resize(nv);
     for (auto& v : m.vertices) for (auto& f : v) f = r.f32();
-    m.polygons.resize(polyCount);
+    m.polygons.resize(np);
+    std::vector<std::uint16_t> polyMaterial;
     for (auto& p : m.polygons) {
         for (auto& i : p) i = r.u16();
-        for (int k = 0; k < 4; ++k) {
+        if (m.layout == 1) {
+            polyMaterial.push_back(p[3]);
+            p[3] = 0xFFFF;
+        }
+        for (std::size_t k = 0; k < 4; ++k) {
             if (k == 3 && p[3] == 0xFFFF) break;
-            if (p[static_cast<std::size_t>(k)] >= vertexCount)
-                throw ParseError(std::format("collision body: index {} out of range ({} vertices)", p[static_cast<std::size_t>(k)], vertexCount));
+            if (p[k] >= nv) throw ParseError(std::format("collision body: index {} out of range ({} vertices)", p[k], nv));
         }
     }
-    m.materials.resize(polyCount);
-    for (auto& v : m.materials) v = r.u16();
-    if (hasExtra) {
-        m.extra.resize(polyCount);
-        for (auto& v : m.extra) v = r.u16();
+    const std::uint64_t arrays = m.layout == 0 ? f4 + f5 : f5;
+    if (m.layout != 0) {
+        m.normals.resize(f4);
+        for (auto& v : m.normals) for (auto& f : v) f = r.f32();
     }
+    // The first array is taken as the material (layout 1 has it in the polygons); the rest as "extra".
+    if (m.layout == 1) {
+        m.materials = std::move(polyMaterial);
+        m.extraArrays = static_cast<std::uint32_t>(arrays);
+    } else {
+        m.materials.resize(arrays ? np : 0);
+        for (auto& v : m.materials) v = r.u16();
+        m.extraArrays = arrays > 1 ? static_cast<std::uint32_t>(arrays - 1) : 0;
+    }
+    m.extra.resize(np * m.extraArrays);
+    for (auto& v : m.extra) v = r.u16();
     if (r.tell() != end) throw ParseError("collision body: internal size mismatch");
     return m;
 }
-
-namespace {
-
-bool printableStringAt(const BinaryReader& r, std::span<const std::byte> data) {
-    std::size_t p = r.tell(), n = 0;
-    while (p < data.size() && data[p] != std::byte{0}) {
-        const auto c = std::to_integer<unsigned>(data[p]);
-        if (c < 0x20 || c >= 0x7F) return false;
-        ++p;
-        ++n;
-    }
-    return p < data.size() && n >= 2;
-}
-
-void readObjectTail(BinaryReader& r, EmodObject& o) {
-    for (auto& f : o.pivot) f = r.f32();
-    for (auto& f : o.fields) f = r.u32();
-    o.mesh = readCollisionBody(r);
-}
-
-} // namespace
 
 Emod decodeEMOD(std::span<const std::byte> payload) {
     BinaryReader r(payload);
     Emod e;
     const std::uint32_t count = r.u32();
     if (count > payload.size() / 16) throw ParseError(std::format("EMOD: implausible object count {}", count));
+    e.levelName = r.cString(4);
     e.objects.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
+        const std::size_t start = r.tell();
         EmodObject o;
-        o.name = r.cString(4);
-        const std::size_t afterName = r.tell();
         try {
-            readObjectTail(r, o);
-        } catch (const ParseError&) {
-            // A second name (seen once, on the first object of ar_01).
-            r.seek(afterName);
-            if (!printableStringAt(r, payload)) throw;
-            o.extraName = r.cString(4);
-            readObjectTail(r, o);
+            o.name = r.cString(4);
+            for (auto& f : o.pivot) f = r.f32();
+            for (auto& f : o.fields) f = r.u32();
+            o.mesh = readCollisionBody(r);
+        } catch (const ParseError& err) {
+            const auto from = start >= 32 ? start - 32 : 0;
+            throw ParseError(std::format("EMOD object {} of {} ('{}') at 0x{:X}: {}\n      32 bytes before: {}\n      object: {}", i,
+                                         count, o.name, start, err.what(), hexPreview(payload.subspan(from, start - from), 32),
+                                         hexPreview(payload.subspan(start), 160)));
         }
         e.objects.push_back(std::move(o));
     }
@@ -117,9 +129,14 @@ Shape decodeSHAP(std::span<const std::byte> payload) {
     const std::uint32_t polyCount = r.u32();
     s.fields[2] = r.u32();
     s.fields[3] = r.u32();
-    const std::uint64_t expect = 28 + 32 + 12ull * vertexCount + 8ull * polyCount + 260;
+    const std::uint32_t materialArrays = s.fields[2], extraArrays = s.fields[3];
+    if (materialArrays > 1 || extraArrays > 1)
+        throw ParseError(std::format("SHAP: flags {} / {} not 0 or 1", materialArrays, extraArrays));
+    const std::uint64_t tail = (s.fields[0] & 4u) ? 4 : 0;
+    const std::uint64_t expect = 28 + 32 + 12ull * vertexCount + 8ull * polyCount + 2ull * polyCount * (materialArrays + extraArrays) + tail + 260;
     if (expect != payload.size())
-        throw ParseError(std::format("SHAP: {} vertices / {} polygons need {} bytes, chunk has {}", vertexCount, polyCount, expect, payload.size()));
+        throw ParseError(std::format("SHAP: {} vertices / {} polygons / flags {},{},{} need {} bytes, chunk has {}", vertexCount,
+                                     polyCount, s.fields[0], materialArrays, extraArrays, expect, payload.size()));
     CollisionBounds b;
     b.a = r.u16();
     b.b = r.u16();
@@ -135,6 +152,12 @@ Shape decodeSHAP(std::span<const std::byte> payload) {
             if (!(k == 3 && p[3] == 0xFFFF) && p[k] >= vertexCount)
                 throw ParseError(std::format("SHAP: index {} out of range ({} vertices)", p[k], vertexCount));
     }
+    s.mesh.materials.resize(std::size_t{polyCount} * materialArrays);
+    for (auto& v : s.mesh.materials) v = r.u16();
+    s.mesh.extraArrays = extraArrays;
+    s.mesh.extra.resize(std::size_t{polyCount} * extraArrays);
+    for (auto& v : s.mesh.extra) v = r.u16();
+    if (tail) s.tail = r.u32();
     s.sourcePath = r.fixedString(260);
     return s;
 }

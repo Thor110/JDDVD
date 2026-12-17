@@ -8,6 +8,8 @@
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/Cmp.hpp"
 #include "formats/asura/Collision.hpp"
+#include "formats/asura/LevelMesh.hpp"
+#include "formats/asura/Skeleton.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -451,7 +453,7 @@ void putCollisionBody(Builder& b, bool extra) {
 void testEmod() {
     Builder e;
     e.u32(2);
-    e.raw(std::string("Lead\0\0\0\0", 8));          // first object carries a second name
+    e.raw(std::string("Lead\0\0\0\0", 8));          // level name
     e.raw(std::string("Cylinder18\0\0", 12));
     putF(e, 1); putF(e, 2); putF(e, 3); e.u32(0); e.u32(1); e.u32(0);
     putCollisionBody(e, false);
@@ -460,8 +462,8 @@ void testEmod() {
     putCollisionBody(e, true);
     auto emod = asura::decodeEMOD(e.out);
     CHECK(emod.objects.size() == 2);
-    CHECK(emod.objects[0].name == "Lead" && emod.objects[0].extraName == "Cylinder18");
-    CHECK(emod.objects[1].name == "fallB_04" && emod.objects[1].extraName.empty() && emod.objects[1].pivot[2] == 6.0f);
+    CHECK(emod.levelName == "Lead" && emod.objects[0].name == "Cylinder18");
+    CHECK(emod.objects[1].name == "fallB_04" && emod.objects[1].pivot[2] == 6.0f);
     CHECK(emod.objects[1].mesh.extra.size() == 2 && emod.objects[1].mesh.extra[1] == 8);
     CHECK(emod.objects[0].mesh.triangles().size() == 3); // quad -> 2, triangle -> 1
     CHECK(emod.objects[0].mesh.bounds.size() == 1 && emod.objects[0].mesh.bounds[0].b == 0xFFFF);
@@ -480,11 +482,112 @@ void testEmod() {
     CHECK(shape.meshHash == 0x00E9B1B5u && shape.sourcePath == "objects/weapons/lawgiver_shell.asr");
     CHECK(shape.mesh.vertices.size() == 3 && shape.mesh.triangles().size() == 1);
 
+    // SHAP with flags 7 (u32 tail), materials and extra arrays.
+    Builder sh2;
+    sh2.u32(0x1234u); sh2.u32(7); sh2.u32(3); sh2.u32(3); sh2.u32(1); sh2.u32(1); sh2.u32(1);
+    putU16(sh2, 0); putU16(sh2, 0xFFFF);
+    for (int k = 0; k < 7; ++k) putF(sh2, 1.0f);
+    for (int k = 0; k < 9; ++k) putF(sh2, static_cast<float>(k));
+    for (int i : {0, 1, 2, 0xFFFF}) putU16(sh2, static_cast<std::uint16_t>(i));
+    putU16(sh2, 5); putU16(sh2, 6); sh2.u32(42);
+    sh2.raw(path);
+    auto shape2 = asura::decodeSHAP(sh2.out);
+    CHECK(shape2.mesh.materials.size() == 1 && shape2.mesh.materials[0] == 5 && shape2.mesh.extra[0] == 6);
+    CHECK(shape2.tail == 42 && shape2.sourcePath == "objects/weapons/lawgiver_shell.asr");
+
     Builder bad = e;
     bad.out.push_back(std::byte{0});
     bool threw = false;
     try { (void)asura::decodeEMOD(bad.out); } catch (const ParseError&) { threw = true; }
     CHECK(threw);
+}
+
+void testLevelMesh() {
+    // Two objects; object 0 has 2 parts (strips joined by 2 indices), object 1 has 1.
+    Builder b;
+    b.u32(2); b.u32(3); b.u32(2);
+    b.u32(2); b.u32(0); b.u32(0);   // group: 2 parts from 0, object 0
+    b.u32(1); b.u32(2); b.u32(1);   // group: 1 part from 2, object 1
+    b.u32(3); b.u32(0); b.u32(4); b.u32(0); b.u32(3);  // part: 3 indices at 0, material 4, vertices 0..2
+    b.u32(3); b.u32(5); b.u32(7); b.u32(3); b.u32(3);  // part: 3 indices at 5, material 7, vertices 3..5
+    b.u32(3); b.u32(0); b.u32(1); b.u32(0); b.u32(3);  // object 1
+    auto vertex = [&](float x, float y) {
+        putF(b, x); putF(b, y); putF(b, 0); putF(b, 0); putF(b, 0); putF(b, 1); b.u32(0xFF8040C0u); putF(b, x); putF(b, y);
+    };
+    b.u32(6); b.u32(10);
+    vertex(0, 0); vertex(1, 0); vertex(0, 1); vertex(2, 0); vertex(3, 0); vertex(2, 1);
+    for (int i : {0, 1, 2, 2, 3, 3, 4, 5, 5, 5}) putU16(b, static_cast<std::uint16_t>(i));
+    b.u32(3); b.u32(3);
+    vertex(0, 0); vertex(1, 0); vertex(0, 1);
+    for (int i : {0, 1, 2}) putU16(b, static_cast<std::uint16_t>(i));
+    putU16(b, 0); // odd index count: padded to 4 bytes
+    auto m = asura::decodeLevelMesh(b.out);
+    CHECK(m.objects.size() == 2 && m.maxMaterial == 7);
+    auto t0 = m.objects[0].triangles();
+    CHECK(t0.size() == 2 && t0[0].material == 4 && t0[1].material == 7 && t0[1].v[2] == 5);
+    CHECK(m.objects[0].vertices[1].colour == 0xFF8040C0u && m.objects[0].vertices[4].uv[0] == 3.0f);
+    CHECK(m.objects[1].triangles().size() == 1 && m.objects[1].paddedIndices);
+}
+
+void testSkeleton() {
+    auto build = [](bool withShapes) {
+        Builder b;
+        b.u32(0); b.u32(2);
+        b.raw(std::string("Rig\0", 4));
+        b.u32(0); b.u32(0);                                        // parents
+        for (int k = 0; k < 2; ++k) { putF(b, 0); putF(b, static_cast<float>(k)); putF(b, 0); putF(b, 0); putF(b, 0); putF(b, 0); putF(b, 1); }
+        b.raw(std::string("Pelvis\0\0", 8));
+        if (withShapes) putCollisionBody(b, false);
+        b.raw(std::string("Head\0\0\0\0", 8));
+        if (withShapes) putCollisionBody(b, true);
+        return b;
+    };
+    auto v2 = asura::decodeHSKN(2, build(false).out);
+    CHECK(v2.name == "Rig" && v2.bones.size() == 2 && v2.bones[1].name == "Head" && v2.bones[1].pos[1] == 1.0f && !v2.bones[0].shape);
+    auto v3 = asura::decodeHSKN(3, build(true).out);
+    CHECK(v3.bones[1].shape && v3.bones[1].shape->extraArrays == 1);
+    // The tail is chosen by fit: a v2 chunk with bodies still decodes.
+    auto v2b = asura::decodeHSKN(2, build(true).out);
+    CHECK(v2b.bodies && !v3.skin.size());
+    bool threw = false;
+    Builder bad = build(false);
+    bad.u32(0);
+    try { (void)asura::decodeHSKN(2, bad.out); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+
+    // Skin records: count in the first u32, then 2 vec3, 24 junk bytes, 72-byte records.
+    Builder k;
+    k.u32(2); k.u32(2);
+    k.raw(std::string("Coat\0\0\0\0", 8));
+    for (int i = 0; i < 6; ++i) putF(k, 0.5f);
+    k.raw(std::string(24, 'x'));
+    for (int rec = 0; rec < 2; ++rec) {
+        putU16(k, 1); putU16(k, 0); putU16(k, 0x3A34); putU16(k, 0x3538);
+        putF(k, 2.0f / 3); putF(k, 1.0f / 3); putF(k, -1); putF(k, -1);
+        for (int i = 0; i < 6; ++i) putF(k, 0.1f);
+        for (int i = 0; i < 12; ++i) putU16(k, static_cast<std::uint16_t>(i));
+    }
+    k.u32(0); k.u32(0);
+    for (int b2 = 0; b2 < 2; ++b2) { for (int i = 0; i < 6; ++i) putF(k, 0); putF(k, 1); }
+    k.raw(std::string("Root\0\0\0\0Hip\0", 12));
+    auto sk = asura::decodeHSKN(4, k.out);
+    CHECK(sk.skin.size() == 2 && sk.skin[1].bone[0] == 1 && sk.bones[1].name == "Hip" && !sk.bodies);
+}
+
+void testCollisionLayoutV3() {
+    // HSKN v3 body: no bounds pair, polygons {a, b, c, material}, then nVec vec3.
+    Builder b;
+    const std::uint32_t nv = 3, np = 1, nVec = 2;
+    b.u32(20 + 28 + 12 * nv + 8 * np + 12 * nVec);
+    b.u32(0); b.u32(nv); b.u32(np); b.u32(nVec); b.u32(0);
+    for (float f : {-1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.7f}) putF(b, f);
+    for (int i = 0; i < 9; ++i) putF(b, static_cast<float>(i % 2));
+    for (int i : {0, 1, 2, 5}) putU16(b, static_cast<std::uint16_t>(i));
+    for (int i = 0; i < 6; ++i) putF(b, 0.5f);
+    BinaryReader r(b.out);
+    auto m = asura::readCollisionBody(r);
+    CHECK(m.layout == 1 && m.normals.size() == 2 && m.materials.size() == 1 && m.materials[0] == 5);
+    CHECK(m.triangles().size() == 1 && r.remaining() == 0);
 }
 
 void testCmpRoundTrip() {
@@ -555,6 +658,9 @@ int main() {
         {"CmpRoundTrip", testCmpRoundTrip},
         {"MultiMesh", testMultiMesh},
         {"Emod", testEmod},
+        {"LevelMesh", testLevelMesh},
+        {"Skeleton", testSkeleton},
+        {"CollisionLayoutV3", testCollisionLayoutV3},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

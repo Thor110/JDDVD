@@ -22,11 +22,13 @@ Early groundwork. What works today:
 | Resource index for every embedded resource (textures, sounds, speech, meshes) | done, confirmed on game data |
 | In-engine browser for your textures, sounds, models and level structure (`jddvd --browse`) | done |
 | Decoders for texture lists, materials, bone bounds and fonts (TEXT, TXFL, MTRL, HSBB, FONT) | done, confirmed on game data |
-| Mesh decoding (skinned, rigid and multi-part), with OBJ export | done; rigid confirmed on game data, the rest pending |
-| Level structure (EMOD) and collision hulls (SHAP), with OBJ export | done, full-data check pending |
-| AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, matches the real header; full-file check pending |
+| Mesh decoding (skinned, rigid and multi-part), with OBJ export | done, confirmed on game data |
+| Textured level mesh (Env) in the browser, with a fly camera | done, confirmed 38/38 on game data and by eye |
+| Level structure (EMOD) and collision hulls (SHAP), with OBJ export | done, confirmed on game data (38/38, 811/811) |
+| AsuraCmp (Huffman) decompression for `envs/Epilogue.pc` | done, confirmed on game data |
 | Fixed 60 Hz simulation with latched input (so a key press can't be lost) | done, placeholder test scene |
-| Textured level mesh, skeletons, animation, music (Bink), scripting, gameplay | not started |
+| Skeleton decoding (HSKN), including skin records | 72/469 confirmed; the rest pending a check |
+| Animation, music (Bink), scripting, gameplay | not started |
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
 has been confirmed against the GOG release. Most chunk types are still being
@@ -101,8 +103,14 @@ timing code (A/D move, Space jump). Other modes:
   top shows which one is active. Left/Right step, Up/Down move by 10,
   PgUp/PgDn by 100. Space plays a sound. In model and level modes, T toggles
   the texture, V flips texture V, Y switches the up axis, R toggles spinning,
-  W/A/S/D turn the view and +/- zoom. Levels show the untextured structure
-  (EMOD), one colour per object. Esc quits.
+  W/A/S/D turn the view and +/- zoom. Levels show the textured level mesh
+  with its baked lighting; E switches to the untextured structure (EMOD, one
+  colour per object) and M tries the level's next texture list. B cycles the
+  lighting (off, as stored, doubled). G switches to a fly camera: W/S/A/D
+  move, Space/C up and down, I/J/K/L look, Shift for speed; G again returns
+  to orbiting. Esc quits.
+- `--keys <keys>` presses those keys once at start, e.g.
+  `jddvd --browse levels --keys g --screenshot fly.bmp`.
 - `--screenshot <file.bmp>` saves the 10th frame and quits, so you can send a
   picture of what you see (e.g. `jddvd --browse levels --screenshot l.bmp`).
 - `--view <file.dds|file.tga>` shows a single image.

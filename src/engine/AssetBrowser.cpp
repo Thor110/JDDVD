@@ -1,6 +1,7 @@
 #include "engine/AssetBrowser.hpp"
 
 #include "core/FileSystem.hpp"
+#include "formats/asura/Chunks.hpp"
 
 #include <utility>
 #include <algorithm>
@@ -66,6 +67,12 @@ void AssetBrowser::clearLoaded() {
     if (modelTexture_) { SDL_DestroyTexture(modelTexture_); modelTexture_ = nullptr; }
     mesh_.reset();
     level_.reset();
+    levelMesh_.reset();
+    clearMaterialTextures();
+    vertexColours_.clear();
+    triangleMaterials_.clear();
+    textLists_.clear();
+    levelInfo_.clear();
     positions_.clear();
     uvs_.clear();
     triangles_.clear();
@@ -104,23 +111,7 @@ void AssetBrowser::loadCurrent() {
             return;
         }
         if (mode_ == Mode::Levels) {
-            level_ = asura::decodeEMOD(*data);
-            std::size_t objectIndex = 0;
-            for (const auto& o : level_->objects) {
-                const auto base = static_cast<std::uint32_t>(positions_.size());
-                positions_.insert(positions_.end(), o.mesh.vertices.begin(), o.mesh.vertices.end());
-                // A stable colour per object, from its name.
-                const auto h = static_cast<std::uint32_t>(std::hash<std::string>{}(o.name) ^ (objectIndex++ * 0x9E3779B9u));
-                const SDL_FColor col{0.35f + 0.5f * static_cast<float>(h & 0xFF) / 255.0f,
-                                     0.35f + 0.5f * static_cast<float>((h >> 8) & 0xFF) / 255.0f,
-                                     0.35f + 0.5f * static_cast<float>((h >> 16) & 0xFF) / 255.0f, 1.0f};
-                for (const auto& t : o.mesh.triangles()) {
-                    triangles_.push_back({t[0] + base, t[1] + base, t[2] + base});
-                    triangleColors_.push_back(col);
-                }
-            }
-            uvs_.assign(positions_.size(), {0.0f, 0.0f});
-            frameGeometry();
+            loadLevel(*e);
             return;
         }
         mesh_ = asura::decodeMesh(e->id, *data);
@@ -144,6 +135,107 @@ void AssetBrowser::loadCurrent() {
     }
 }
 
+void AssetBrowser::clearMaterialTextures() {
+    for (auto* t : materialTextures_)
+        if (t) SDL_DestroyTexture(t);
+    materialTextures_.clear();
+}
+
+void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
+    textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
+    const auto envs = index_.chunksIn(emodEntry.container, "Env");
+    std::string envError;
+    if (!showStructure_ && !envs.empty()) {
+        try {
+            if (auto data = asura::ResourceIndex::readData(*envs.front())) levelMesh_ = asura::decodeLevelMesh(*data);
+        } catch (const std::exception& ex) {
+            envError = ex.what();
+        }
+    }
+    if (levelMesh_) {
+        for (const auto& o : levelMesh_->objects) {
+            const auto base = static_cast<std::uint32_t>(positions_.size());
+            for (const auto& v : o.vertices) {
+                positions_.push_back(v.pos);
+                uvs_.push_back(v.uv);
+                const auto c = v.colour; // bytes B, G, R, A
+                vertexColours_.push_back(SDL_FColor{static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f,
+                                                    static_cast<float>(c & 0xFF) / 255.0f, 1.0f});
+            }
+            for (const auto& t : o.triangles()) {
+                triangles_.push_back({t.v[0] + base, t.v[1] + base, t.v[2] + base});
+                triangleMaterials_.push_back(t.material);
+            }
+        }
+        loadMaterialTextures();
+        frameGeometry();
+        return;
+    }
+    auto data = asura::ResourceIndex::readData(emodEntry);
+    if (!data) { status_ = "read failed"; return; }
+    level_ = asura::decodeEMOD(*data);
+    std::size_t objectIndex = 0;
+    for (const auto& o : level_->objects) {
+        const auto base = static_cast<std::uint32_t>(positions_.size());
+        // EMOD vertices are relative to the object's pivot (Env = EMOD + pivot, report 5).
+        for (const auto& v : o.mesh.vertices) positions_.push_back({v[0] + o.pivot[0], v[1] + o.pivot[1], v[2] + o.pivot[2]});
+        // A stable colour per object, from its name.
+        const auto h = static_cast<std::uint32_t>(std::hash<std::string>{}(o.name) ^ (objectIndex++ * 0x9E3779B9u));
+        const SDL_FColor col{0.35f + 0.5f * static_cast<float>(h & 0xFF) / 255.0f,
+                             0.35f + 0.5f * static_cast<float>((h >> 8) & 0xFF) / 255.0f,
+                             0.35f + 0.5f * static_cast<float>((h >> 16) & 0xFF) / 255.0f, 1.0f};
+        for (const auto& t : o.mesh.triangles()) {
+            triangles_.push_back({t[0] + base, t[1] + base, t[2] + base});
+            triangleColors_.push_back(col);
+        }
+    }
+    uvs_.assign(positions_.size(), {0.0f, 0.0f});
+    if (!envError.empty()) status_ = "Env (textured mesh) failed, showing structure: " + envError;
+    frameGeometry();
+}
+
+// Material index -> texture: the material indexes the level's longest TEXT
+// list (to be confirmed visually); M cycles through the other lists.
+void AssetBrowser::loadMaterialTextures() {
+    clearMaterialTextures();
+    if (!levelMesh_ || textLists_.empty()) { levelInfo_ = "no TEXT list in this level"; return; }
+    std::vector<std::vector<std::string>> lists;
+    for (const auto* t : textLists_) {
+        std::vector<std::string> names;
+        if (auto data = asura::ResourceIndex::readData(*t)) {
+            asura::Chunk c;
+            c.tag = {'T', 'E', 'X', 'T'};
+            c.version = t->chunkVersion;
+            c.payload = *data;
+            try { names = asura::decodeTEXT(c).names; } catch (const std::exception&) {}
+        }
+        lists.push_back(std::move(names));
+    }
+    if (textChoiceAuto_) {
+        // Each level has one long list among many one-name lists (report 5):
+        // take the longest.
+        textChoice_ = 0;
+        for (std::size_t i = 1; i < lists.size(); ++i)
+            if (lists[i].size() > lists[textChoice_].size()) textChoice_ = i;
+    }
+    textChoice_ %= lists.size();
+    const auto& names = lists[textChoice_];
+    std::size_t found = 0;
+    materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
+    for (std::size_t m = 0; m < materialTextures_.size() && m < names.size(); ++m) {
+        const auto* e = index_.find(names[m]);
+        if (!e) continue;
+        if (auto data = asura::ResourceIndex::readData(*e)) {
+            try {
+                materialTextures_[m] = uploadTexture(image::decodeAuto(*data));
+                ++found;
+            } catch (const std::exception&) {}
+        }
+    }
+    levelInfo_ = std::format("TEXT list {}/{} ({} names{}): {} of {} materials textured", textChoice_ + 1, lists.size(), names.size(),
+                             textChoiceAuto_ ? ", longest" : "", found, materialTextures_.size());
+}
+
 void AssetBrowser::frameGeometry() {
     std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
     for (const auto& p : positions_)
@@ -157,6 +249,38 @@ void AssetBrowser::frameGeometry() {
         radius_ = std::max(radius_, (hi[i] - lo[i]) / 2);
     }
     zoom_ = 1.0f;
+    camPos_ = center_;
+    camYaw_ = 0.0f;
+    camPitch_ = 0.0f;
+    if (mode_ == Mode::Levels) pitch_ = -0.8f;
+}
+
+// Free-fly camera: W/S forward/back, A/D strafe, Space/C up/down, arrow-free
+// look on I/K/J/L, Shift for speed. Movement uses held keys, scaled by frame time.
+void AssetBrowser::updateFlyCamera() {
+    const Uint64 now = SDL_GetTicks();
+    const float dt = lastFrameTicks_ ? std::min(0.1f, static_cast<float>(now - lastFrameTicks_) / 1000.0f) : 0.0f;
+    lastFrameTicks_ = now;
+    if (!fly_) return;
+    const bool* k = SDL_GetKeyboardState(nullptr);
+    const float speed = radius_ * 0.25f * (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] ? 4.0f : 1.0f) * dt;
+    const float turn = 1.6f * dt;
+    if (k[SDL_SCANCODE_J]) camYaw_ -= turn;
+    if (k[SDL_SCANCODE_L]) camYaw_ += turn;
+    if (k[SDL_SCANCODE_I]) camPitch_ = std::min(camPitch_ + turn, 1.5f);
+    if (k[SDL_SCANCODE_K]) camPitch_ = std::max(camPitch_ - turn, -1.5f);
+    const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
+    const float rx = std::cos(camYaw_), rz = -std::sin(camYaw_);
+    auto move = [&](float ax, float ay, float az) {
+        // camPos_ is in display space (after the up-axis swap).
+        camPos_[0] += ax * speed; camPos_[1] += ay * speed; camPos_[2] += az * speed;
+    };
+    if (k[SDL_SCANCODE_W]) move(fx, fy, fz);
+    if (k[SDL_SCANCODE_S]) move(-fx, -fy, -fz);
+    if (k[SDL_SCANCODE_D]) move(rx, 0, rz);
+    if (k[SDL_SCANCODE_A]) move(-rx, 0, -rz);
+    if (k[SDL_SCANCODE_SPACE]) move(0, 1, 0);
+    if (k[SDL_SCANCODE_C]) move(0, -1, 0);
 }
 
 void AssetBrowser::playCurrent() {
@@ -209,12 +333,33 @@ void AssetBrowser::handleKey(SDL_Keycode key) {
         case SDLK_4: setMode(Mode::Levels); break;
         case SDLK_EQUALS: case SDLK_KP_PLUS: zoom_ = std::min(zoom_ * 1.25f, 64.0f); break;
         case SDLK_MINUS: case SDLK_KP_MINUS: zoom_ = std::max(zoom_ / 1.25f, 0.05f); break;
-        case SDLK_W: pitch_ = std::max(pitch_ - 0.1f, -1.55f); break;
-        case SDLK_S: pitch_ = std::min(pitch_ + 0.1f, 1.55f); break;
-        case SDLK_A: yaw_ -= 0.1f; break;
-        case SDLK_D: yaw_ += 0.1f; break;
-        case SDLK_SPACE: playCurrent(); break;
+        case SDLK_W: if (!fly_) pitch_ = std::max(pitch_ - 0.1f, -1.55f); break;
+        case SDLK_S: if (!fly_) pitch_ = std::min(pitch_ + 0.1f, 1.55f); break;
+        case SDLK_A: if (!fly_) yaw_ -= 0.1f; break;
+        case SDLK_D: if (!fly_) yaw_ += 0.1f; break;
+        case SDLK_G:
+            if (mode_ == Mode::Levels) {
+                fly_ = !fly_;
+                camPos_ = center_;
+                if (zUp_) camPos_ = {center_[0], center_[2], -center_[1]};
+                camYaw_ = camPitch_ = 0.0f;
+            }
+            break;
+        case SDLK_B:
+            if (mode_ == Mode::Levels) lighting_ = (lighting_ + 1) % 3;
+            break;
+        case SDLK_SPACE: if (mode_ == Mode::Sounds) playCurrent(); break;
         case SDLK_T: useTexture_ = !useTexture_; break;
+        case SDLK_E:
+            if (mode_ == Mode::Levels) { showStructure_ = !showStructure_; loadCurrent(); }
+            break;
+        case SDLK_M:
+            if (mode_ == Mode::Levels && levelMesh_ && !textLists_.empty()) {
+                textChoice_ = (textChoice_ + 1) % textLists_.size();
+                textChoiceAuto_ = false;
+                loadMaterialTextures();
+            }
+            break;
         case SDLK_V: flipV_ = !flipV_; break;
         case SDLK_Y: zUp_ = !zUp_; break;
         case SDLK_R: spin_ = !spin_; break;
@@ -239,8 +384,9 @@ void AssetBrowser::renderTexture(float w, float h, float top) {
 }
 
 void AssetBrowser::renderModel(float w, float h, float top) {
+    updateFlyCamera();
     if (triangles_.empty()) return;
-    if (spin_) yaw_ += 0.01f;
+    if (spin_ && !fly_) yaw_ += 0.01f;
     const float cy = std::cos(yaw_), sy = std::sin(yaw_);
     const float cp = std::cos(pitch_), sp = std::sin(pitch_);
     const float areaH = h - top - 16;
@@ -249,25 +395,57 @@ void AssetBrowser::renderModel(float w, float h, float top) {
 
     // Transform every vertex once: model space -> view space (x right, y up, z away).
     std::vector<std::array<float, 3>> view(positions_.size());
+    const bool perspective = fly_ && mode_ == Mode::Levels;
+    const float fcy = std::cos(camYaw_), fsy = std::sin(camYaw_), fcp = std::cos(camPitch_), fsp = std::sin(camPitch_);
     for (std::size_t i = 0; i < view.size(); ++i) {
         const auto& p = positions_[i];
+        if (perspective) {
+            float x = p[0], y = p[1], z = p[2];
+            if (zUp_) { const float t = y; y = z; z = -t; }
+            x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
+            const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;   // undo yaw
+            const float ry = y * fcp - rz * fsp, rz2 = y * fsp + rz * fcp; // undo pitch
+            view[i] = {rx, ry, rz2};
+            continue;
+        }
         float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
         if (zUp_) { const float t = y; y = z; z = -t; }
         const float rx = x * cy + z * sy, rz = -x * sy + z * cy;  // yaw
         const float ry = y * cp - rz * sp, rz2 = y * sp + rz * cp; // pitch
         view[i] = {rx, ry, rz2};
     }
-    std::vector<std::size_t> order(triangles_.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
+    // Perspective: drop triangles that reach behind the near plane (no
+    // clipping yet) and project the rest. Orthographic otherwise.
+    const float nearZ = radius_ * 0.002f, focal = std::min(w, areaH) * 0.9f;
+    auto project = [&](const std::array<float, 3>& v) -> SDL_FPoint {
+        if (perspective) return {ox + v[0] / v[2] * focal, oy - v[1] / v[2] * focal};
+        return {ox + v[0] * scale, oy - v[1] * scale};
+    };
+    std::vector<std::size_t> order;
+    order.reserve(triangles_.size());
+    for (std::size_t t = 0; t < triangles_.size(); ++t) {
+        if (perspective) {
+            const auto& tri = triangles_[t];
+            if (view[tri[0]][2] < nearZ || view[tri[1]][2] < nearZ || view[tri[2]][2] < nearZ) continue;
+        }
+        order.push_back(t);
+    }
     auto depth = [&](std::size_t t) {
         const auto& tri = triangles_[t];
         return view[tri[0]][2] + view[tri[1]][2] + view[tri[2]][2];
     };
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return depth(a) > depth(b); });
 
-    const bool textured = useTexture_ && modelTexture_ && triangleColors_.empty();
+    const bool levelTextured = useTexture_ && !materialTextures_.empty();
+    const bool textured = levelTextured || (useTexture_ && modelTexture_ && triangleColors_.empty());
+    SDL_Texture* batchTexture = nullptr;
     scratch_.clear();
     scratch_.reserve(order.size() * 3);
+    auto flush = [&] {
+        if (!scratch_.empty())
+            SDL_RenderGeometry(renderer_, batchTexture, scratch_.data(), static_cast<int>(scratch_.size()), nullptr, 0);
+        scratch_.clear();
+    };
     for (std::size_t t : order) {
         const auto& tri = triangles_[t];
         const auto &a = view[tri[0]], &b = view[tri[1]], &c = view[tri[2]];
@@ -278,25 +456,52 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         if (len < 1e-12f) continue;
         nx /= len; ny /= len; nz /= len;
         const float light = 0.35f + 0.65f * std::fabs(nx * 0.3f + ny * 0.6f - nz * 0.74f); // two-sided
+        if (perspective) {
+            // Skip triangles far off screen (their projection can overflow).
+            const auto pa = project(a), pb = project(b), pc = project(c);
+            const float minX = std::min({pa.x, pb.x, pc.x}), maxX = std::max({pa.x, pb.x, pc.x});
+            const float minY = std::min({pa.y, pb.y, pc.y}), maxY = std::max({pa.y, pb.y, pc.y});
+            if (maxX < 0 || minX > w || maxY < top || minY > h) continue;
+        }
+
+        SDL_Texture* tex = nullptr;
+        if (levelTextured) {
+            const auto m = triangleMaterials_[t];
+            tex = m < materialTextures_.size() ? materialTextures_[m] : nullptr;
+        } else if (textured) {
+            tex = modelTexture_;
+        }
+        if (tex != batchTexture) { flush(); batchTexture = tex; }
+
         const SDL_FColor base = triangleColors_.empty() ? SDL_FColor{0.55f, 0.62f, 0.72f, 1.0f} : triangleColors_[t];
-        const SDL_FColor col = textured ? SDL_FColor{light, light, light, 1.0f}
-                                        : SDL_FColor{base.r * light + 0.1f, base.g * light + 0.1f, base.b * light + 0.1f, 1.0f};
         for (int k = 0; k < 3; ++k) {
             const auto idx = tri[static_cast<std::size_t>(k)];
             const auto& vtx = view[idx];
             const auto& uv = uvs_[idx];
-            scratch_.push_back(SDL_Vertex{{ox + vtx[0] * scale, oy - vtx[1] * scale}, col,
+            SDL_FColor col;
+            if (!vertexColours_.empty()) {
+                // Baked vertex lighting (off / as stored / doubled); untextured
+                // triangles get a grey base.
+                const auto& vc = vertexColours_[idx];
+                const float g = (tex ? 1.0f : 0.7f) * (lighting_ == 2 ? 2.0f : 1.0f);
+                col = lighting_ == 0 ? SDL_FColor{1.0f, 1.0f, 1.0f, 1.0f}
+                                     : SDL_FColor{std::min(1.0f, vc.r * g), std::min(1.0f, vc.g * g), std::min(1.0f, vc.b * g), 1.0f};
+            } else if (tex) {
+                col = SDL_FColor{light, light, light, 1.0f};
+            } else {
+                col = SDL_FColor{base.r * light + 0.1f, base.g * light + 0.1f, base.b * light + 0.1f, 1.0f};
+            }
+            scratch_.push_back(SDL_Vertex{project(vtx), col,
                                           {uv[0], flipV_ ? 1.0f - uv[1] : uv[1]}});
         }
     }
-    SDL_RenderGeometry(renderer_, textured ? modelTexture_ : nullptr, scratch_.data(), static_cast<int>(scratch_.size()),
-                       nullptr, 0);
+    flush();
 }
 
 void AssetBrowser::render(float w, float h) {
     SDL_SetRenderDrawColor(renderer_, 40, 40, 46, 255);
     SDL_RenderClear(renderer_);
-    const float top = 48;
+    const float top = 58;
     h -= 12; // room for the key-hint line at the bottom
     if (mode_ == Mode::Textures) renderTexture(w, h, top);
     else if (mode_ == Mode::Models || mode_ == Mode::Levels) renderModel(w, h, top);
@@ -325,7 +530,10 @@ void AssetBrowser::render(float w, float h) {
     const auto& items = list();
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
                        : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
-                       : mode_ == Mode::Levels ? "  Y up  R spin  WASD turn  +/- zoom" : "";
+                       : mode_ == Mode::Levels
+                           ? (fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  G orbit  B light  E/T/M as orbit"
+                                   : "  G fly  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
+                           : "";
     if (items.empty()) {
         SDL_RenderDebugText(renderer_, 8, 20, "none found in this category");
         return;
@@ -348,9 +556,17 @@ void AssetBrowser::render(float w, float h) {
                               mesh_->vertices.size(), triangles_.size(),
                               modelTextureName_.empty() ? std::string() : "  tex: " + modelTextureName_);
     if (mode_ == Mode::Levels && level_)
-        detail += std::format("  |  EMOD v{}: {} objects, {} verts, {} tris (untextured structure)",
-                              e->chunkVersion, level_->objects.size(), positions_.size(), triangles_.size());
+        detail += std::format("  |  EMOD '{}': {} objects, {} verts, {} tris (structure)", level_->levelName,
+                              level_->objects.size(), positions_.size(), triangles_.size());
+    if (mode_ == Mode::Levels && levelMesh_)
+        detail += std::format("  |  Env: {} objects, {} verts, {} tris", levelMesh_->objects.size(), positions_.size(), triangles_.size());
     SDL_RenderDebugText(renderer_, 8, 32, detail.c_str());
+    if (mode_ == Mode::Levels) {
+        static const char* lightNames[] = {"off", "as stored", "doubled"};
+        const auto line = std::format("{}{}light {}{}", levelInfo_, levelInfo_.empty() ? "" : "  |  ", lightNames[lighting_],
+                                      fly_ ? "  |  fly camera" : "");
+        SDL_RenderDebugText(renderer_, 8, 44, line.c_str());
+    }
     if (!status_.empty()) SDL_RenderDebugText(renderer_, 8, h - 12, status_.c_str());
 }
 

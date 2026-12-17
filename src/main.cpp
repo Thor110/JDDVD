@@ -26,6 +26,7 @@ void usage() {
               "                     (Tab or 1-4 switch between them)\n"
               "  --no-vsync         uncap the render rate (simulation stays at 60 Hz)\n"
               "  --screenshot <f>   save the 10th frame as a .bmp and quit (for bug reports)\n"
+              "  --keys <keys>      press these browser keys at start, e.g. --keys g (fly camera)\n"
               "  --verbose          debug logging\n"
               "\n"
               "Requires the data files from your own copy of Judge Dredd: Dredd vs Death.\n"
@@ -76,6 +77,7 @@ int main(int argc, char* argv[]) {
         }
         else if (arg == "--no-vsync") config.vsync = false;
         else if (arg == "--screenshot" && i + 1 < argc) config.screenshot = argv[++i];
+        else if (arg == "--keys" && i + 1 < argc) config.startKeys = argv[++i];
         else if (arg == "--verbose") jddvd::log::setMinLevel(jddvd::log::Level::Debug);
         else if (arg == "--help" || arg == "-h") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown argument: %s\n", arg.c_str()); usage(); return 2; }

@@ -8,27 +8,34 @@
 //   u32 size                 bytes that follow, to the end of the body
 //   u32 unknown              always 3 so far
 //   u32 vertexCount, polyCount
-//   u32 hasExtra             0/1: an extra u16 per polygon at the end
-//   u32 boundsCount          always 1 so far
-//   boundsCount x {u16 0, u16 0xFFFF, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}
+//   u32 field4, field5       0/1 each; field4 + field5 = number of u16 arrays below
+//   {u16 0, u16 0xFFFF, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}   one bounds record
 //   vertexCount x vec3
 //   polyCount x u16[4]       polygon in winding (fan) order; [3] = 0xFFFF for a triangle
-//   polyCount x u16          material / surface index
-//   polyCount x u16          only when hasExtra
-//   size == 20 + 32 * boundsCount + 12 * vertexCount + 10 * polyCount (+ 2 * polyCount)
+//   (field4 + field5) x polyCount x u16   per-polygon values (the first taken as material)
+//   size == 20 + 32 + 12 * vertexCount + 8 * polyCount + 2 * (field4 + field5) * polyCount
+// HSKN v3 uses a second layout (report 6, exact on "Bike Body": 11064 bytes):
+//   u32 size, u32 0, vertexCount, polyCount, u32 nVec, u32 arrays
+//   f32 minX, maxX, minY, maxY, minZ, maxZ, radius      (no u16 pair)
+//   vertexCount x vec3, polyCount x {u16 a, b, c, material}, nVec x vec3, arrays x polyCount x u16
+//   size == 20 + 28 + 12 * vertexCount + 8 * polyCount + 12 * nVec + 2 * arrays * polyCount
+// readCollisionBody picks the layout whose size formula matches exactly.
 //
-// EMOD v6 (one per level):
+// EMOD v6 (one per level; 29/38 levels decode in report 4, the rest fail
+// part-way and the next report shows the failing object):
 //   u32 objectCount
-//   objectCount x { cstring name (pad 4); [a second cstring on the first object
-//                   of ar_01, meaning unknown]; f32 pivot[3]; u32 a, b, c; body }
+//   cstring levelName (pad 4)    e.g. "SP_00", "dm_01"
+//   objectCount x { cstring name (pad 4); f32 pivot[3]; u32 a, b, c; body }
 
-// SHAP v0 (one per rigid mesh; both report samples match EXACTLY):
+// SHAP v0 (one per rigid mesh; 339/811 fit with no optional arrays in report
+// 4; the optional parts below fit the three failing samples):
 //   u32 meshHash             = the rigid mesh resource's hash (RSCF type 0 id 2)
-//   u32 a, b                 3, 3 so far
+//   u32 flags                3 or 7; bit 2 adds a u32 before the path (guess: position)
+//   u32 3
 //   u32 vertexCount, polyCount
-//   u32 c, d                 0, 0 so far
+//   u32 hasMaterials, hasExtra  0/1 each: a u16 per polygon after the polygons
 //   bounds {u16, u16, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}
-//   vertexCount x vec3, polyCount x u16[4] (no materials)
+//   vertexCount x vec3, polyCount x u16[4], [materials], [extra], [u32]
 //   char sourcePath[260]     e.g. "objects/weapons/lawgiver_shell.asr"
 // SHPD v0: u32 meshHash, u32 0.
 
@@ -54,7 +61,16 @@ struct CollisionMesh {
     std::vector<CollisionBounds> bounds;
     std::vector<std::array<float, 3>> vertices;
     std::vector<std::array<std::uint16_t, 4>> polygons;
-    std::vector<std::uint16_t> materials, extra;
+    std::vector<std::uint16_t> materials;
+    std::vector<std::uint16_t> extra; // extraArrays x polyCount values, array after array
+    std::uint32_t extraArrays = 0;
+    std::uint32_t field4 = 0, field5 = 0; // raw header fields (meaning depends on the layout)
+    // Layout 0: bounds with the u16 pair, field4 + field5 u16 arrays (EMOD, HSKN v5).
+    // Layout 1: bounds without the pair, polygons are {a, b, c, material},
+    //           field4 vec3 after the polygons (normals?), field5 u16 arrays (HSKN v3).
+    // Layout 2: as 0, plus field4 vec3 and field5 arrays (tried last; not seen yet).
+    std::uint8_t layout = 0;
+    std::vector<std::array<float, 3>> normals;
 
     [[nodiscard]] std::vector<std::array<std::uint32_t, 3>> triangles() const;
 };
@@ -63,13 +79,16 @@ struct CollisionMesh {
 CollisionMesh readCollisionBody(BinaryReader& r);
 
 struct EmodObject {
-    std::string name, extraName;
+    std::string name;
     std::array<float, 3> pivot{};
     std::array<std::uint32_t, 3> fields{};
     CollisionMesh mesh;
 };
 
-struct Emod { std::vector<EmodObject> objects; };
+struct Emod {
+    std::string levelName;
+    std::vector<EmodObject> objects;
+};
 
 // EMOD v6 payload; must be consumed exactly.
 Emod decodeEMOD(std::span<const std::byte> payload);
@@ -78,7 +97,8 @@ struct Shape {
     std::uint32_t meshHash = 0;
     std::array<std::uint32_t, 4> fields{};
     std::string sourcePath;
-    CollisionMesh mesh; // materials empty
+    std::uint32_t tail = 0; // present when fields[0] has bit 2 (value 7 seen)
+    CollisionMesh mesh;
 };
 
 // SHAP v0 payload; must be consumed exactly.

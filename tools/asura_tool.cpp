@@ -23,6 +23,9 @@
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/Cmp.hpp"
 #include "formats/asura/Collision.hpp"
+#include "formats/asura/Chunks.hpp"
+#include "formats/asura/LevelMesh.hpp"
+#include "formats/asura/Skeleton.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -508,6 +511,10 @@ int cmdValidate(const stdfs::path& root) {
     };
     std::map<std::uint32_t, MeshResult> meshResults;
     std::map<std::string, std::uint64_t> otherKinds;
+    std::uint64_t envOk = 0, envFail = 0;
+    std::vector<std::string> envNotes;
+    std::map<std::string, int> hskn;
+    std::map<int, int> bodyLayouts;
 
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
@@ -523,6 +530,13 @@ int cmdValidate(const stdfs::path& root) {
                 else if (tag == "FONT") (void)asura::decodeFONT(c);
                 else if (tag == "EMOD") (void)asura::decodeEMOD(c.payload);
                 else if (tag == "SHAP") (void)asura::decodeSHAP(c.payload);
+                else if (tag == "HSKN") {
+                    auto sk = asura::decodeHSKN(c.version, c.payload);
+                    ++hskn[std::format("v{} {}{}", c.version, sk.skin.empty() ? "plain" : "with skin records",
+                                       sk.bodies ? ", bodies" : ", names only")];
+                    for (const auto& b : sk.bones)
+                        if (b.shape) ++bodyLayouts[b.shape->layout];
+                }
                 else if (tag == "RSCF") {
                     auto res = asura::parseResource(c);
                     if (!res.resource) throw ParseError(res.error);
@@ -547,6 +561,18 @@ int cmdValidate(const stdfs::path& root) {
                             if (mr.examples.size() < 4)
                                 mr.examples.push_back(std::format("{} [{}]: {}\n      {}", r.name, r.data.size(), ex.what(),
                                                                   asura::hexPreview(r.data, 48)));
+                        }
+                    } else if (r.type == 0 && r.unknown == asura::kResourceIdLevelMesh) {
+                        try {
+                            auto lm = asura::decodeLevelMesh(r.data);
+                            ++envOk;
+                            std::size_t padded = 0, relative = 0;
+                            for (const auto& o : lm.objects) { padded += o.paddedIndices; relative += o.partIndicesRelative; }
+                            envNotes.push_back(std::format("{}: {} objects, max material {}, {} padded, {} relative", path.filename().string(),
+                                                           lm.objects.size(), lm.maxMaterial, padded, relative));
+                        } catch (const std::exception& ex) {
+                            ++envFail;
+                            envNotes.push_back(std::format("{}: FAILED {}", path.filename().string(), ex.what()));
                         }
                     } else {
                         ++otherKinds[std::format("type {} id {}", r.type, r.unknown)];
@@ -579,6 +605,13 @@ int cmdValidate(const stdfs::path& root) {
         print("\n");
         for (const auto& ex : mr.examples) print("    " + ex + "\n");
     }
+    print(std::format("level meshes (type 0 id 0, Env): {} ok, {} failed\n", envOk, envFail));
+    print("skeletons decoded:");
+    for (const auto& [k, n] : hskn) print(std::format("  [{}] x{}", k, n));
+    print("\n  bone collision-body layouts:");
+    for (const auto& [k, n] : bodyLayouts) print(std::format("  [{}] x{}", k, n));
+    print("\n");
+    for (const auto& n : envNotes) print("    " + n + "\n");
     print("other resource kinds:");
     for (const auto& [k, n] : otherKinds) print(std::format("  [{}] x{}", k, n));
     print("\n");
@@ -609,12 +642,14 @@ int cmdValidate(const stdfs::path& root) {
 }
 
 // Bigger hex samples of the chunk types that are not decoded yet.
-void deepSamples(const stdfs::path& root, const std::vector<std::string>& tagsWanted, std::size_t perTag, std::size_t bytes) {
+void deepSamples(const stdfs::path& root, const std::vector<std::string>& tagsWanted, std::size_t perTag, std::size_t bytes,
+                 std::uint32_t onlyVersion = ~0u) {
     std::map<std::string, std::map<std::uint32_t, int>> taken; // tag -> version -> count
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
             const auto tag = c.tagString();
             if (std::find(tagsWanted.begin(), tagsWanted.end(), tag) == tagsWanted.end()) continue;
+            if (onlyVersion != ~0u && c.version != onlyVersion) continue;
             auto& n = taken[tag][c.version];
             if (static_cast<std::size_t>(n) >= perTag) continue;
             ++n;
@@ -686,12 +721,11 @@ void levelStats(const stdfs::path& root) {
                 ++objects;
                 lv += o.mesh.vertices.size();
                 lp += o.mesh.polygons.size();
-                if (!o.extraName.empty()) print(std::format("  second name: {} '{}' / '{}'\n", c.name, o.name, o.extraName));
                 for (std::size_t i = 0; i < 3; ++i) note(std::format("object field {}", i), o.fields[i]);
                 note("body unknown", o.mesh.unknown);
-                note("bounds count", o.mesh.bounds.size());
                 for (const auto& b : o.mesh.bounds) { note("bounds u16 a", b.a); note("bounds u16 b", b.b); }
-                note("has extra u16s", o.mesh.extra.empty() ? 0 : 1);
+                note("extra u16 arrays", o.mesh.extraArrays);
+                note("body fields 4,5 (x16 + y)", o.mesh.field4 * 16 + o.mesh.field5);
                 for (auto m : o.mesh.materials) note("polygon material", m);
                 for (auto m : o.mesh.extra) note("polygon extra", m);
                 std::size_t tris = 0;
@@ -699,14 +733,85 @@ void levelStats(const stdfs::path& root) {
                 note("triangles per object (vs quads)", tris);
             }
             polys += lp;
-            print(std::format("  {} v{}: {} objects, {} vertices, {} polygons\n", c.name, c.chunkVersion, e.objects.size(), lv, lp));
+            print(std::format("  {} v{} '{}': {} objects, {} vertices, {} polygons\n", c.name, c.chunkVersion, e.levelName, e.objects.size(), lv, lp));
         } catch (const std::exception& ex) {
             ++failed;
             print(std::format("  {} v{}: FAILED {}\n", c.name, c.chunkVersion, ex.what()));
-            hexBlock(*data, 256, "      ");
         }
     }
     print(std::format("EMOD: {} levels decoded, {} failed, {} objects, {} polygons\n", levels, failed, objects, polys));
+
+    // Env (textured mesh) against EMOD and the container's TEXT lists, to
+    // work out object order, coordinate space and the material -> texture map.
+    auto bbox = [](auto begin, auto end, auto pos) {
+        std::array<float, 6> b{1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f};
+        for (auto it = begin; it != end; ++it) {
+            const auto& p = pos(*it);
+            for (std::size_t k = 0; k < 3; ++k) { b[2 * k] = std::min(b[2 * k], p[k]); b[2 * k + 1] = std::max(b[2 * k + 1], p[k]); }
+        }
+        return std::format("x {:.1f}..{:.1f} y {:.1f}..{:.1f} z {:.1f}..{:.1f}", b[0], b[1], b[2], b[3], b[4], b[5]);
+    };
+    int detailed = 0;
+    for (const auto& env : index.chunks()) {
+        if (env.chunkTag != "Env") continue;
+        auto data = asura::ResourceIndex::readData(env);
+        if (!data) continue;
+        asura::LevelMesh lm;
+        try { lm = asura::decodeLevelMesh(*data); }
+        catch (const std::exception& ex) { print(std::format("  {}: Env FAILED {}\n", env.container.filename().string(), ex.what())); continue; }
+        std::size_t verts = 0, tris = 0;
+        std::map<std::uint32_t, std::size_t> trisPerMaterial;
+        for (const auto& o : lm.objects) {
+            verts += o.vertices.size();
+            for (const auto& t : o.triangles()) { ++tris; ++trisPerMaterial[t.material]; }
+        }
+        print(std::format("  {} Env: {} objects, {} vertices, {} triangles, materials 0..{}\n", env.container.filename().string(),
+                          lm.objects.size(), verts, tris, lm.maxMaterial));
+        auto texts = index.chunksIn(env.container, "TEXT");
+        std::string textCounts;
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            auto td = asura::ResourceIndex::readData(*texts[i]);
+            if (!td) continue;
+            asura::Chunk c;
+            c.tag = {'T', 'E', 'X', 'T'};
+            c.version = texts[i]->chunkVersion;
+            c.payload = *td;
+            try {
+                const auto names = asura::decodeTEXT(c).names;
+                textCounts += std::format(" #{}:{}", i, names.size());
+                if (detailed < 2 && i < 3) {
+                    print(std::format("    TEXT #{} v{} ({} names):", i, c.version, names.size()));
+                    for (std::size_t k = 0; k < std::min<std::size_t>(names.size(), 48); ++k) print(std::format(" [{}]{}", k, names[k]));
+                    print("\n");
+                }
+            } catch (const std::exception&) { textCounts += std::format(" #{}:bad", i); }
+        }
+        print(std::format("    TEXT chunks in this container ({}):{}\n", texts.size(), textCounts));
+        if (detailed < 2) {
+            print("    triangles per material:");
+            for (const auto& [m, n] : trisPerMaterial) print(std::format(" {}:{}", m, n));
+            print("\n");
+            for (const auto& emodEntry : index.chunksIn(env.container, "EMOD")) {
+                auto ed = asura::ResourceIndex::readData(*emodEntry);
+                if (!ed) continue;
+                try {
+                    const auto em = asura::decodeEMOD(*ed);
+                    for (std::size_t i = 0; i < std::min<std::size_t>(6, std::min(em.objects.size(), lm.objects.size())); ++i) {
+                        const auto& eo = em.objects[i];
+                        const auto& lo = lm.objects[i];
+                        print(std::format("    object {}: EMOD '{}' pivot ({:.1f}, {:.1f}, {:.1f}) {} | Env {}\n", i, eo.name, eo.pivot[0],
+                                          eo.pivot[1], eo.pivot[2],
+                                          bbox(eo.mesh.vertices.begin(), eo.mesh.vertices.end(), [](const auto& v) -> const auto& { return v; }),
+                                          bbox(lo.vertices.begin(), lo.vertices.end(), [](const auto& v) -> const auto& { return v.pos; })));
+                    }
+                } catch (const std::exception& ex) { print(std::format("    EMOD: {}\n", ex.what())); }
+            }
+            const auto& v0 = lm.objects.empty() || lm.objects[0].vertices.empty() ? asura::LevelVertex{} : lm.objects[0].vertices[0];
+            print(std::format("    first vertex: pos ({}, {}, {}) normal ({}, {}, {}) colour {:08X} uv ({}, {})\n", v0.pos[0], v0.pos[1],
+                              v0.pos[2], v0.normal[0], v0.normal[1], v0.normal[2], v0.colour, v0.uv[0], v0.uv[1]));
+            ++detailed;
+        }
+    }
     for (const auto& [field, h] : hist) {
         print(std::format("  {}:", field));
         for (const auto& [v, n] : h) print(v == ~0ull ? std::format(" other x{}", n) : std::format(" {}x{}", v, n));
@@ -723,18 +828,18 @@ void resourceDumps(const stdfs::path& root) {
     for (const auto& e : index.entries())
         if (e.type == 0 && !e.isMesh() && !e.isSound())
             print(std::format("  id {} [{} bytes] {} in {}\n", e.id, e.dataSize, e.name, e.container.filename().string()));
-    // The level render mesh candidate ("Env", type 0 id 0): 64 KiB of the first, 4 KiB of the next two.
+    // The level mesh ("Env", type 0 id 0): its header.
     int envShown = 0;
     for (const auto& e : index.entries()) {
         if (!(e.type == 0 && e.id == 0)) continue;
         auto data = asura::ResourceIndex::readData(e);
         if (!data) continue;
-        const std::size_t n = envShown == 0 ? 65536 : 4096;
+        const std::size_t n = 1024;
         print(std::format("--- type 0 id 0 [{} bytes] {} in {}, first {} bytes\n", e.dataSize, e.name, e.container.filename().string(), n));
         hexBlock(*data, n);
         print("  ... last 512 bytes:\n");
         hexBlock(std::span<const std::byte>(*data).subspan(data->size() > 512 ? data->size() - 512 : 0), 512);
-        if (++envShown == 3) break;
+        if (++envShown == 1) break;
     }
     // The smallest rigid mesh that has 8 trailing bytes, whole.
     const asura::ResourceEntry* best = nullptr;
@@ -743,13 +848,18 @@ void resourceDumps(const stdfs::path& root) {
         auto data = asura::ResourceIndex::readData(e);
         if (!data) continue;
         try {
-            if (asura::decodeMesh(e.id, *data).trailingBytes == 8) best = &e;
+            const auto m = asura::decodeMesh(e.id, *data);
+            if (m.trailingBytes == 8 && !m.vertices.empty()) best = &e;
         } catch (const std::exception&) {}
     }
     if (best) {
         auto data = asura::ResourceIndex::readData(*best);
-        print(std::format("--- rigid mesh with 8 trailing bytes, whole [{} bytes] {}\n", best->dataSize, best->name));
-        if (data) hexBlock(*data, 4096);
+        print(std::format("--- smallest non-empty rigid mesh with 8 trailing bytes [{} bytes] {}: header and last 64 bytes\n",
+                          best->dataSize, best->name));
+        if (data) {
+            hexBlock(*data, 32);
+            hexBlock(std::span<const std::byte>(*data).subspan(data->size() > 64 ? data->size() - 64 : 0), 64);
+        }
     }
 }
 
@@ -775,7 +885,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath) {
     guarded("resources: types, extensions, samples of unknown types", [&] { resourceSamples(root); });
     guarded("level structure: EMOD and field statistics", [&] { levelStats(root); });
     guarded("resource dumps: Env (level mesh?), unknown type 0, rigid mesh trailing bytes", [&] { resourceDumps(root); });
-    guarded("skeletons: HSKN, two per version, 8 KiB", [&] { deepSamples(root, {"HSKN"}, 2, 8192); });
+    guarded("skeletons: HSKN v4 (not decoded yet), 8 KiB", [&] { deepSamples(root, {"HSKN"}, 2, 8192, 4); });
     guarded("entities and navigation: ENTI, NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"ENTI", "NAV1", "MLIN"}, 1, 4096); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",

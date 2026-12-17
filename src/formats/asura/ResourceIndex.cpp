@@ -84,6 +84,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     e.dataOffset = static_cast<std::uint64_t>(res.resource->data.data() - archive->data.data());
                     e.container = path;
                     e.memory = memory;
+                    if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, memory);
                     add(std::move(e));
                 }
             } catch (const std::exception& err) {
@@ -124,6 +125,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     e.container = path;
                     e.dataOffset = pos + kChunkHeaderSize + r.tell();
                     if (e.dataOffset + e.dataSize > pos + size) throw ParseError("data overruns chunk");
+                    if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, nullptr);
                     add(std::move(e));
                 } catch (const ParseError& err) {
                     errors_.push_back(std::format("{}: RSCF at 0x{:X}: {}", path.filename().string(), pos, err.what()));
@@ -132,6 +134,13 @@ void ResourceIndex::build(const std::filesystem::path& root) {
             pos += size;
         }
     }
+}
+
+std::vector<const ResourceEntry*> ResourceIndex::chunksIn(const std::filesystem::path& container, std::string_view tag) const {
+    std::vector<const ResourceEntry*> out;
+    for (const auto& c : chunks_)
+        if (c.chunkTag == tag && c.container == container) out.push_back(&c);
+    return out;
 }
 
 const ResourceEntry* ResourceIndex::find(std::string_view name) const {

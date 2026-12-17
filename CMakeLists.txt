@@ -44,6 +44,8 @@ add_library(jddvd_core STATIC
     src/formats/asura/Cmp.cpp
     src/formats/asura/Mesh.cpp
     src/formats/asura/Collision.cpp
+    src/formats/asura/LevelMesh.cpp
+    src/formats/asura/Skeleton.cpp
     src/formats/asura/ResourceIndex.cpp
     src/formats/image/Dds.cpp
     src/formats/image/Tga.cpp

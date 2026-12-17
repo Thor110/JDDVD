@@ -18,6 +18,7 @@ struct EngineConfig {
     bool vsync = true;
     double tickRate = 60.0; // simulation rate, independent of render rate
     std::string screenshot; // when set: save the 10th frame to this .bmp, then quit
+    std::string startKeys;  // browser keys to press at start, e.g. "4g" (letters, digits, + and -)
 };
 
 class Engine {

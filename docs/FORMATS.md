@@ -26,7 +26,7 @@ Asura containers.
 |---|---|---|
 | `Asura   ` | Plain chunk container | **confirmed**: all 154 parse cleanly |
 | `AsuraZlb` | Header + zlib stream | Supported, but the game has none |
-| `AsuraCmp` | Canonical Huffman, only `envs/Epilogue.pc` | **decoded** on the first 708 bytes of the real file (layout below); full-file check in the next report |
+| `AsuraCmp` | Canonical Huffman, only `envs/Epilogue.pc` | **confirmed**: the whole file decompresses to 44,159,695 bytes, 528 chunks |
 
 Chunk header, 16 bytes, little-endian. **Confirmed.**
 
@@ -55,7 +55,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `HSBB` | 453 | 131 | **Confirmed 453/453**: name (pad 4), u32 bone count, then per bone {minX, maxX, minY, maxY, minZ, maxZ (f32), u32 flag}. Unused bones store ±1e30. |
 | `SHAP` / `SHPD` / `SHSN` | 806 / 921 / 19 | | `SHAP` v0: collision hull for a rigid mesh, keyed by the mesh's hash, ending in the source path. **Exact size on both samples.** Layout below. `SHPD`: u32 mesh hash, u32 0. |
 | `ENTI` | 10059 | 37 | Entities placed in a level |
-| `EMOD` | 37 | 37 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **Exact on all 23 complete objects in the sample.** Layout below. |
+| `EMOD` | 38 | 38 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **29/38 levels decode** (3,393 objects); 9 fail part-way, and the next report shows the failing object. Layout below. |
 | `NAV1` | 37 | 37 | Navigation mesh |
 | `LITE`, `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR`, `CRNA` | | 28–30 | Cutscenes: actors, attachments, events, tracks |
@@ -88,7 +88,7 @@ u8   data[dataSize]
 | 0 | 2 | Rigid mesh | See *Meshes* below |
 | 0 | 5 | Multi-part mesh | HUD weapons and props. See *Meshes* below (exact size on both samples) |
 | 0 | 3 | Speech index | "replaceable sounds from ...en_sound_list_speech.ini": u32 0, u32 count, then count × {u32 sound id, u32 offset, u32 size}. Exact size (16700 = 8 + 1391 × 12). The file the offsets point into is not identified yet. |
-| 0 | 0 | Level data ("Env", one per level) | 545,850 bytes in ar_01. Starts u32 93, u32 560, u32 93, then 93 × {u32 count, u32 start, u32 index} (the starts are running sums of the counts). Probably the textured level mesh; the next report dumps 64 KiB. |
+| 0 | 0 | Level mesh ("Env", one per level) | The textured level geometry. See *Level mesh* below. |
 | 5 | 0 | "Sound Mappings" | One 24-byte table: u32 0, u32 count 2, then pairs of sound ids |
 | 6 | 0 | Container reference | Zero bytes; the name is another container, e.g. `PCChars\x.asr`. Levels list the character packs they need this way. |
 
@@ -131,40 +131,98 @@ is decided per mesh (the next report counts both cases).
 
 ### Collision bodies: EMOD, HSKN v5, SHAP — `src/formats/asura/Collision.cpp`
 
-The shared body (EMOD and HSKN v5):
+The shared body (EMOD and HSKN v5). Report 5 showed that the two fields
+after the counts give the number of per-polygon arrays, and that there is
+always exactly one bounds record; the rule below matches the real Box01 bytes
+and the sizes of every previously failing EMOD object we have a sample of:
 
 ```
 u32 size                    // bytes that follow
 u32 unknown                 // 3 in every sample
 u32 vertexCount, polyCount
-u32 hasExtra                // 0/1
-u32 boundsCount             // 1 in every sample
-bounds[boundsCount]         // {u16 0, u16 0xFFFF, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}
+u32 arraysA, arraysB        // per-polygon u16 arrays that follow the polygons
+bounds                      // {u16 0, u16 0xFFFF, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}
 vec3 vertices[vertexCount]
 u16 polygons[polyCount][4]  // winding (fan) order; [3] = 0xFFFF for a triangle
-u16 material[polyCount]
-u16 extra[polyCount]        // only when hasExtra
-// size == 20 + 32*boundsCount + 12*vertexCount + 10*polyCount (+ 2*polyCount)
+u16 array[arraysA + arraysB][polyCount]  // the first is read as the material
+// size == 20 + 32 + 12*vertexCount + 8*polyCount + 2*polyCount*(arraysA + arraysB)
 ```
 
-EMOD v6: u32 objectCount, then per object: cstring name (pad 4), f32 pivot[3],
-u32 0, u32 1, u32 0, body. The first object in ar_01 has a second name
-("DM_Wall" then "Cylinder18"); the decoder accepts that and the report lists
-every case.
+EMOD v6: u32 objectCount, cstring levelName (pad 4; "SP_00", "dm_01", ...),
+then per object: cstring name (pad 4), f32 pivot[3], u32 a, u32 b, u32 c,
+body. In report 4, `a` ranges 0..20 and `c` 0..3; `b` is a bit mask (1, 2,
+4, 8, ... 2048). Report 5: 29/38 levels decoded under the old body rule; the
+failures fit the rule above. Still open: SP_11 'Plane01' ("index 22605 out of
+range").
 
-SHAP v0: u32 meshHash, u32 3, u32 3, u32 vertexCount, u32 polyCount, u32 0,
-u32 0, bounds (as above), vertices, polygons (no materials), char path[260].
+SHAP v0: u32 meshHash, u32 flags (3 or 7), u32 3, u32 vertexCount, u32
+polyCount, u32 hasMaterials, u32 hasExtra, bounds (as above), vertices,
+polygons, [u16 per polygon if hasMaterials], [u16 per polygon if hasExtra],
+[u32 if flags has bit 2], char path[260]. Confirmed 811/811 in report 5. The
+hash matches a rigid mesh's hash.
 
-### Skeletons (HSKN)
+### Level mesh (RSCF type 0 id 0, "Env") — `src/formats/asura/LevelMesh.cpp`
 
-v2/v3: u32 0, u32 boneCount, cstring name (pad 4), u32 parent[boneCount]
-(Walter: 31 bones; Lawmaster: 17), then per-bone transforms (layout still
-open). v5 (816 bytes, 1 bone "credit"): the same header, 7 floats (position and
-quaternion?), then the bone name again and a collision body. v4 is different
-(it starts with u32 678, u32 27 and a name). The next report dumps 8 KiB of
-two per version.
+Worked out from 64 KiB of DM_Block's Env (report 4). The objects chain exactly
+as far as the sample goes, and their counts match their parts.
 
-### FONT (v2, 2916 bytes)
+```
+u32 objectCount               // = the level's EMOD object count (93 in DM_Block)
+u32 partCount                 // 560
+u32 groupCount                // = objectCount
+group[groupCount]             // {u32 partCount, u32 firstPart, u32 objectIndex}
+part[partCount]               // {u32 indexCount, indexStart, material, vertexStart, vertexCount}
+                              //  as multi-part meshes; starts restart for each object
+per object:
+  u32 vertexCount, indexCount // indexCount = the parts' strips + 2
+  vertex[vertexCount]         // 36 bytes: pos f32x3, normal f32x3, u32 colour (B,G,R,A bytes:
+                              //  baked lighting), uv f32x2 (tiling: values above 1)
+  u16 indices[indexCount]     // strips, local to the object
+```
+
+Confirmed 38/38 levels in report 5. Env objects match EMOD objects one to
+one, and Env position = EMOD vertex + EMOD pivot (so EMOD vertices are
+pivot-relative). Y is up. Material 0xFFFFFFFF means "no material". The
+material index points into the container's LONGEST TEXT list (DM_Block:
+TEXT #7 with 48 names; the other TEXT chunks mostly hold one name). The
+browser picks that list and M cycles through the others; a visual check on
+real data is pending.
+
+### Skeletons (HSKN) — `src/formats/asura/Skeleton.cpp`
+
+```
+u32 0
+u32 boneCount
+cstring name (pad 4)            // "Walter", "Lawmaster", "credit"
+u32 parent[boneCount]           // a tree rooted at bone 0
+bone[boneCount]                 // {f32 pos[3], f32 rot[4]}: quaternion x, y, z, w (all unit length)
+v2:     boneCount x cstring boneName (pad 4)              // EXACT: Walter, 31 bones, 1604 bytes
+v3, v5: boneCount x {cstring boneName (pad 4), body}      // v5 EXACT on "credit"; body = collision body
+```
+
+v4 is different (it starts u32 678, u32 27, then a name). The exporter left
+stray memory in some v4 records (text with a 2003 timestamp), so a decoder
+must not rely on padding there.
+
+Report 5/6 results: v2 7 OK / 10 fail, v3 0/18, v4 0/341, v5 65 OK / 28 fail.
+Worked out from report 6:
+
+- **The first u32 is a count of skin records**, not a version marker. When it
+  is nonzero, the name is followed by f32 a[3], f32 b[3], 24 uninitialised
+  bytes (stray exporter text), then `count` records of 72 bytes:
+  `{u16 bone[4], f32 weight[4] (-1 = unused; the rest sum to 1), f32 vec[6],
+  u16 data[12]}`. All 224 records in the two v4 samples pass this check, and
+  678 or 684 records leave exactly the same 1,372-byte skeleton for a
+  27-bone character (the v5 "female_psi_judge", 983 records, too). The
+  skeleton (parents, bones, names) follows.
+- **v3 bodies use a second layout** (exact on "Bike Body", 11,064 bytes):
+  `{size, 0, nv, np, nVec, arrays}`, then the bounds WITHOUT the u16 pair (7
+  floats), vertices, polygons `{a, b, c, material}`, `nVec` vec3 (normals?),
+  then `arrays` u16 arrays.
+- The tail (names only, or names + bodies) is chosen by which one consumes
+  the chunk exactly.
+
+## FONT (v2, 2916 bytes)
 
 ```
 char name[100]

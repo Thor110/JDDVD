@@ -4,6 +4,7 @@
 // output and mesh decoding against the real data.
 
 #include "formats/asura/Collision.hpp"
+#include "formats/asura/LevelMesh.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/image/Image.hpp"
@@ -41,6 +42,9 @@ private:
     void renderTexture(float w, float h, float top);
     void renderModel(float w, float h, float top);
     void frameGeometry();
+    void loadLevel(const asura::ResourceEntry& emodEntry);
+    void loadMaterialTextures();
+    void clearMaterialTextures();
 
     SDL_Renderer* renderer_;
     const asura::ResourceIndex& index_;
@@ -60,8 +64,23 @@ private:
     std::vector<std::array<float, 3>> positions_;
     std::vector<std::array<float, 2>> uvs_;
     std::vector<std::array<std::uint32_t, 3>> triangles_;
-    std::vector<SDL_FColor> triangleColors_; // per triangle when set (levels)
+    std::vector<SDL_FColor> triangleColors_; // per triangle when set (level structure)
+    std::vector<SDL_FColor> vertexColours_;  // per vertex when set (level mesh: baked lighting, as stored)
+    std::vector<std::uint32_t> triangleMaterials_;
+    std::vector<SDL_Texture*> materialTextures_; // by material index
+    std::vector<const asura::ResourceEntry*> textLists_; // TEXT chunks in the level's container
+    std::size_t textChoice_ = 0;
+    bool textChoiceAuto_ = true;
+    bool showStructure_ = false;
+    std::optional<asura::LevelMesh> levelMesh_;
+    std::string levelInfo_;
     float zoom_ = 1.0f, pitch_ = -0.35f;
+    int lighting_ = 2;             // level vertex colours: 0 off, 1 as stored, 2 doubled
+    bool fly_ = false;             // free-fly perspective camera (levels)
+    std::array<float, 3> camPos_{};
+    float camYaw_ = 0.0f, camPitch_ = 0.0f;
+    Uint64 lastFrameTicks_ = 0;
+    void updateFlyCamera();
     std::array<float, 3> center_{};
     float radius_ = 1.0f;
     SDL_Texture* modelTexture_ = nullptr;

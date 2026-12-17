@@ -56,10 +56,14 @@ public:
     [[nodiscard]] std::size_t containersScanned() const { return containers_; }
     [[nodiscard]] std::size_t duplicates() const { return duplicates_; }
     [[nodiscard]] const std::vector<std::string>& errors() const { return errors_; }
-    // Chunks of the tags in kIndexedChunkTags (level structure: EMOD), one per
-    // occurrence, named after their container.
+    // Chunks of the tags in kIndexedChunkTags, one per occurrence (not
+    // de-duplicated), named "<container> <TAG>", in file order. Level meshes
+    // (RSCF type 0 id 0, "Env") are listed here too with chunkTag "Env",
+    // because every level has one with the same name.
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
-    static constexpr const char* kIndexedChunkTags[] = {"EMOD"};
+    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT"};
+    // Chunks of `tag` from the same container as `e`, in file order.
+    [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::string_view tag) const;
 
     // Case-insensitive, slash-agnostic lookup. Texture names referenced by
     // TEXT chunks omit the leading "\graphics", so that prefix is tried too.
