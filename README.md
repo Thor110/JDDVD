@@ -38,7 +38,9 @@ Early groundwork. What works today:
 
 The game runs on Rebellion's in-house **Asura** engine. The container format
 has been confirmed against the GOG release. Most chunk types are still being
-decoded; see [docs/FORMATS.md](docs/FORMATS.md).
+decoded; see [docs/FORMATS.md](docs/FORMATS.md). What the original executable
+does is mapped, area by area, in
+[docs/EXECUTABLE_MAP.md](docs/EXECUTABLE_MAP.md).
 
 ## Building
 
@@ -108,8 +110,11 @@ In a level the mouse looks around (it is captured while you play) and the
 keys follow your profile's bindings: by default W/S/A/D move and strafe,
 Space jumps, with the sensitivity and invert settings from Options →
 Controls.
-Options → Adjust audio/video sets the resolution and full screen (then
-Accept changes); Alt+Enter switches full screen at any time.
+On first launch the game runs full screen at your desktop's resolution.
+Options → Adjust audio/video sets the resolution (every mode your display
+reports, plus the common 16:9, 16:10 and 21:9 sizes that fit your desktop)
+and full screen (then Accept changes); Alt+Enter switches full screen at any
+time.
 Settings and key bindings are saved per profile in your user settings folder
 (`--profile-dir <dir>` puts them elsewhere). Without game data it opens a
 placeholder test scene (A/D move, Space jump). Other modes:

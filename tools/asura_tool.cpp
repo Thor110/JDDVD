@@ -1736,9 +1736,9 @@ void executableReport(const stdfs::path& root) {
     // .. _DAT_005e8xxx in the timer and movement code): every 4-byte value
     // that reads as an ordinary float, by virtual address.
     const std::uint32_t imageBase = 0x400000;
-    print("\n=== float constants, VA 0x5E4000..0x5E9000 (value as float; as double when it starts a plausible one) ===\n");
+    print("\n=== float constants, VA 0x5E4000..0x600000 (value as float; as double when it starts a plausible one; an address not listed holds 0 or no float) ===\n");
     std::size_t floats = 0;
-    for (std::uint32_t va = 0x5E4000; va < 0x5E9000; va += 4) {
+    for (std::uint32_t va = 0x5E4000; va < 0x600000; va += 4) {
         std::size_t off = std::size_t(-1);
         for (const auto& sec : secs)
             if (va - imageBase >= sec.va && va - imageBase < sec.va + sec.rawSize) off = va - imageBase - sec.va + sec.rawOff;
@@ -1758,6 +1758,49 @@ void executableReport(const stdfs::path& root) {
         print(line + "\n");
     }
     print(std::format("{} values\n", floats));
+
+    // The globals the player movement code reads (docs/EXECUTABLE_MAP.md),
+    // by name, so their values need no searching. A .data global that the
+    // game sets at run time reads as its starting value here.
+    struct Named { std::uint32_t va; const char* what; };
+    static constexpr Named kNamed[] = {
+        {0x61FF58, "gravity added to the body's y velocity per second"},
+        {0x5E4970, "jump: change to y velocity"},
+        {0x5EFF20, "forward run speed (full stick)"},
+        {0x5EFF24, "backward and sideways speed"},
+        {0x5EFF2C, "walk acceleration per second"},
+        {0x5E494C, "speed scale when body flag 2, 4 or 8 is set (crouch? unconfirmed)"},
+        {0x5EEB6C, "stick axis scale"},
+        {0x5EEB78, "turn axis scale"},
+        {0x5EEB60, "input age limit"},
+        {0x5EEBD0, "player timer threshold A"},
+        {0x5E7A80, "player timer threshold B"},
+        {0x5EF75C, "fall height before slowdown"},
+        {0x5EF760, "fall slowdown scale"},
+        {0x5E4738, "ground contact normal y"},
+        {0x5E4734, "flat ground normal y"},
+        {0x67D3FC, "turn sensitivity (run-time setting)"},
+    };
+    print("\n=== player movement globals, by name ===\n");
+    for (const auto& n : kNamed) {
+        std::size_t off = std::size_t(-1);
+        bool bss = false;
+        for (const auto& sec : secs) {
+            const std::uint32_t rva = n.va - imageBase;
+            if (rva >= sec.va && rva < sec.va + std::max(sec.rawSize, sec.vsize)) {
+                if (rva - sec.va < sec.rawSize) off = rva - sec.va + sec.rawOff;
+                else bss = true;
+            }
+        }
+        if (off == std::size_t(-1) || off + 4 > b.size()) {
+            print(std::format("  0x{:08X}  {}  {}\n", n.va, bss ? "(zero at start: set at run time)" : "(not in the file)", n.what));
+            continue;
+        }
+        const auto v = pe::u32(b, off);
+        float f;
+        std::memcpy(&f, &v, 4);
+        print(std::format("  0x{:08X}  {:.9g}  (0x{:08X})  {}\n", n.va, f, v, n.what));
+    }
 }
 
 // ENTI: one entity per chunk, grouped by the u16 type at +4 (report 24),
@@ -1903,6 +1946,141 @@ void entityReport(const stdfs::path& root) {
 // static tables in Dredd.exe that the Ghidra export cannot show (menu item
 // records, default keys, layout constants), with each label's text. Facts
 // for docs/FRONTEND.md; nothing here is copied into the engine as data.
+// Level materials: the MTRL after the level's TEXT list maps each Env
+// material to a texture and carries its flags (bit 2: alpha blended).
+void levelMaterialReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const asura::Chunk* longest = nullptr;
+        std::size_t longestCount = 0, longestAt = 0;
+        bool hasEmod = false;
+        for (std::size_t k = 0; k < a.chunks.size(); ++k) {
+            const auto& c = a.chunks[k];
+            if (c.tagString() == "EMOD") hasEmod = true;
+            if (c.tagString() != "TEXT") continue;
+            try {
+                const auto n = asura::decodeTEXT(c).names.size();
+                if (n > longestCount) { longestCount = n; longest = &c; longestAt = k; }
+            } catch (const std::exception&) {}
+        }
+        if (!hasEmod || !longest) return;
+        std::string line = std::format("{}: TEXT {} names", path.filename().string(), longestCount);
+        bool found = false;
+        for (std::size_t k = longestAt + 1; k < a.chunks.size(); ++k) {
+            const auto& c = a.chunks[k];
+            const auto tag = c.tagString();
+            if (tag == "TEXT") break;
+            if (tag == "TXFL") {
+                try {
+                    const auto f = asura::decodeTXFL(c).flags;
+                    std::map<std::uint32_t, int> h;
+                    for (auto v : f) ++h[v];
+                    line += std::format(", TXFL v{} {}:", c.version, f.size());
+                    for (const auto& [v, n] : h) line += std::format(" 0x{:X}x{}", v, n);
+                } catch (const std::exception& ex) { line += std::format(", TXFL error {}", ex.what()); }
+            }
+            if (tag != "MTRL") continue;
+            try {
+                const auto m = asura::decodeMTRL(c).entries;
+                std::size_t remapped = 0, outOfRange = 0;
+                std::map<std::uint32_t, int> flags;
+                for (std::size_t e = 0; e < m.size(); ++e) {
+                    remapped += m[e].slot != e;
+                    outOfRange += m[e].slot != 0xFFFFFFFFu && m[e].slot >= longestCount;
+                    ++flags[m[e].flags];
+                }
+                line += std::format(", MTRL v{} {} materials ({} not identity, {} past the list), flags:", c.version, m.size(), remapped, outOfRange);
+                for (const auto& [v, n] : flags) line += std::format(" 0x{:X}x{}", v, n);
+            } catch (const std::exception& ex) { line += std::format(", MTRL error {}", ex.what()); }
+            found = true;
+            break;
+        }
+        if (!found) line += ", no MTRL after it";
+        print(line + "\n");
+    });
+}
+
+// Doors, characters and other props are not in the level mesh: entities
+// place them. To find how an entity names its model, every u32 of every
+// ENTI is matched against the hashes of the rigid meshes (and their SHAP
+// collision shapes), and every embedded string against resource names.
+void entityModelReport(const stdfs::path& root) {
+    std::map<std::uint32_t, std::string> hashes; // mesh hash -> a name for it
+    std::set<std::string> resourceNames;          // lower case, no extension, no folders
+    auto stem = [](std::string n) {
+        n = fs::toLower(n);
+        if (const auto slash = n.find_last_of("\\/"); slash != std::string::npos) n = n.substr(slash + 1);
+        if (const auto dot = n.rfind('.'); dot != std::string::npos) n = n.substr(0, dot);
+        return n;
+    };
+    struct Ent { std::string file; std::uint16_t type; std::vector<std::byte> raw; };
+    std::vector<Ent> ents;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            try {
+                if (tag == "SHAP") {
+                    const auto sh = asura::decodeSHAP(c.payload);
+                    hashes.emplace(sh.meshHash, "SHAP " + sh.sourcePath);
+                } else if (tag == "RSCF") {
+                    auto res = asura::parseResource(c);
+                    if (!res.resource) continue;
+                    const auto& r = *res.resource;
+                    if (!r.name.empty()) resourceNames.insert(stem(r.name));
+                    if (r.type == 0 && asura::isMeshId(r.unknown)) {
+                        const auto m = asura::decodeMesh(r.unknown, r.data);
+                        if (m.kind == asura::Mesh::Kind::Rigid) hashes.emplace(m.nameHash, std::format("rigid mesh in {}", path.filename().string()));
+                        if (!m.name.empty()) resourceNames.insert(stem(m.name));
+                    }
+                } else if (tag == "ENTI" && c.payload.size() >= 8) {
+                    Ent e{path.filename().string(), 0, std::vector<std::byte>(c.payload.begin(), c.payload.end())};
+                    e.type = static_cast<std::uint16_t>(pe::u32(e.raw, 4) & 0xFFFF);
+                    ents.push_back(std::move(e));
+                }
+            } catch (const std::exception&) {
+            }
+        }
+    });
+    print(std::format("{} mesh hashes, {} resource names, {} entities\n", hashes.size(), resourceNames.size(), ents.size()));
+    struct Hit { int count = 0; std::set<std::string> examples; };
+    std::map<std::pair<std::uint16_t, std::size_t>, Hit> hashHits; // (type, offset)
+    std::map<std::uint16_t, Hit> nameHits;
+    std::map<std::uint16_t, int> perType;
+    for (const auto& e : ents) {
+        ++perType[e.type];
+        for (std::size_t o = 0; o + 4 <= e.raw.size(); o += 4) {
+            const auto v = pe::u32(e.raw, o);
+            if (v < 0x10000) continue;
+            if (auto it = hashes.find(v); it != hashes.end()) {
+                auto& h = hashHits[{e.type, o}];
+                ++h.count;
+                if (h.examples.size() < 3) h.examples.insert(std::format("{} 0x{:08X} {}", e.file, v, it->second));
+            }
+        }
+        // embedded strings of 4+ printable characters
+        std::string cur;
+        for (std::size_t k = 0; k <= e.raw.size(); ++k) {
+            const char ch = k < e.raw.size() ? static_cast<char>(e.raw[k]) : '\0';
+            if (ch >= 0x20 && ch < 0x7F) { cur += ch; continue; }
+            if (cur.size() >= 4 && resourceNames.count(stem(cur))) {
+                auto& h = nameHits[e.type];
+                ++h.count;
+                if (h.examples.size() < 6) h.examples.insert(e.file + " '" + cur + "'");
+            }
+            cur.clear();
+        }
+    }
+    print("Entity words that are a mesh hash (type, byte offset: hits / entities of the type):\n");
+    for (const auto& [key, h] : hashHits) {
+        print(std::format("  type 0x{:04X} +{}: {} / {}\n", key.first, key.second, h.count, perType[key.first]));
+        for (const auto& x : h.examples) print("      " + x + "\n");
+    }
+    print("Entity strings that name a resource (type: hits / entities of the type):\n");
+    for (const auto& [type, h] : nameHits) {
+        print(std::format("  type 0x{:04X}: {} / {}\n", type, h.count, perType[type]));
+        for (const auto& x : h.examples) print("      " + x + "\n");
+    }
+}
+
 void frontendReport(const stdfs::path& root) {
     asura::StringTable text;
     if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr")) {
@@ -2118,6 +2296,8 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("front end: string table, menu tables from Dredd.exe", [&] { frontendReport(root); });
     guarded("executable: Dredd.exe header, sections, imports, RTTI class names, gameplay strings", [&] { executableReport(root); });
     guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
+    guarded("entity models: mesh hashes and resource names inside ENTI", [&] { entityModelReport(root); });
+    guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });
     guarded("scan", [&] { cmdScan(root); });
     guarded("tags (field analysis, 3 samples, 64 bytes each)", [&] { cmdTags(root, "", 3, 64, true); });

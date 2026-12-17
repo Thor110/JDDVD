@@ -179,8 +179,17 @@ Profile parseProfile(std::string_view text) {
     p.musicVolume = std::clamp(p.musicVolume, 0.0f, 1.0f);
     p.soundVolume = std::clamp(p.soundVolume, 0.0f, 1.0f);
     p.brightness = std::clamp(p.brightness, 0.0f, 1.0f);
-    p.screenWidth = std::max(p.screenWidth, 640);
-    p.screenHeight = std::max(p.screenHeight, 480);
+    // version 2 saved our old 800 x 600 window default without being asked
+    if (version < 3 && p.screenWidth == 800 && p.screenHeight == 600 && !p.fullscreen) {
+        p.screenWidth = p.screenHeight = 0;
+        p.fullscreen = true;
+    }
+    if (p.screenWidth <= 0 || p.screenHeight <= 0) {
+        p.screenWidth = p.screenHeight = 0; // desktop
+    } else {
+        p.screenWidth = std::max(p.screenWidth, 640);
+        p.screenHeight = std::max(p.screenHeight, 480);
+    }
     return p;
 }
 

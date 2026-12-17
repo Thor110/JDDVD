@@ -125,6 +125,9 @@ private:
 
     // options work copies
     std::vector<std::pair<int, int>> resolutions_;
+    std::pair<int, int> desktop_{1280, 720};
+    void useDesktopIfUnset(); // a profile with no resolution gets the desktop's, full screen
+    void applyVideo();
     std::string newProfileName_, renameText_;
     int videoWidth_ = 800, videoHeight_ = 600; // audio/video page, applied on "Accept changes"
     bool videoFullscreen_ = false;

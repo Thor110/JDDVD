@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#include <utility>
 
 namespace jddvd::render {
 
@@ -60,7 +61,10 @@ inline float fastLog2(float x) {
     return exponent + (m - 1.0f);
 }
 
+constexpr float kEdgeSlack = 1e-4f; // in barycentric units
+
 inline int wrap(int i, int n, bool pow2) { return pow2 ? (i & (n - 1)) : ((i % n) + n) % n; }
+inline int clampIndex(int i, int n) { return std::clamp(i, 0, n - 1); }
 
 // Bilinear sample of one mip level, wrapping; returns 0xAARRGGBB as floats.
 inline void sample(const Texture& t, const Texture::Level& lv, float u, float v, float out[4]) {
@@ -68,8 +72,11 @@ inline void sample(const Texture& t, const Texture::Level& lv, float u, float v,
     const float x = u * static_cast<float>(lv.width) - 0.5f, y = v * static_cast<float>(lv.height) - 0.5f;
     const float fx0 = std::floor(x), fy0 = std::floor(y);
     const float fx = x - fx0, fy = y - fy0;
-    const int x0 = wrap(static_cast<int>(fx0), lv.width, pow2), x1 = wrap(static_cast<int>(fx0) + 1, lv.width, pow2);
-    const int y0 = wrap(static_cast<int>(fy0), lv.height, pow2), y1 = wrap(static_cast<int>(fy0) + 1, lv.height, pow2);
+    const int ix = static_cast<int>(fx0), iy = static_cast<int>(fy0);
+    const int x0 = t.clampEdges ? clampIndex(ix, lv.width) : wrap(ix, lv.width, pow2);
+    const int x1 = t.clampEdges ? clampIndex(ix + 1, lv.width) : wrap(ix + 1, lv.width, pow2);
+    const int y0 = t.clampEdges ? clampIndex(iy, lv.height) : wrap(iy, lv.height, pow2);
+    const int y1 = t.clampEdges ? clampIndex(iy + 1, lv.height) : wrap(iy + 1, lv.height, pow2);
     const std::uint32_t* base = t.pixels.data() + lv.offset;
     const auto at = [&](int px, int py) { return base[static_cast<std::size_t>(py) * static_cast<std::size_t>(lv.width) + static_cast<std::size_t>(px)]; };
     const std::uint32_t a = at(x0, y0), b = at(x1, y0), c = at(x0, y1), d = at(x1, y1);
@@ -102,6 +109,7 @@ void Rasterizer::clear(std::uint32_t argb) {
     std::fill(colour_.begin(), colour_.end(), argb);
     std::fill(depth_.begin(), depth_.end(), 0.0f);
     tris_.clear();
+    blendTris_.clear();
 }
 
 void Rasterizer::project(const Vertex& v, Screen& out) const {
@@ -110,32 +118,64 @@ void Rasterizer::project(const Vertex& v, Screen& out) const {
 }
 
 void Rasterizer::draw(const Vertex& a, const Vertex& b, const Vertex& c, const Texture* texture) {
-    // Clip against the near plane: a triangle crossing it becomes one or two.
-    const Vertex* in[3] = {&a, &b, &c};
-    Vertex poly[4];
-    int n = 0;
-    for (int i = 0; i < 3; ++i) {
-        const Vertex& p0 = *in[i];
-        const Vertex& p1 = *in[(i + 1) % 3];
-        const bool in0 = p0.z >= nearZ_, in1 = p1.z >= nearZ_;
-        if (in0) poly[n++] = p0;
-        if (in0 != in1) {
-            const float f = (nearZ_ - p0.z) / (p1.z - p0.z);
-            auto lerp = [f](float x, float y) { return x + (y - x) * f; };
-            poly[n++] = {lerp(p0.x, p1.x), lerp(p0.y, p1.y), nearZ_, lerp(p0.u, p1.u), lerp(p0.v, p1.v),
-                         lerp(p0.r, p1.r), lerp(p0.g, p1.g), lerp(p0.b, p1.b)};
+    // Clip in view space against the near plane and the four sides of the
+    // view, each side pushed out by a guard band. Without the side planes a
+    // huge triangle (the sky box, or a floor running under the camera) that
+    // was cut at the near plane projects to screen coordinates in the
+    // millions, and the edge functions lose all float precision: wrong
+    // pixels and torn triangles at some angles.
+    constexpr float kGuard = 64.0f; // pixels
+    const float left = (cx_ + kGuard) / focal_, right = (static_cast<float>(width_) - cx_ + kGuard) / focal_;
+    const float top = (cy_ + kGuard) / focal_, bottom = (static_cast<float>(height_) - cy_ + kGuard) / focal_;
+    // plane: distance(v) = px * x + py * y + pz * z + pw >= 0 keeps v
+    const float planes[5][4] = {
+        {0, 0, 1, -nearZ_},  // z >= near
+        {1, 0, left, 0},     // x >= -left * z
+        {-1, 0, right, 0},   // x <= right * z
+        {0, -1, top, 0},     // y <= top * z (screen y grows down)
+        {0, 1, bottom, 0},   // y >= -bottom * z
+    };
+    constexpr int kMax = 9; // a triangle clipped by 5 planes has at most 8 corners
+    Vertex bufA[kMax], bufB[kMax];
+    Vertex* cur = bufA;
+    Vertex* nxt = bufB;
+    cur[0] = a;
+    cur[1] = b;
+    cur[2] = c;
+    int n = 3;
+    for (const auto& pl : planes) {
+        auto dist = [&pl](const Vertex& v) { return pl[0] * v.x + pl[1] * v.y + pl[2] * v.z + pl[3]; };
+        bool allIn = true;
+        for (int i = 0; i < n; ++i)
+            if (dist(cur[i]) < 0) { allIn = false; break; }
+        if (allIn) continue;
+        int m = 0;
+        for (int i = 0; i < n && m + 2 <= kMax; ++i) {
+            const Vertex& p0 = cur[i];
+            const Vertex& p1 = cur[(i + 1) % n];
+            const float d0 = dist(p0), d1 = dist(p1);
+            if (d0 >= 0) nxt[m++] = p0;
+            if ((d0 >= 0) != (d1 >= 0)) {
+                const float f = d0 / (d0 - d1);
+                auto lerp = [f](float x, float y) { return x + (y - x) * f; };
+                nxt[m++] = {lerp(p0.x, p1.x), lerp(p0.y, p1.y), lerp(p0.z, p1.z), lerp(p0.u, p1.u), lerp(p0.v, p1.v),
+                            lerp(p0.r, p1.r), lerp(p0.g, p1.g), lerp(p0.b, p1.b)};
+            }
         }
+        n = m;
+        if (n < 3) return;
+        std::swap(cur, nxt);
     }
-    if (n < 3) return;
-    Screen s[4];
-    for (int i = 0; i < n; ++i) project(poly[i], s[i]);
+    for (int i = 0; i < n; ++i) cur[i].z = std::max(cur[i].z, nearZ_); // rounding on the near cut
+    Screen s[kMax];
+    for (int i = 0; i < n; ++i) project(cur[i], s[i]);
     for (int i = 1; i + 1 < n; ++i) {
         Tri t{{s[0], s[i], s[i + 1]}, texture, 0, 0};
         t.minY = std::min({t.p[0].y, t.p[1].y, t.p[2].y});
         t.maxY = std::max({t.p[0].y, t.p[1].y, t.p[2].y});
         const float minX = std::min({t.p[0].x, t.p[1].x, t.p[2].x}), maxX = std::max({t.p[0].x, t.p[1].x, t.p[2].x});
         if (t.maxY < 0 || t.minY >= static_cast<float>(height_) || maxX < 0 || minX >= static_cast<float>(width_)) continue;
-        tris_.push_back(t);
+        (texture && texture->alphaBlend ? blendTris_ : tris_).push_back(t);
     }
 }
 
@@ -157,29 +197,28 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
     const float A2 = (p0.y - p1.y) * inv, B2 = (p1.x - p0.x) * inv, C2 = (p0.x * p1.y - p1.x * p0.y) * inv;
     const Texture* tex = t.texture && !t.texture->levels.empty() ? t.texture : nullptr;
     const bool cutout = tex && tex->cutout;
-    // Mip level: texels per pixel across the triangle, scaled per pixel by
-    // depth (a surface twice as far covers half the pixels each way).
-    float lodBase = 0;
+    const bool blend = tex && tex->alphaBlend;
+    // Mip level per pixel from the screen-space derivatives of the
+    // perspective-correct u, v. u = U / w with U = u/w and w = 1/z both
+    // linear on screen, so du/dx = (dU/dx - u * dw/dx) / w. (Taking one
+    // texel-per-pixel ratio for the whole triangle went badly wrong on
+    // triangles that run from beside the eye far into the distance, like
+    // sky faces and long floors: they sampled the 1x1 level at some angles.)
     const int maxLevel = tex ? static_cast<int>(tex->levels.size()) - 1 : 0;
-    if (tex) {
-        float uv[3][2];
-        for (int k = 0; k < 3; ++k) {
-            const float z = 1.0f / t.p[k].w;
-            uv[k][0] = t.p[k].uw * z;
-            uv[k][1] = t.p[k].vw * z;
-        }
-        const float texelArea = std::fabs((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])) *
-                                static_cast<float>(tex->width) * static_cast<float>(tex->height);
-        const float zc = 3.0f / (p0.w + p1.w + p2.w);
-        lodBase = texelArea > 0 ? 0.5f * fastLog2(texelArea / std::fabs(area)) - fastLog2(zc) : 0.0f;
-    }
+    const float dWdx = A0 * p0.w + A1 * p1.w + A2 * p2.w, dWdy = B0 * p0.w + B1 * p1.w + B2 * p2.w;
+    const float dUdx = A0 * p0.uw + A1 * p1.uw + A2 * p2.uw, dUdy = B0 * p0.uw + B1 * p1.uw + B2 * p2.uw;
+    const float dVdx = A0 * p0.vw + A1 * p1.vw + A2 * p2.vw, dVdy = B0 * p0.vw + B1 * p1.vw + B2 * p2.vw;
+    const float texW = tex ? static_cast<float>(tex->width) : 0.0f, texH = tex ? static_cast<float>(tex->height) : 0.0f;
     for (int y = y0; y <= y1; ++y) {
         const float py = static_cast<float>(y) + 0.5f, px = static_cast<float>(x0) + 0.5f;
         float e0 = A0 * px + B0 * py + C0, e1 = A1 * px + B1 * py + C1, e2 = A2 * px + B2 * py + C2;
         std::uint32_t* crow = colour_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
         float* drow = depth_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
         for (int x = x0; x <= x1; ++x, e0 += A0, e1 += A1, e2 += A2) {
-            if (e0 < 0 || e1 < 0 || e2 < 0) continue;
+            // A hair of overlap: a pixel centre on an edge two triangles share
+            // can round to just outside both, leaving a crack. Drawing it
+            // twice is harmless (equal depth keeps the first).
+            if (e0 < -kEdgeSlack || e1 < -kEdgeSlack || e2 < -kEdgeSlack) continue;
             const float w = e0 * p0.w + e1 * p1.w + e2 * p2.w;
             if (w <= drow[x]) continue;
             const float z = 1.0f / w;
@@ -189,13 +228,30 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
             if (tex) {
                 const float u = (e0 * p0.uw + e1 * p1.uw + e2 * p2.uw) * z;
                 const float v = (e0 * p0.vw + e1 * p1.vw + e2 * p2.vw) * z;
-                const int level = std::clamp(static_cast<int>(lodBase + fastLog2(z)), 0, maxLevel);
+                int level = 0;
+                if (maxLevel > 0) {
+                    const float ux = (dUdx - u * dWdx) * z * texW, vx = (dVdx - v * dWdx) * z * texH;
+                    const float uy = (dUdy - u * dWdy) * z * texW, vy = (dVdy - v * dWdy) * z * texH;
+                    const float rho2 = std::max(ux * ux + vx * vx, uy * uy + vy * vy); // texels per pixel, squared
+                    if (rho2 > 1.0f) level = std::min(static_cast<int>(0.5f * fastLog2(rho2)), maxLevel);
+                }
                 float texel[4];
                 sample(*tex, tex->levels[static_cast<std::size_t>(level)], u, v, texel);
                 if (cutout && texel[0] < 128.0f) continue;
+                if (blend && texel[0] <= 10.0f) continue; // the original's alpha reference
                 r *= texel[1];
                 g *= texel[2];
                 b *= texel[3];
+                if (blend) {
+                    const float a = texel[0] / 255.0f, keep = 1.0f - a;
+                    const std::uint32_t d = crow[x];
+                    r = r * a + static_cast<float>(d >> 16 & 0xFF) * keep;
+                    g = g * a + static_cast<float>(d >> 8 & 0xFF) * keep;
+                    b = b * a + static_cast<float>(d & 0xFF) * keep;
+                    const auto c8 = [](float c) { return static_cast<std::uint32_t>(std::clamp(c + 0.5f, 0.0f, 255.0f)); };
+                    crow[x] = 0xFF000000u | c8(r) << 16 | c8(g) << 8 | c8(b);
+                    continue; // no depth write: what is behind stays visible
+                }
             } else {
                 r *= 255.0f;
                 g *= 255.0f;
@@ -214,12 +270,13 @@ void Rasterizer::flush(int threads) {
     constexpr int kChunk = 16;
     threads = std::clamp(threads, 1, 32);
     auto work = [this, threads](int id) {
-        for (const auto& t : tris_) {
-            const int first = std::max(0, static_cast<int>(t.minY)) / kChunk;
-            const int last = std::min(height_ - 1, static_cast<int>(t.maxY)) / kChunk;
-            for (int c = first; c <= last; ++c)
-                if (c % threads == id) rasterize(t, c * kChunk, std::min(height_, (c + 1) * kChunk));
-        }
+        for (const auto* list : {&tris_, &blendTris_}) // opaque first, then blended in queue order
+            for (const auto& t : *list) {
+                const int first = std::max(0, static_cast<int>(t.minY)) / kChunk;
+                const int last = std::min(height_ - 1, static_cast<int>(t.maxY)) / kChunk;
+                for (int c = first; c <= last; ++c)
+                    if (c % threads == id) rasterize(t, c * kChunk, std::min(height_, (c + 1) * kChunk));
+            }
     };
     if (threads == 1) {
         work(0);
@@ -231,6 +288,7 @@ void Rasterizer::flush(int threads) {
         for (auto& th : pool) th.join();
     }
     tris_.clear();
+    blendTris_.clear();
 }
 
 } // namespace jddvd::render

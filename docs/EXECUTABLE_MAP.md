@@ -1,0 +1,92 @@
+# Map of the original executable
+
+This is a map of the original game's executable, built from the Ghidra
+export, so the work can follow one area at a time. It is written in our own
+words. No code is copied from the export, and the engine never reads the
+executable while it runs.
+
+Addresses are virtual addresses in the original `DreddVsDeath.exe` (image
+base 0x400000). The counts leave out exception-unwind stubs and thunks.
+Where an area's job is not known yet, it says "unknown". The names are ours.
+
+| Range | Area | Functions |
+|---|---|---|
+| 401000–41C000 | Core: resource containers, maths, the material table (0x404xxx), collision and body physics (0x40E110, 0x40F870, 0x40FD70) | 420 |
+| 41C000–427000 | Particles and weather (particle templates, rain drops) | 220 |
+| 427000–433000 | Unknown | 252 |
+| 433000–43F000 | Level chunk loaders: a dispatcher at 0x438260; SKYB 0x43A190, TXFL 0x43A4B0, MTRL 0x438F90, ENTI 0x435F90, STPS 0x43A290 | 219 |
+| 43F000–459000 | Multiplayer administration and more; mostly unknown | 643 |
+| 459000–45C000 | Console: commands, variables, remote commands | 55 |
+| 45C000–462000 | Unknown | 164 |
+| 462000–466000 | Cutscenes | 68 |
+| 466000–46D800 | Unknown; called from the front end and the save code | 238 |
+| 46D800–46DF00 | Entity loading | — |
+| 46DF00–46EA00 | Platform: timer, message pump, keyboard, window creation | — |
+| 46EA00–47A600 | Direct3D 8 renderer: fog texture, shaders, screenshots (0x479E00) | 149 |
+| 47A600–47D300 | Sound (DirectSound, WAV) | 101 |
+| 47D300–47E100 | DirectInput | 26 |
+| 47E100–480200 | Network | 48 |
+| 480200–480600 | File input (memory-mapped) | — |
+| 480600–484400 | Render resources: the Env level mesh loader (0x4839A0), meshes (0x483800, 0x483BF0) | 56 |
+| 484400–489600 | Saves, checkpoints, network and sentence statistics | 86 |
+| 489600–4A0000 | Front end | 265 |
+| 4A0000–4DE900 | Game objects: weapons, pickups, character types, the player (0x4AD5A0, 0x4AE5E0, 0x4C4C90, 0x4C7440) | 898 |
+| 4DE900–4EA000 | HUD | 93 |
+| 4EA000–4F6000 | Unknown | 181 |
+| 4F6000–514700 | Effects and weapons: decals, cape, litter, muzzle flashes | 411 |
+| 514700–51F000 | Speech text (tannoy, scripted lines) | 52 |
+| 51F000–550000 | AI: behaviours, fuzzy sets | 791 |
+| 550000–562000 | Game modes, multiplayer rules, votes, console command list | 367 |
+| 562000–56DE00 | Application: start-up, configuration, save files (`*.dsg`), video playback, character list | 242 |
+| 56DE00–575A00 | Third-party online matchmaking SDK | 120 |
+| 575A00– | Other third-party code: imports, D3DX texture compression and shader assembler, libpng, zlib, the C runtime | 1370 |
+
+## World space
+
+The original's world is **y-down**. Three findings agree:
+
+- The ground test counts a contact as floor when the contact normal's y is
+  below −0.458, and as flat floor below −0.707.
+- A jump subtracts 5 from the body's y velocity.
+- The skeletons stand upright in the model viewer only when y points down.
+
+The engine is y-up. Every position from the data is turned 180° about the x
+axis on load, so (x, y, z) becomes (x, −y, −z). That is a rotation and not
+a mirror, so left and right stay where they were. A yaw from the data
+becomes π − yaw. All of this lives in `src/game/WorldSpace.hpp`.
+
+## Player movement
+
+This is what the player code does, in order:
+
+1. **Commands.** The input becomes a command word and two stick axes. Bit
+   0x10 asks for a jump. Bit 0x40 toggles crouch, which swaps the collision
+   body. 0x80, 0x200, 0x400, 0x4 and 0x4000 start other actions (weapon and
+   interaction states; not mapped yet).
+2. **Walk speed.** The forward axis times one speed when it is above zero
+   (forward). The same axis times another speed when it is below zero
+   (backward). The side axis uses the backward speed. Both are scaled down
+   when certain body flags are set (possibly crouching), and capped by a
+   limit that a heavy landing lowers for a moment.
+3. **Acceleration.** The current walk velocity moves towards the wanted one
+   by at most a fixed acceleration times the frame time, on each axis.
+4. **Jump.** A jump only happens when the body touches ground (body flag 2
+   or 4) and the jump timer has run out. It adds 5 units/s upwards and sets
+   the timer to one second.
+5. **Physics step.** Gravity times the frame time is added to the y
+   velocity, unless the body's "no gravity" flag (0x20) is set. The
+   displacement is (walk velocity + physics velocity) × frame time. Every
+   step scales by the frame time, so this part of the original does not
+   look frame-rate dependent. The jump bug may come from somewhere else,
+   such as how input is sampled or the timer. Our engine avoids it either
+   way by stepping at a fixed rate.
+6. **Mover.** The body slides along what it hits, up to 10 times per step.
+   Contacts closer than 0.1 are pushed out. A short probe down (0.02)
+   keeps the body on the ground.
+
+The gravity, the walk and run speeds and the acceleration are globals
+whose values are not in the export. `asura_tool report` prints them in
+the section "player movement globals, by name". Until a report shows
+them, the engine's values in `src/game/Character.hpp` are provisional.
+The jump of 5, the one-second jump timer and the ground limit of 0.458
+come from the code itself.

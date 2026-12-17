@@ -1,4 +1,5 @@
 #include "game/Character.hpp"
+#include "game/WorldSpace.hpp"
 
 #include "formats/asura/Collision.hpp"
 
@@ -55,7 +56,7 @@ void CollisionWorld::addEmod(const asura::Emod& emod) {
         const auto& v = o.mesh.vertices;
         for (const auto& t : o.mesh.triangles()) {
             if (t[0] >= v.size() || t[1] >= v.size() || t[2] >= v.size()) continue;
-            auto at = [&](std::uint32_t i) { return Vec3{v[i][0] + o.pivot[0], v[i][1] + o.pivot[1], v[i][2] + o.pivot[2]}; };
+            auto at = [&](std::uint32_t i) { return world::fromData({v[i][0] + o.pivot[0], v[i][1] + o.pivot[1], v[i][2] + o.pivot[2]}); };
             addTriangle(at(t[0]), at(t[1]), at(t[2]));
         }
     }
@@ -180,8 +181,10 @@ void Character::step(const CollisionWorld& world, MoveInput& input, float dt) {
     const float control = grounded ? 1.0f : params.airControl;
     for (int k : {0, 2}) velocity[static_cast<std::size_t>(k)] += (wish[static_cast<std::size_t>(k)] * speed - velocity[static_cast<std::size_t>(k)]) * std::min(1.0f, control * 12.0f * dt);
 
-    if (input.jump && grounded) {
-        velocity[1] = params.jumpSpeed;
+    jumpTimer = std::max(0.0f, jumpTimer - dt);
+    if (input.jump && grounded && jumpTimer <= 0) {
+        velocity[1] = std::max(velocity[1], 0.0f) + params.jumpSpeed;
+        jumpTimer = params.jumpCooldown;
         grounded = false;
         ++jumps;
     }

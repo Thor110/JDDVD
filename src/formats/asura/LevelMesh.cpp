@@ -12,7 +12,9 @@ std::vector<LevelObject::Triangle> LevelObject::triangles() const {
     std::vector<Triangle> out;
     for (const auto& p : parts) {
         const std::size_t begin = p.indexStart;
-        const std::size_t end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount);
+        // indexCount is the part's triangle count (Direct3D's primitive
+        // count): its strip uses indexCount + 2 indices.
+        const std::size_t end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount + 2);
         const std::uint32_t base = partIndicesRelative ? p.vertexStart : 0;
         for (std::size_t i = begin + 2; i < end; ++i) {
             std::uint32_t a = indices[i - 2] + base, b = indices[i - 1] + base, c = indices[i] + base;

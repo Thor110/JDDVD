@@ -25,6 +25,14 @@ struct Texture {
     struct Level { int width, height; std::size_t offset; };
     std::vector<Level> levels;          // halved down to 1x1 (box filter)
     bool cutout = false;
+    // Blended by its alpha, as the original draws materials with flag 2
+    // (MTRL): alpha test "greater than 10" (of 255), then source alpha over
+    // what is behind, without writing depth. Drawn after every opaque
+    // triangle, in the order queued: queue them back to front.
+    bool alphaBlend = false;
+    // Clamp at the edges instead of tiling (sky box faces: wrapping
+    // bilinear filtering bleeds the opposite edge into every seam).
+    bool clampEdges = false;
 };
 
 // Converts an image, builds its mip levels, and decides from its alpha
@@ -61,7 +69,7 @@ public:
     [[nodiscard]] const std::uint32_t* pixels() const { return colour_.data(); }
     // 1/z at a pixel (0 = nothing drawn), for tests.
     [[nodiscard]] float depthAt(int x, int y) const { return depth_[static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) + static_cast<std::size_t>(x)]; }
-    [[nodiscard]] std::size_t queued() const { return tris_.size(); }
+    [[nodiscard]] std::size_t queued() const { return tris_.size() + blendTris_.size(); }
 
 private:
     // A projected corner: screen position and everything else divided by z,
@@ -83,6 +91,7 @@ private:
     std::vector<std::uint32_t> colour_;
     std::vector<float> depth_;
     std::vector<Tri> tris_;
+    std::vector<Tri> blendTris_; // alpha-blended, drawn after tris_
 };
 
 } // namespace jddvd::render

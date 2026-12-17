@@ -129,9 +129,17 @@ void Engine::initFrontEnd() {
 void Engine::applyVideo(const frontend::Profile& p) {
     if (!config_.screenshot.empty()) return; // keep test runs at their size
     if (p.fullscreen) {
+        // The desktop's own size runs borderless on the desktop (no mode
+        // switch); any other size asks the display for the closest mode.
+        const SDL_DisplayID display = SDL_GetDisplayForWindow(window_);
+        const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(display);
         SDL_DisplayMode mode{};
-        if (SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(window_), p.screenWidth, p.screenHeight, 0.0f, false, &mode))
+        if (desktop && desktop->w == p.screenWidth && desktop->h == p.screenHeight)
+            SDL_SetWindowFullscreenMode(window_, nullptr);
+        else if (SDL_GetClosestFullscreenDisplayMode(display, p.screenWidth, p.screenHeight, 0.0f, false, &mode))
             SDL_SetWindowFullscreenMode(window_, &mode);
+        else
+            SDL_SetWindowFullscreenMode(window_, nullptr); // no such mode: borderless at the desktop size
         SDL_SetWindowFullscreen(window_, true);
     } else {
         SDL_SetWindowFullscreen(window_, false);

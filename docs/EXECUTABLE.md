@@ -101,6 +101,28 @@ lists the float constants in the timer and movement code so we can find
 that tolerance. Our engine avoids the whole class of bug with fixed 1/60 s
 steps (see above).
 
+**The level renderer (Ghidra export).** Behaviour only, in our words:
+
+- Render state helpers: 0x479920 sets the alpha test (D3DRS_ALPHATESTENABLE)
+  with reference 10 and GREATER; 0x478920 switches alpha blending; 0x478940
+  picks a blend mode (0 off: ONE/ZERO; 1: SRCALPHA/INVSRCALPHA; 2: ONE/
+  INVSRCALPHA? (1/4); 3 and 4: 9/1 and 9/3); 0x478B50 sets texture stage
+  modes (mode 1: stage 0 colour MODULATE2X of texture and diffuse, alpha
+  MODULATE; stage 1 off).
+- The level draw loop (0x472B00) reads each part's material. Material flag
+  0x1: a second texture stage in mode 5, no blending. Otherwise flag 0x2
+  (tested by 0x472CF0) turns on blend mode 1 and the alpha test; without it
+  the surface is opaque. Each part is drawn with DrawIndexedPrimitive
+  (D3DPT_TRIANGLESTRIP, part vertexStart, vertexCount, indexStart, count):
+  so the count is a triangle count (see FORMATS.md, "Meshes").
+- Chunk loaders (0x438260 dispatches by tag): MTRL (0x438F90) replaces the
+  current material table with its entries, mapping each texture index
+  through the current texture table; TXFL (0x43A4B0) stores texture flags,
+  and for version 0 also ORs flags & 0x5E87 into the materials; SKYB is
+  read by 0x43A190; the Env resource (0x4839A0) maps every part's material
+  through the current material table and fills one vertex buffer (36-byte
+  vertices) and one index buffer per object.
+
 **The jump, end to end (report 27 and the Ghidra export).**
 
 1. *Key press.* Jump is binding slot 17 (Space by default; the user saw it

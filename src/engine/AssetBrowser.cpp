@@ -4,8 +4,11 @@
 
 #include "core/FileSystem.hpp"
 #include "formats/asura/Chunks.hpp"
+#include "game/WorldSpace.hpp"
 
 #include <utility>
+#include <map>
+#include <cstdint>
 #include <algorithm>
 #include <thread>
 #include <cmath>
@@ -144,7 +147,7 @@ void AssetBrowser::loadCurrent() {
         }
         mesh_ = asura::decodeMesh(e->id, *data);
         for (const auto& v : mesh_->vertices) {
-            positions_.push_back(v.pos);
+            positions_.push_back(world::fromData(v.pos));
             uvs_.push_back(v.uv);
         }
         triangles_ = mesh_->triangles();
@@ -183,12 +186,15 @@ void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
                 for (const auto& m : asura::decodeSoundMappings(*data)) mappings.push_back(m);
         for (const auto* c : index_.chunksIn(container, "PHON"))
             if (auto data = asura::ResourceIndex::readData(*c))
-                for (auto& e : asura::decodePHON(*data)) emitters_.push_back(e);
+                for (auto& e : asura::decodePHON(*data)) {
+                    e.position = world::fromData(e.position);
+                    emitters_.push_back(e);
+                }
         for (const auto* c : index_.chunksIn(container, "esfx"))
             if (auto data = asura::ResourceIndex::readData(*c)) {
                 const auto fx = asura::decodeEnvEffect(c->chunkVersion, *data);
                 effectColour_ = fx.colour;
-                for (const auto& p : fx.points) effectPoints_.push_back({p[0], p[1], p[2]});
+                for (const auto& p : fx.points) effectPoints_.push_back(world::fromData({p[0], p[1], p[2]}));
                 effectInfo_ = std::format("esfx type {} size {:.3g} colour {:.2g} {:.2g} {:.2g} param {:.3g}, {} points",
                                           fx.type, fx.size, fx.colour[0], fx.colour[1], fx.colour[2], fx.param, fx.points.size());
             }
@@ -207,14 +213,22 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
     std::size_t failed = 0;
     for (const auto* c : index_.chunksIn(container, "ENTI")) {
         try {
-            if (auto data = asura::ResourceIndex::readData(*c)) entities_.push_back(asura::decodeENTI(*data));
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                auto e = asura::decodeENTI(*data);
+                e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
+                entities_.push_back(std::move(e));
+            }
         } catch (const std::exception&) {
             ++failed;
         }
     }
     for (const auto* c : index_.chunksIn(container, "STPS")) {
         try {
-            if (auto data = asura::ResourceIndex::readData(*c)) startPoints_.push_back(asura::decodeSTPS(c->chunkVersion, *data));
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                auto sp = asura::decodeSTPS(c->chunkVersion, *data);
+                sp.position = world::fromData(sp.position);
+                startPoints_.push_back(sp);
+            }
         } catch (const std::exception&) {
             ++failed;
         }
@@ -246,7 +260,7 @@ void AssetBrowser::gotoNextStart() {
     if (startPoints_.empty()) { status_ = "no start points (STPS) in this level"; return; }
     const auto& sp = startPoints_[startCursor_ % startPoints_.size()];
     ++startCursor_;
-    camYaw_ = sp.yaw();
+    camYaw_ = world::yawFromData(sp.yaw());
     camPitch_ = 0;
     if (walk_) {
         player_.position = sp.position;
@@ -256,7 +270,7 @@ void AssetBrowser::gotoNextStart() {
         camPos_ = {sp.position[0], sp.position[1] + 1.65f, sp.position[2]};
     }
     status_ = std::format("start point {} of {}: index {} at {:.2f} {:.2f} {:.2f}, facing {:.0f} deg", (startCursor_ - 1) % startPoints_.size() + 1,
-                          startPoints_.size(), sp.index, sp.position[0], sp.position[1], sp.position[2], sp.yaw() * 57.29578f);
+                          startPoints_.size(), sp.index, sp.position[0], sp.position[1], sp.position[2], world::yawFromData(sp.yaw()) * 57.29578f);
 }
 
 // The camera (or the walking player) to the next shown entity, facing its way.
@@ -268,7 +282,7 @@ void AssetBrowser::gotoNextEntity() {
         const auto& e = entities_[i];
         if (!entityShown(e)) continue;
         entityCursor_ = i + 1;
-        camYaw_ = asura::entityYaw(e.rotation);
+        camYaw_ = world::yawFromData(asura::entityYaw(e.rotation));
         camPitch_ = 0;
         if (walk_) {
             player_.position = e.position;
@@ -279,7 +293,7 @@ void AssetBrowser::gotoNextEntity() {
         }
         status_ = std::format("entity id {} type 0x{:X}{} at {:.2f} {:.2f} {:.2f}, facing {:.0f} deg", e.id, e.type,
                               e.name.empty() ? "" : " \"" + e.name + "\"", e.position[0], e.position[1], e.position[2],
-                              asura::entityYaw(e.rotation) * 57.29578f);
+                              world::yawFromData(asura::entityYaw(e.rotation)) * 57.29578f);
         return;
     }
     status_ = "no entity of this type is placed";
@@ -346,7 +360,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         for (const auto& o : levelMesh_->objects) {
             const auto base = static_cast<std::uint32_t>(positions_.size());
             for (const auto& v : o.vertices) {
-                positions_.push_back(v.pos);
+                positions_.push_back(world::fromData(v.pos));
                 uvs_.push_back(v.uv);
                 const auto c = v.colour; // bytes B, G, R, A
                 vertexColours_.push_back(SDL_FColor{static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f,
@@ -368,7 +382,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     for (const auto& o : level_->objects) {
         const auto base = static_cast<std::uint32_t>(positions_.size());
         // EMOD vertices are relative to the object's pivot (Env = EMOD + pivot, report 5).
-        for (const auto& v : o.mesh.vertices) positions_.push_back({v[0] + o.pivot[0], v[1] + o.pivot[1], v[2] + o.pivot[2]});
+        for (const auto& v : o.mesh.vertices) positions_.push_back(world::fromData({v[0] + o.pivot[0], v[1] + o.pivot[1], v[2] + o.pivot[2]}));
         // A stable colour per object, from its name.
         const auto h = static_cast<std::uint32_t>(std::hash<std::string>{}(o.name) ^ (objectIndex++ * 0x9E3779B9u));
         const SDL_FColor col{0.35f + 0.5f * static_cast<float>(h & 0xFF) / 255.0f,
@@ -407,7 +421,10 @@ void AssetBrowser::loadSky(const std::filesystem::path& container) {
         if (!e) continue;
         if (auto data = asura::ResourceIndex::readData(*e)) {
             try {
-                skyTextures_[static_cast<std::size_t>(f)] = render::makeTexture(image::decodeAuto(*data));
+                auto& tex = skyTextures_[static_cast<std::size_t>(f)];
+                tex = render::makeTexture(image::decodeAuto(*data));
+                tex.clampEdges = true;
+                tex.cutout = false;
                 ++found;
             } catch (const std::exception&) {}
         }
@@ -479,23 +496,83 @@ void AssetBrowser::loadMaterialTextures() {
     }
     textChoice_ %= lists.size();
     const auto& names = lists[textChoice_];
-    std::size_t found = 0;
-    materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
-    rasterTextures_.assign(materialTextures_.size(), render::Texture{});
-    for (std::size_t m = 0; m < materialTextures_.size() && m < names.size(); ++m) {
-        const auto* e = index_.find(names[m]);
-        if (!e) continue;
-        if (auto data = asura::ResourceIndex::readData(*e)) {
-            try {
-                const auto img = image::decodeAuto(*data);
-                materialTextures_[m] = uploadTexture(img);
-                rasterTextures_[m] = render::makeTexture(img);
-                ++found;
-            } catch (const std::exception&) {}
+    // The level's materials: the MTRL chunk that follows the chosen TEXT
+    // (before any other TEXT) maps each material to a texture of that list
+    // and carries its flags (SP_02: TEXT 83 names, TXFL, MTRL 77, EMOD).
+    // Without one, material = texture index.
+    std::vector<asura::Material> materials;
+    {
+        const auto* text = textLists_[textChoice_];
+        std::uint64_t nextText = UINT64_MAX;
+        for (const auto* t : textLists_)
+            if (t->dataOffset > text->dataOffset) nextText = std::min(nextText, t->dataOffset);
+        for (const auto* m : index_.chunksIn(text->container, "MTRL")) {
+            if (m->dataOffset <= text->dataOffset || m->dataOffset >= nextText) continue;
+            if (auto data = asura::ResourceIndex::readData(*m)) {
+                asura::Chunk c;
+                c.tag = {'M', 'T', 'R', 'L'};
+                c.version = m->chunkVersion;
+                c.payload = *data;
+                try { materials = asura::decodeMTRL(c).entries; } catch (const std::exception&) {}
+            }
+            break;
         }
     }
-    levelInfo_ = std::format("TEXT list {}/{} ({} names{}): {} of {} materials textured", textChoice_ + 1, lists.size(), names.size(),
-                             textChoiceAuto_ ? ", longest" : "", found, materialTextures_.size());
+    std::size_t found = 0, blended = 0;
+    materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
+    rasterTextures_.assign(materialTextures_.size(), render::Texture{});
+    std::map<std::uint32_t, std::size_t> decoded; // texture index -> first material using it
+    for (std::size_t m = 0; m < materialTextures_.size(); ++m) {
+        std::uint32_t texIndex = static_cast<std::uint32_t>(m), flags = 0;
+        if (!materials.empty()) {
+            if (m >= materials.size()) continue;
+            texIndex = materials[m].slot;
+            flags = materials[m].flags;
+        }
+        if (texIndex >= names.size()) continue;
+        const bool blend = (flags & 2) != 0; // the original: alpha blend + alpha test > 10
+        if (auto it = decoded.find(texIndex); it != decoded.end()) {
+            rasterTextures_[m] = rasterTextures_[it->second];
+        } else {
+            const auto* e = index_.find(names[texIndex]);
+            if (!e) continue;
+            auto data = asura::ResourceIndex::readData(*e);
+            if (!data) continue;
+            try {
+                const auto img = image::decodeAuto(*data);
+                rasterTextures_[m] = render::makeTexture(img);
+                decoded.emplace(texIndex, m);
+            } catch (const std::exception&) { continue; }
+        }
+        auto& rt = rasterTextures_[m];
+        if (!materials.empty()) {
+            // The flags decide, not the look of the alpha channel.
+            rt.cutout = false;
+            rt.alphaBlend = blend;
+        }
+        if (rt.width > 0) {
+            image::Image img;
+            img.width = static_cast<std::uint32_t>(rt.width);
+            img.height = static_cast<std::uint32_t>(rt.height);
+            img.rgba.resize(static_cast<std::size_t>(rt.width) * static_cast<std::size_t>(rt.height) * 4);
+            for (std::size_t i = 0; i < img.rgba.size() / 4; ++i) {
+                const auto p = rt.pixels[i];
+                img.rgba[i * 4] = static_cast<std::uint8_t>(p >> 16);
+                img.rgba[i * 4 + 1] = static_cast<std::uint8_t>(p >> 8);
+                img.rgba[i * 4 + 2] = static_cast<std::uint8_t>(p);
+                img.rgba[i * 4 + 3] = static_cast<std::uint8_t>(p >> 24);
+            }
+            materialTextures_[m] = uploadTexture(img);
+            if (materialTextures_[m])
+                SDL_SetTextureBlendMode(materialTextures_[m], (materials.empty() || blend) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+            ++found;
+            blended += rt.alphaBlend;
+        }
+    }
+    levelInfo_ = std::format("TEXT list {}/{} ({} names{}), {}: {} of {} materials textured, {} blended", textChoice_ + 1, lists.size(),
+                             names.size(), textChoiceAuto_ ? ", longest" : "",
+                             materials.empty() ? std::string("no MTRL") : std::format("MTRL {}", materials.size()), found,
+                             materialTextures_.size(), blended);
 }
 
 void AssetBrowser::frameGeometry() {
@@ -631,7 +708,7 @@ void AssetBrowser::toggleWalk() {
     const auto* sp = playerStart();
     if (sp) {
         start = {sp->position[0], sp->position[1] + 0.5f, sp->position[2]};
-        camYaw_ = sp->yaw();
+        camYaw_ = world::yawFromData(sp->yaw());
         camPitch_ = 0;
     }
     float d = 0;
@@ -1042,7 +1119,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         for (const auto& stp : startPoints_) {
             SDL_FPoint q, f;
             if (!toScreen(stp.position, q)) continue;
-            const float yaw = stp.yaw();
+            const float yaw = world::yawFromData(stp.yaw());
             SDL_SetRenderDrawColor(renderer_, 60, 255, 60, 255);
             if (toScreen({stp.position[0] + std::sin(yaw), stp.position[1], stp.position[2] + std::cos(yaw)}, f)) SDL_RenderLine(renderer_, q.x, q.y, f.x, f.y);
             const SDL_FRect box{q.x - 4, q.y - 4, 8, 8};
@@ -1061,7 +1138,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
             if (!entityShown(e)) continue;
             SDL_FPoint q, f;
             if (!toScreen(e.position, q)) continue;
-            const float yaw = asura::entityYaw(e.rotation);
+            const float yaw = world::yawFromData(asura::entityYaw(e.rotation));
             SDL_SetRenderDrawColor(renderer_, 0, 230, 230, 255);
             if (toScreen({e.position[0] + std::sin(yaw), e.position[1], e.position[2] + std::cos(yaw)}, f)) SDL_RenderLine(renderer_, q.x, q.y, f.x, f.y);
             const SDL_FRect box{q.x - 3, q.y - 3, 6, 6};
@@ -1095,13 +1172,11 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     rasterizer_.clear(gameView_ ? 0xFF000000u : 0xFF28282Eu);
     if (sky_ && showSky_ && !zUp_)
         drawSky(std::cos(camYaw_), std::sin(camYaw_), std::cos(camPitch_), std::sin(camPitch_));
-    for (std::size_t t = 0; t < triangles_.size(); ++t) {
+    // Alpha-blended surfaces go last, farthest first (the original sorts
+    // its translucent batches too); everything else in any order.
+    std::vector<std::pair<float, std::size_t>> blended;
+    auto drawTriangle = [&](std::size_t t, const render::Texture* tex) {
         const auto& tri = triangles_[t];
-        const render::Texture* tex = nullptr;
-        if (levelTextured) {
-            const auto m = triangleMaterials_[t];
-            if (m < rasterTextures_.size() && rasterTextures_[m].width > 0) tex = &rasterTextures_[m];
-        }
         render::Vertex c[3];
         for (std::size_t k = 0; k < 3; ++k) {
             const auto idx = tri[k];
@@ -1121,7 +1196,22 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
             c[k] = {v[0], v[1], v[2], uv[0], flipV_ ? 1.0f - uv[1] : uv[1], r, g, b};
         }
         rasterizer_.draw(c[0], c[1], c[2], tex);
+    };
+    for (std::size_t t = 0; t < triangles_.size(); ++t) {
+        const render::Texture* tex = nullptr;
+        if (levelTextured) {
+            const auto m = triangleMaterials_[t];
+            if (m < rasterTextures_.size() && rasterTextures_[m].width > 0) tex = &rasterTextures_[m];
+        }
+        if (tex && tex->alphaBlend) {
+            const auto& tri = triangles_[t];
+            blended.emplace_back(view[tri[0]][2] + view[tri[1]][2] + view[tri[2]][2], t);
+            continue;
+        }
+        drawTriangle(t, tex);
     }
+    std::sort(blended.begin(), blended.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+    for (const auto& [depth, t] : blended) drawTriangle(t, &rasterTextures_[triangleMaterials_[t]]);
     static const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     rasterizer_.flush(threads);
     SDL_UpdateTexture(rasterTarget_, nullptr, rasterizer_.pixels(), rw * 4);
@@ -1299,7 +1389,7 @@ bool AssetBrowser::showLevel(std::string_view level) {
     camPitch_ = 0;
     if (const auto* sp = playerStart()) {
         camPos_ = {sp->position[0], sp->position[1] + 1.65f, sp->position[2]};
-        backdropYaw_ = sp->yaw();
+        backdropYaw_ = world::yawFromData(sp->yaw());
     } else {
         camPos_ = center_;
         backdropYaw_ = 0;

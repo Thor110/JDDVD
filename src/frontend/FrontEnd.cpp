@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <numeric>
 #include <format>
 #include <set>
 #include <utility>
@@ -54,17 +55,25 @@ FrontEnd::FrontEnd(SDL_Window* window, SDL_Renderer* renderer, const asura::Reso
     menus_.playSound = [this](std::uint32_t id, float volume) { playSound(id, volume); };
     menus_.backLabel = str(txt::kBack, "Back");
 
-    // Resolutions offered: 4:3 modes of at least 640x480, as the game lists
-    // them; common ones when the display reports none.
-    std::set<std::pair<int, int>> modes;
+    // Resolutions offered: the original listed the display's 4:3 modes from
+    // 640 x 480 up. We offer every mode the display reports, plus the common
+    // modern sizes (16:9, 16:10, 21:9) and classic 4:3 ones that fit the
+    // desktop, which the window can use whatever the display lists.
+    const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    if (const SDL_DisplayMode* d = SDL_GetDesktopDisplayMode(display); d && d->w >= 640 && d->h >= 480) desktop_ = {d->w, d->h};
+    std::set<std::pair<int, int>> modes{desktop_};
     int n = 0;
-    if (SDL_DisplayMode** list = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &n)) {
+    if (SDL_DisplayMode** list = SDL_GetFullscreenDisplayModes(display, &n)) {
         for (int i = 0; i < n; ++i)
-            if (list[i]->w >= 640 && list[i]->h >= 480 && list[i]->w * 3 == list[i]->h * 4) modes.insert({list[i]->w, list[i]->h});
+            if (list[i]->w >= 640 && list[i]->h >= 480) modes.insert({list[i]->w, list[i]->h});
         SDL_free(list);
     }
-    if (modes.empty())
-        for (auto m : {std::pair{640, 480}, {800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}}) modes.insert(m);
+    static constexpr std::pair<int, int> kCommon[] = {
+        {640, 480},   {800, 600},   {1024, 768},  {1280, 960},  {1600, 1200}, {1280, 720},  {1366, 768},  {1600, 900},
+        {1920, 1080}, {2560, 1440}, {3200, 1800}, {3840, 2160}, {5120, 2880}, {1280, 800},  {1440, 900},  {1680, 1050},
+        {1920, 1200}, {2560, 1600}, {2560, 1080}, {3440, 1440}, {3840, 1600}, {5120, 2160}};
+    for (const auto& m : kCommon)
+        if (m.first <= desktop_.first && m.second <= desktop_.second) modes.insert(m);
     resolutions_.assign(modes.begin(), modes.end());
     build();
 }
@@ -147,7 +156,8 @@ void FrontEnd::selectProfile(int index) {
         profile_ = *p;
         profileIndex_ = index;
         store_.setLastUsed(index);
-        if (hooks_.applyVideo) hooks_.applyVideo(profile_);
+        useDesktopIfUnset();
+        applyVideo();
     }
 }
 
@@ -350,7 +360,15 @@ void FrontEnd::build() {
             };
             it.valueText = [this](int i) {
                 const auto& r = resolutions_[static_cast<std::size_t>(std::clamp(i, 0, static_cast<int>(resolutions_.size()) - 1))];
-                return std::format("{} x {}", r.first, r.second);
+                const int g = std::gcd(r.first, r.second);
+                int aw = r.first / g, ah = r.second / g;
+                if (aw == 8 && ah == 5) { aw = 16; ah = 10; }
+                const bool named = (aw == 4 && ah == 3) || (aw == 16 && (ah == 9 || ah == 10)) || (aw == 5 && ah == 4);
+                std::string text = std::format("{} x {}", r.first, r.second);
+                if (named) text += std::format(" ({}:{})", aw, ah);
+                else if (r.first * 9 > r.second * 20) text += " (21:9)";
+                if (r == desktop_) text += " desktop";
+                return text;
             };
             p.items.push_back(it);
         }
@@ -363,7 +381,7 @@ void FrontEnd::build() {
             profile_.screenHeight = videoHeight_;
             profile_.fullscreen = videoFullscreen_;
             saveProfile();
-            if (hooks_.applyVideo) hooks_.applyVideo(profile_);
+            applyVideo();
             menus_.back();
         }));
         p.items.push_back(button(str(692, "Reject changes"), [this] { menus_.back(); }));
@@ -691,6 +709,11 @@ void FrontEnd::startArcade(int level) {
 void FrontEnd::start() {
     state_ = State::Title;
     time_ = 0;
+    // First launch: no profile yet, so start at the desktop's resolution.
+    if (profileIndex_ < 0) {
+        useDesktopIfUnset();
+        applyVideo();
+    }
 }
 
 void FrontEnd::openPause() {
@@ -702,6 +725,18 @@ void FrontEnd::toggleFullscreen() {
     profile_.fullscreen = !profile_.fullscreen;
     videoFullscreen_ = profile_.fullscreen;
     saveProfile();
+    applyVideo();
+}
+
+void FrontEnd::useDesktopIfUnset() {
+    if (profile_.screenWidth > 0 && profile_.screenHeight > 0) return;
+    profile_.screenWidth = desktop_.first;
+    profile_.screenHeight = desktop_.second;
+    profile_.fullscreen = true;
+    saveProfile();
+}
+
+void FrontEnd::applyVideo() {
     if (hooks_.applyVideo) hooks_.applyVideo(profile_);
 }
 

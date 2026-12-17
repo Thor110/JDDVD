@@ -46,7 +46,7 @@ const char* bindName(int slot);
 
 struct Profile {
     // 2: bindings follow the game's default tables (version 1 had our own).
-    static constexpr int kVersion = 2;
+    static constexpr int kVersion = 3;
     static constexpr int kChapters = 12, kDifficulties = 3, kArcadeLevels = 12;
 
     std::string name = "Judge Dredd";
@@ -58,8 +58,9 @@ struct Profile {
     bool autoAim = false;
     bool gamespyDefault = false; // options row; online play is gone      // "Auto aim" (controls page; default not confirmed)
     float mouseSensitivityY = 1.0f, mouseSensitivityX = 1.0f;
-    int screenWidth = 800, screenHeight = 600;
-    bool fullscreen = false;   // ours: the original was always full screen
+    // 0 x 0 = the desktop's resolution, filled in when the profile is used.
+    int screenWidth = 0, screenHeight = 0;
+    bool fullscreen = true;    // the original was always full screen
     float musicVolume = 1.0f, soundVolume = 1.0f;
     int speakerMode = 0;
     float headBob = 0.5f;

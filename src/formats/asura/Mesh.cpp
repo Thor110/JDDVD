@@ -30,7 +30,8 @@ std::vector<std::array<std::uint32_t, 3>> Mesh::triangles() const {
         return out;
     }
     for (const auto& p : parts) {
-        const std::size_t begin = p.indexStart, end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount);
+        // indexCount is the part's triangle count: its strip has indexCount + 2 indices
+        const std::size_t begin = p.indexStart, end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount + 2);
         if (begin < end) stripToTriangles(*this, begin, end, partIndicesRelative ? p.vertexStart : 0, out);
     }
     return out;
@@ -53,7 +54,7 @@ Mesh decodeMultiMesh(BinaryReader& r) {
         p.material = r.u32();
         p.vertexStart = r.u32();
         p.vertexCount = r.u32();
-        if (std::uint64_t{p.indexStart} + p.indexCount > indexCount || std::uint64_t{p.vertexStart} + p.vertexCount > vertexCount)
+        if (std::uint64_t{p.indexStart} + p.indexCount + 2 > indexCount || std::uint64_t{p.vertexStart} + p.vertexCount > vertexCount)
             throw ParseError(std::format("part ({} indices at {}, {} vertices at {}) outside {} indices / {} vertices",
                                          p.indexCount, p.indexStart, p.vertexCount, p.vertexStart, indexCount, vertexCount));
     }

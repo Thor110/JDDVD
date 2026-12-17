@@ -22,6 +22,19 @@
    level's sky box (SKYB) is decoded and drawn behind it (K toggles); the
    face orientation still needs checking against the original. Later: move
    the rasterizer onto the SDL3 GPU API once the look is settled.
+   Fixed after report 27: mesh part counts are triangle counts (strips of count + 2
+   indices), which brings back the walls and floors that were missing;
+   level materials come from the MTRL after the level's TEXT list, and only
+   materials with flag 0x2 are alpha blended (alpha test > 10), as in the
+   original. Next: doors, lifts and characters, which entities place
+   (the report's "entity models" section looks for how they name their
+   models), and the second texture stage (material flag 0x1).
+   Fixed after report 28: the original's world is y-down, so levels were
+   drawn upside down. Everything is now turned the right way up on load,
+   and the jump, jump timer and ground slope limit come from the original
+   code. The executable is mapped by area in
+   [EXECUTABLE_MAP.md](EXECUTABLE_MAP.md). Next: gravity and walk speeds
+   from the report's "player movement globals".
 6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters
    (PHON/SNDN) in the browser (H). A Bink audio decoder (checked against
    ffmpeg on synthetic files) plays the music and cutscene speech from the

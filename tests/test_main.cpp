@@ -22,6 +22,7 @@
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
 #include "formats/image/Image.hpp"
+#include "game/WorldSpace.hpp"
 #include "install/Installer.hpp"
 
 #include <cstdint>
@@ -421,7 +422,7 @@ void testStringTable() {
 void testProfile() {
     namespace stdfs = std::filesystem;
     frontend::Profile p;
-    CHECK(p.screenWidth == 800 && p.screenHeight == 600 && p.textureDetail == 3 && p.brightness == 0.5f);
+    CHECK(p.screenWidth == 0 && p.screenHeight == 0 && p.fullscreen && p.textureDetail == 3 && p.brightness == 0.5f);
     CHECK(p.chaptersAvailable() == 1 && p.arcadeUnlocked[0] && !p.arcadeUnlocked[1]);
     p.name = "Rico";
     p.invertMouse = true;
@@ -433,8 +434,13 @@ void testProfile() {
     CHECK(q.name == "Rico" && q.invertMouse && q.musicVolume == 0.25f && q.storyRank[2][1] == 3 && q.storyRank[2][0] == -1);
     CHECK(q.bindings[static_cast<int>(frontend::Bind::Jump)] == 99 && q.extras[4] && !q.extras[3]);
     CHECK(q.chaptersAvailable() == 4);
-    const auto r = frontend::parseProfile("texture_detail = 9\nbrightness = 7\nnonsense\nscreen_width = 10\n");
-    CHECK(r.textureDetail == 3 && r.brightness == 1.0f && r.screenWidth == 640);
+    const auto r = frontend::parseProfile("version = 3\ntexture_detail = 9\nbrightness = 7\nnonsense\nscreen_width = 10\nscreen_height = 10\n");
+    CHECK(r.textureDetail == 3 && r.brightness == 1.0f && r.screenWidth == 640 && r.screenHeight == 480);
+    // our old unasked-for 800 x 600 window becomes "desktop, full screen"; a chosen size stays
+    const auto oldSize = frontend::parseProfile("version = 2\nscreen_width = 800\nscreen_height = 600\nfullscreen = 0\n");
+    CHECK(oldSize.screenWidth == 0 && oldSize.screenHeight == 0 && oldSize.fullscreen);
+    const auto kept = frontend::parseProfile("version = 2\nscreen_width = 1024\nscreen_height = 768\nfullscreen = 0\n");
+    CHECK(kept.screenWidth == 1024 && !kept.fullscreen);
     // The game's default layouts; a version-1 profile (our old defaults) gets the 3-button one.
     using frontend::Bind;
     auto bind = [](const frontend::Profile& x, Bind b) { return x.bindings[static_cast<std::size_t>(b)]; };
@@ -459,6 +465,21 @@ void testProfile() {
     CHECK(store.load(3)->name == "Rico");
     CHECK(store.remove(3) && store.lastUsed() == 0);
     stdfs::remove_all(dir);
+}
+
+void testWorldSpace() {
+    // The data is y-down; a half turn about x makes it y-up without a mirror.
+    const auto p = world::fromData({1.0f, 2.0f, 3.0f});
+    CHECK(p[0] == 1.0f && p[1] == -2.0f && p[2] == -3.0f);
+    // A floor normal in the data points to -y (the original's floor test): up here.
+    CHECK(world::fromData({0.0f, -1.0f, 0.0f})[1] == 1.0f);
+    // Handedness kept: x cross y = z before and after.
+    const auto x = world::fromData({1, 0, 0}), y = world::fromData({0, 1, 0}), z = world::fromData({0, 0, 1});
+    const std::array<float, 3> c{x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+    CHECK(c == z);
+    // A facing of +x stays +x; facing +z in the data faces -z here.
+    CHECK(std::fabs(world::yawFromData(1.5707963f) - 1.5707963f) < 1e-5f);
+    CHECK(std::fabs(std::fabs(world::yawFromData(0.0f)) - 3.1415927f) < 1e-5f);
 }
 
 void testRasterizer() {
@@ -533,6 +554,118 @@ void testRasterizer() {
         if (threads == 1) one = img;
         else CHECK(img == one);
     }
+    {   // Alpha-blended materials (MTRL flag 2): drawn after the opaque
+        // ones, over them, without hiding what is behind; alpha <= 10 skipped.
+        auto glass = [](std::uint8_t alpha) {
+            image::Image img;
+            img.width = img.height = 4;
+            img.rgba.assign(4 * 4 * 4, 255);
+            for (std::size_t k = 3; k < img.rgba.size(); k += 4) img.rgba[k] = alpha;
+            auto t = render::makeTexture(img);
+            t.alphaBlend = true;
+            return t;
+        };
+        const auto halfGlass = glass(128), faint = glass(5);
+        for (const auto* g : {&halfGlass, &faint}) {
+            r.clear(0);
+            quad(1, 1, g);       // queued first, nearer: still drawn after the opaque one
+            quad(2, 0.4f, nullptr);
+            r.flush(1);
+            const auto px = r.pixels()[32 * 64 + 32] & 0xFF;
+            if (g == &halfGlass) CHECK(px > 170 && px < 190);
+            else CHECK(px == 102);
+            CHECK(std::fabs(r.depthAt(32, 32) - 0.5f) < 1e-4f); // the glass wrote no depth
+        }
+    }
+    {   // Mip levels per pixel: a tiled floor from beside the eye to far
+        // away stays sharp up close (not one level for the whole triangle).
+        image::Image img;
+        img.width = img.height = 64;
+        img.rgba.resize(64 * 64 * 4);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const auto c = static_cast<std::uint8_t>(((x / 8 + y / 8) & 1) ? 255 : 0);
+                auto* px = &img.rgba[static_cast<std::size_t>(y * 64 + x) * 4];
+                px[0] = px[1] = px[2] = c;
+                px[3] = 255;
+            }
+        const auto tex = render::makeTexture(img);
+        render::Rasterizer fl;
+        fl.resize(160, 120);
+        fl.setProjection(90, 80, 60, 0.05f);
+        fl.clear(0);
+        const Vertex a{-1e4f, -1, 0.06f, -5e3f, 0.03f, 1, 1, 1}, b{1e4f, -1, 0.06f, 5e3f, 0.03f, 1, 1, 1};
+        const Vertex c{1e4f, -1, 1e4f, 5e3f, 5e3f, 1, 1, 1}, d{-1e4f, -1, 1e4f, -5e3f, 5e3f, 1, 1, 1};
+        fl.draw(a, b, c, &tex);
+        fl.draw(a, c, d, &tex);
+        fl.flush(1);
+        int sharp = 0, total = 0;
+        for (int x = 0; x < 160; ++x) { // the bottom row: the floor a metre below, close by
+            const auto v = fl.pixels()[119 * 160 + x] & 0xFF;
+            ++total;
+            sharp += v < 40 || v > 215;
+        }
+        CHECK(sharp * 10 >= total * 7);
+    }
+    {   // A sky box (a cube 1e5 out, around the eye) at many angles: every
+        // pixel must show the face its view ray hits. Huge triangles are
+        // clipped to the view, not only at the near plane; without that they
+        // project to coordinates in the millions and tear.
+        constexpr int W = 160, H = 120;
+        constexpr float F = 90, CX = 80, CY = 60;
+        render::Rasterizer sky;
+        sky.resize(W, H);
+        sky.setProjection(F, CX, CY, 0.05f);
+        int worst = 0;
+        for (float yaw = 0.0f; yaw < 6.3f; yaw += 0.37f)
+            for (float pitch : {0.0f, 0.3f, -0.6f, 0.9f, -1.3f, 1.5f}) {
+                sky.clear(0);
+                const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+                auto view = [&](float x, float y, float z, float c) {
+                    const float rx = x * cy - z * sy, rz = x * sy + z * cy;
+                    return Vertex{rx * 1e5f, (y * cp - rz * sp) * 1e5f, (y * sp + rz * cp) * 1e5f, 0, 0, c, c, c};
+                };
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int side = 0; side < 2; ++side) {
+                        const float c = static_cast<float>(axis * 2 + side + 1) / 8.0f; // face id in the colour
+                        Vertex q[4];
+                        const float su[4] = {-1, 1, 1, -1}, sv[4] = {-1, -1, 1, 1};
+                        for (int k = 0; k < 4; ++k) {
+                            float p[3];
+                            p[axis] = side ? 1.0f : -1.0f;
+                            p[(axis + 1) % 3] = su[k];
+                            p[(axis + 2) % 3] = sv[k];
+                            q[k] = view(p[0], p[1], p[2], c);
+                        }
+                        sky.draw(q[0], q[1], q[2], nullptr);
+                        sky.draw(q[0], q[2], q[3], nullptr);
+                    }
+                sky.flush(2);
+                int wrong = 0;
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x) {
+                        // the pixel's ray in view space, back to world
+                        const float vx = (static_cast<float>(x) + 0.5f - CX) / F, vy = (CY - static_cast<float>(y) - 0.5f) / F, vz = 1;
+                        const float wy = vy * cp + vz * sp, rz = -vy * sp + vz * cp;
+                        const float wx = vx * cy + rz * sy, wz = -vx * sy + rz * cy;
+                        const float d[3] = {wx, wy, wz};
+                        int axis = 0;
+                        for (int k = 1; k < 3; ++k)
+                            if (std::fabs(d[k]) > std::fabs(d[axis])) axis = k;
+                        // skip rays within a whisker of a cube edge
+                        bool edge = false;
+                        for (int k = 0; k < 3; ++k)
+                            if (k != axis && std::fabs(std::fabs(d[k]) - std::fabs(d[axis])) < 0.02f * std::fabs(d[axis])) edge = true;
+                        if (edge) continue;
+                        const int face = axis * 2 + (d[axis] > 0 ? 1 : 0) + 1;
+                        const int got = static_cast<int>(std::lround(static_cast<float>(sky.pixels()[y * W + x] & 0xFF) / 255.0f * 8.0f));
+                        wrong += got != face;
+                    }
+                worst = std::max(worst, wrong);
+            }
+        CHECK(worst == 0);
+        if (worst) std::printf("    sky box: %d wrong pixels at the worst angle\n", worst);
+    }
 }
 
 void testMeshes() {
@@ -571,28 +704,30 @@ void testMeshes() {
 }
 
 void testMultiMesh() {
-    // Two parts laid end to end (2 joining indices), absolute indices.
+    // Two parts laid end to end, absolute indices. A part's count is its
+    // triangle count; its strip has count + 2 indices, and the next part
+    // starts right after (HUD_Grenade_Launcher: starts 0, 2652 = 0 + 2650 + 2, ...).
     Builder m;
     m.raw(std::string("Gun\0", 4));
-    m.u32(2); m.u32(6); m.u32(8);
-    m.u32(3); m.u32(0); m.u32(0); m.u32(0); m.u32(3);   // part 0: 3 indices at 0, vertices 0..2
-    m.u32(3); m.u32(5); m.u32(1); m.u32(3); m.u32(3);   // part 1: 3 indices at 5, vertices 3..5
-    for (int v = 0; v < 6; ++v) for (int k = 0; k < 8; ++k) putF(m, static_cast<float>(v + k));
-    for (int i : {0, 1, 2, 2, 3, 3, 4, 5}) putU16(m, static_cast<std::uint16_t>(i));
+    m.u32(2); m.u32(7); m.u32(7);
+    m.u32(1); m.u32(0); m.u32(0); m.u32(0); m.u32(3);   // part 0: 1 triangle at 0, vertices 0..2
+    m.u32(2); m.u32(3); m.u32(1); m.u32(3); m.u32(4);   // part 1: 2 triangles (a quad) at 3, vertices 3..6
+    for (int v = 0; v < 7; ++v) for (int k = 0; k < 8; ++k) putF(m, static_cast<float>(v + k));
+    for (int i : {0, 1, 2, 3, 4, 5, 6}) putU16(m, static_cast<std::uint16_t>(i));
     auto mesh = asura::decodeMesh(asura::kMeshIdMulti, m.out);
     CHECK(mesh.kind == asura::Mesh::Kind::Multi && mesh.name == "Gun" && mesh.parts.size() == 2);
     CHECK(!mesh.partIndicesRelative && mesh.trailingBytes == 0);
     auto tris = mesh.triangles();
-    CHECK(tris.size() == 2 && tris[1][2] == 5);
+    CHECK(tris.size() == 3 && tris[1][2] == 5 && tris[2][2] == 6); // the quad's both triangles
 
     // Same, with part-relative indices.
     Builder rel = m;
-    rel.out.resize(rel.out.size() - 16);
-    for (int i : {0, 1, 2, 2, 0, 0, 1, 2}) putU16(rel, static_cast<std::uint16_t>(i));
+    rel.out.resize(rel.out.size() - 14);
+    for (int i : {0, 1, 2, 0, 1, 2, 3}) putU16(rel, static_cast<std::uint16_t>(i));
     auto meshRel = asura::decodeMesh(asura::kMeshIdMulti, rel.out);
     CHECK(meshRel.partIndicesRelative);
     auto trisRel = meshRel.triangles();
-    CHECK(trisRel.size() == 2 && trisRel[1][2] == 5);
+    CHECK(trisRel.size() == 3 && trisRel[1][2] == 5 && trisRel[2][2] == 6);
 }
 
 void putCollisionBody(Builder& b, bool extra) {
@@ -662,20 +797,24 @@ void testEmod() {
 }
 
 void testLevelMesh() {
-    // Two objects; object 0 has 2 parts (strips joined by 2 indices), object 1 has 1.
+    // Two objects; object 0 has 2 parts, object 1 has 1. A part's count is
+    // its triangle count and its strip has count + 2 indices: a quad (a
+    // wall, a floor tile) is a part of count 2, which the old reading (count
+    // = indices) turned into nothing.
     Builder b;
     b.u32(2); b.u32(3); b.u32(2);
     b.u32(2); b.u32(0); b.u32(0);   // group: 2 parts from 0, object 0
     b.u32(1); b.u32(2); b.u32(1);   // group: 1 part from 2, object 1
-    b.u32(3); b.u32(0); b.u32(4); b.u32(0); b.u32(3);  // part: 3 indices at 0, material 4, vertices 0..2
-    b.u32(3); b.u32(5); b.u32(7); b.u32(3); b.u32(3);  // part: 3 indices at 5, material 7, vertices 3..5
-    b.u32(3); b.u32(0); b.u32(1); b.u32(0); b.u32(3);  // object 1
+    b.u32(1); b.u32(0); b.u32(4); b.u32(0); b.u32(3);  // part: 1 triangle at 0, material 4, vertices 0..2
+    b.u32(2); b.u32(3); b.u32(7); b.u32(3); b.u32(4);  // part: a quad at 3, material 7, vertices 3..6
+    b.u32(1); b.u32(0); b.u32(1); b.u32(0); b.u32(3);  // object 1
     auto vertex = [&](float x, float y) {
         putF(b, x); putF(b, y); putF(b, 0); putF(b, 0); putF(b, 0); putF(b, 1); b.u32(0xFF8040C0u); putF(b, x); putF(b, y);
     };
-    b.u32(6); b.u32(10);
-    vertex(0, 0); vertex(1, 0); vertex(0, 1); vertex(2, 0); vertex(3, 0); vertex(2, 1);
-    for (int i : {0, 1, 2, 2, 3, 3, 4, 5, 5, 5}) putU16(b, static_cast<std::uint16_t>(i));
+    b.u32(7); b.u32(7);
+    vertex(0, 0); vertex(1, 0); vertex(0, 1); vertex(2, 0); vertex(3, 0); vertex(2, 1); vertex(3, 1);
+    for (int i : {0, 1, 2, 3, 4, 5, 6}) putU16(b, static_cast<std::uint16_t>(i));
+    putU16(b, 0); // odd index count: padded to 4 bytes
     b.u32(3); b.u32(3);
     vertex(0, 0); vertex(1, 0); vertex(0, 1);
     for (int i : {0, 1, 2}) putU16(b, static_cast<std::uint16_t>(i));
@@ -683,7 +822,7 @@ void testLevelMesh() {
     auto m = asura::decodeLevelMesh(b.out);
     CHECK(m.objects.size() == 2 && m.maxMaterial == 7);
     auto t0 = m.objects[0].triangles();
-    CHECK(t0.size() == 2 && t0[0].material == 4 && t0[1].material == 7 && t0[1].v[2] == 5);
+    CHECK(t0.size() == 3 && t0[0].material == 4 && t0[1].material == 7 && t0[2].material == 7 && t0[1].v[2] == 5 && t0[2].v[2] == 6);
     CHECK(m.objects[0].vertices[1].colour == 0xFF8040C0u && m.objects[0].vertices[4].uv[0] == 3.0f);
     CHECK(m.objects[1].triangles().size() == 1 && m.objects[1].paddedIndices);
 }
@@ -1169,6 +1308,7 @@ int main() {
         {"StringTable", testStringTable},
         {"Profile", testProfile},
         {"Rasterizer", testRasterizer},
+        {"WorldSpace", testWorldSpace},
         {"Meshes", testMeshes},
         {"CmpRoundTrip", testCmpRoundTrip},
         {"MultiMesh", testMultiMesh},

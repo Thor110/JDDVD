@@ -140,11 +140,18 @@ cstring name                // padded to 4
 u32 partCount, vertexCount, indexCount
 part[partCount]             // {u32 indexCount, indexStart, material, vertexStart, vertexCount}
 vertex[vertexCount]         // 32 bytes, as rigid
-u16 indices[indexCount]     // the parts' strips end to end, 2 joining indices between parts
+u16 indices[indexCount]     // the parts' strips end to end
 ```
 
-Each part's indexStart = the previous start + count + 2, and vertexStart is
-the running sum of vertexCount. Whether indices are relative to vertexStart
+A part's count is its **triangle count** (Direct3D's primitive count), so its
+strip has count + 2 indices: each part's indexStart = the previous start +
+count + 2, and the total is the last start + count + 2 (HUD_Grenade_Launcher:
+counts 2650, 256, 30, 339, 216, 32; starts 0, 2652, 2910, 2942, 3283, 3501;
+3535 indices). The level renderer confirms it: it draws each part with
+DrawIndexedPrimitive(TRIANGLESTRIP, vertexStart, vertexCount, indexStart,
+count). Until this round we read count as the number of indices, which lost
+the last two triangles of every part and every two-triangle part (a plain
+wall or floor quad) entirely. vertexStart is the running sum of vertexCount. Whether indices are relative to vertexStart
 is decided per mesh (the next report counts both cases).
 
 ### Collision bodies: EMOD, HSKN v5, SHAP — `src/formats/asura/Collision.cpp`
@@ -189,10 +196,11 @@ u32 objectCount               // = the level's EMOD object count (93 in DM_Block
 u32 partCount                 // 560
 u32 groupCount                // = objectCount
 group[groupCount]             // {u32 partCount, u32 firstPart, u32 objectIndex}
-part[partCount]               // {u32 indexCount, indexStart, material, vertexStart, vertexCount}
-                              //  as multi-part meshes; starts restart for each object
+part[partCount]               // {u32 triangleCount, indexStart, material, vertexStart, vertexCount}
+                              //  as multi-part meshes (a strip of triangleCount + 2
+                              //  indices); starts restart for each object
 per object:
-  u32 vertexCount, indexCount // indexCount = the parts' strips + 2
+  u32 vertexCount, indexCount // = the last part's start + triangleCount + 2
   vertex[vertexCount]         // 36 bytes: pos f32x3, normal f32x3, u32 colour (B,G,R,A bytes:
                               //  baked lighting), uv f32x2 (tiling: values above 1)
   u16 indices[indexCount]     // strips, local to the object
@@ -200,11 +208,28 @@ per object:
 
 Confirmed 38/38 levels in report 5. Env objects match EMOD objects one to
 one, and Env position = EMOD vertex + EMOD pivot (so EMOD vertices are
-pivot-relative). Y is up. Material 0xFFFFFFFF means "no material". The
-material index points into the container's LONGEST TEXT list (DM_Block:
-TEXT #7 with 48 names; the other TEXT chunks mostly hold one name). The
-browser picks that list and M cycles through the others; a visual check on
-real data is pending.
+pivot-relative). Y is up. Material 0xFFFFFFFF means "no material".
+
+Materials: a level file holds the level's own TEXT list (the longest; SP_02:
+83 names), its TXFL (one flag word per texture) and then an MTRL with the
+level's materials (SP_02: 77), just before the EMOD. Each other TEXT holds a
+prop's texture, with its own TXFL and MTRL. The original keeps a "current"
+material table that each MTRL chunk replaces, and the Env loader maps each
+part's material through it, so a part's material indexes the MTRL before
+it: entry = {u32 texture (index in that TEXT list), u32 flags, u32 (v1
+only)}. Material flags, from the renderer (Dredd.exe 0x472B00 and 0x476700):
+
+| Bit | Effect |
+|---|---|
+| 0x1 | a second texture stage (texture op 5; not drawn by us yet), alpha off |
+| 0x2 | alpha blending (SRCALPHA, INVSRCALPHA) and the alpha test, reference 10, GREATER |
+| neither | opaque: blending and alpha test off, so texture alpha is ignored |
+
+Stage 0 always modulates texture by vertex colour times two (MODULATE2X),
+which is the browser's "doubled" lighting. TXFL v1 flags are kept per
+texture (bit 0x100 is tested when textures are reloaded); for TXFL v0 the
+bits 0x5E87 are also OR'd into the material. The level report lists each
+level's TEXT, TXFL and MTRL.
 
 ### Skeletons (HSKN) — `src/formats/asura/Skeleton.cpp`
 
@@ -361,6 +386,11 @@ those readings under K for comparison.
 
 Skeletons are y-down: the head sits at -y from the chest, and the legs at
 +y from the pelvis. The Animations tab draws them upright; V flips that.
+
+Levels, props, entity and start-point positions are y-down too. The engine
+turns them 180° about x on load ((x, y, z) to (x, −y, −z)); see "World
+space" in EXECUTABLE_MAP.md. Before report 28 the levels were drawn upside
+down, which is why walls and floors seemed to be missing.
 
 ### Bink audio (music, cutscene speech) — `src/formats/bink/Bink.cpp`
 

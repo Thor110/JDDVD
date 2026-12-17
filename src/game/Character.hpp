@@ -56,9 +56,14 @@ struct CharacterParams {
     float eyeHeight = 1.65f;
     float walkSpeed = 4.0f;   // m/s
     float runSpeed = 7.0f;
-    float jumpSpeed = 5.5f;   // initial upward speed
-    float gravity = 16.0f;    // m/s^2
-    float maxSlopeCos = 0.65f; // floor if the contact normal's y is above this (~49 degrees)
+    // From the original's jump (docs/EXECUTABLE_MAP.md, "Player movement"):
+    // a jump adds 5 units/s upward and cannot repeat for one second.
+    float jumpSpeed = 5.0f;
+    float jumpCooldown = 1.0f; // seconds
+    float gravity = 16.0f;    // provisional: the original's value is a .data global (report section "player movement globals")
+    // The original counts a contact as ground when the normal points up by
+    // more than 0.458 (about 62.7 degrees from vertical).
+    float maxSlopeCos = 0.458f;
     float airControl = 0.3f;
 };
 
@@ -76,6 +81,7 @@ public:
     Vec3 velocity{};
     bool grounded = false;
     unsigned jumps = 0;
+    float jumpTimer = 0; // seconds until the next jump is allowed
 
     // One fixed simulation step. Clears input.jump when it is used, so a
     // press is never lost and never used twice.

@@ -121,6 +121,11 @@ rest.
   while a level is playing and released in menus and the pause page.
   Crouch, Action, Challenge, Grenade and the weapon keys have no gameplay
   behind them yet.
+- **Resolution**: a new profile (and the first launch) takes the desktop's
+  resolution, full screen, borderless on the desktop's own mode. The list
+  adds the display's other modes and common 16:9, 16:10 and 21:9 sizes up
+  to the desktop's; the original offered 4:3 modes only. Profiles saved
+  with our old 800 x 600 window default move to the desktop resolution.
 - **Alt+Enter** switches full screen anywhere; the Audio/Video page's
   Full screen row is our addition (the original only lists resolutions).
 
