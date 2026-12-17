@@ -19,6 +19,7 @@
 #include "formats/asura/SoundBank.hpp"
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
+#include "game/Skinning.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/Npc.hpp"
 #include "formats/asura/Mesh.hpp"
@@ -1355,6 +1356,54 @@ void testEntityModelHash() {
     CHECK(e.placed && e.type == 0x13 && e.position[0] == 42.25f && e.placementValue == 5.0f && e.modelHash == hash);
 }
 
+void testSkinning() {
+    // Two bones: a root at the origin and a child 1 unit up x. A vertex at
+    // (2, 0, 0) fully on the child; another halfway between both bones.
+    asura::Skeleton sk;
+    sk.bones.resize(2);
+    sk.bones[1].parent = 0;
+    sk.bones[1].pos = {1, 0, 0};
+    const auto bind = game::bindPose(sk);
+    CHECK(bind.pos[1][0] == 1 && bind.pos[1][1] == 0);
+    std::vector<asura::MeshVertex> v(2);
+    v[0].pos = {2, 0, 0};
+    v[0].bones = {1, 0, 0, 0};
+    v[0].weights = {1, -1, -1, -1};
+    v[1].pos = {2, 0, 0};
+    v[1].bones = {0, 1, 0, 0};
+    v[1].weights = {0.5f, 0.5f, -1, -1};
+    // Pose: the child turned 90 degrees about z.
+    game::Pose pose = bind;
+    const float h = std::sqrt(0.5f);
+    pose.rot[1] = {0, 0, h, h};
+    std::vector<game::Vec3> out;
+    game::skin(v, bind, pose, out);
+    // On the child: (1,0,0) + rotate((1,0,0)) = (1, 1, 0).
+    CHECK(std::fabs(out[0][0] - 1) < 1e-5f && std::fabs(out[0][1] - 1) < 1e-5f && std::fabs(out[0][2]) < 1e-5f);
+    // Half and half: between (2,0,0) and (1,1,0).
+    CHECK(std::fabs(out[1][0] - 1.5f) < 1e-5f && std::fabs(out[1][1] - 0.5f) < 1e-5f);
+    // The bind pose leaves every vertex where it is.
+    game::skin(v, bind, bind, out);
+    CHECK(out[0][0] == 2 && out[1][0] == 2);
+}
+
+void testMover() {
+    // id, type 0x13, 1, 0, 4, start, end, speed, flags, six sounds, then the
+    // placement block (6, position = start, rotation, value) and the tail.
+    std::vector<std::uint32_t> w{100018, 0x13, 1, 0, 4};
+    auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
+    for (float v : {-36.84f, -5.139f, 8.999f, -36.83f, -5.322f, 9.01f, 0.3f}) w.push_back(f(v));
+    for (std::uint32_t v : {851968u, 500u, 501u, 502u, 500u, 501u, 502u, 0u, 2u, 1242912u, 6u}) w.push_back(v);
+    for (float v : {-36.84f, -5.139f, 8.999f, 0.0f, 0.0f, 0.0f, 1.0f, 100.0f}) w.push_back(f(v));
+    for (std::uint32_t v : {0x3A41B973u, 0u, 0u, 0u, 1u, 0xFFFFFFFFu, 0u, 0u, 0u, 0u}) w.push_back(v);
+    std::vector<std::byte> p(w.size() * 4);
+    std::memcpy(p.data(), w.data(), p.size());
+    const auto e = asura::decodeENTI(p);
+    CHECK(e.placed && e.mover && e.modelHash == 0x3A41B973u);
+    CHECK(e.moverStart[1] == -5.139f && e.moverEnd[1] == -5.322f && e.moverSpeed == 0.3f && e.moverFlags == 851968u);
+    CHECK(e.moverSounds[0] == 500 && e.moverSounds[5] == 502);
+}
+
 void testActors() {
     using game::Faction;
     const auto n = game::splitTemplateName("HoloHoodF_Pistol_Loiter");
@@ -1519,6 +1568,8 @@ int main() {
         {"NpcTemplates", testNpcTemplates},
         {"Actors", testActors},
         {"EntityModelHash", testEntityModelHash},
+        {"Mover", testMover},
+        {"Skinning", testSkinning},
         {"Entity", testEntity},
     };
     for (const auto& [name, fn] : tests) {

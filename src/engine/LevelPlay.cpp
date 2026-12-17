@@ -118,10 +118,30 @@ void AssetBrowser::spawnProps(bool solid) {
         const auto first = static_cast<std::uint32_t>(positions_.size());
         float lo = 1e30f, hi = -1e30f;
         std::array<float, 3> centre{};
+        // Some meshes may be stored where they stand in the level rather than
+        // about their own origin: then their middle lies near the placement
+        // already, and placing them again would throw them far away. Checked
+        // by bounds; the report's "movers" section tells how many there are.
+        std::array<float, 3> mlo{1e30f, 1e30f, 1e30f}, mhi{-1e30f, -1e30f, -1e30f};
+        for (const auto& v : m->pos)
+            for (std::size_t i = 0; i < 3; ++i) { mlo[i] = std::min(mlo[i], v[i]); mhi[i] = std::max(mhi[i], v[i]); }
+        const auto dataPos = world::fromData(e.position);
+        float mid2 = 0, gap2 = 0;
+        for (std::size_t i = 0; i < 3; ++i) {
+            const float mid = (mlo[i] + mhi[i]) * 0.5f;
+            mid2 += mid * mid;
+            gap2 += (mid - dataPos[i]) * (mid - dataPos[i]);
+        }
+        const bool inLevelSpace = mid2 > 4.0f && gap2 < mid2 * 0.25f;
+        worldSpaceMeshes_ += inLevelSpace ? 1 : 0;
         for (std::size_t k = 0; k < m->pos.size(); ++k) {
-            // Turned in the data's space, then into ours.
-            const auto r = world::fromData(rotate(e.rotation, m->pos[k]));
-            const std::array<float, 3> p{e.position[0] + r[0], e.position[1] + r[1], e.position[2] + r[2]};
+            std::array<float, 3> p;
+            if (inLevelSpace) p = world::fromData(m->pos[k]);
+            else {
+                // Turned in the data's space, then into ours.
+                const auto r = world::fromData(rotate(e.rotation, m->pos[k]));
+                p = {e.position[0] + r[0], e.position[1] + r[1], e.position[2] + r[2]};
+            }
             positions_.push_back(p);
             uvs_.push_back(m->uv[k]);
             if (!vertexColours_.empty()) vertexColours_.push_back(SDL_FColor{0.55f, 0.55f, 0.55f, 1});
@@ -141,29 +161,49 @@ void AssetBrowser::spawnProps(bool solid) {
         d.centre = centre;
         d.height = hi - lo;
         d.type = e.type;
+        if (e.mover) {
+            const auto a = world::fromData(e.moverStart), b = world::fromData(e.moverEnd);
+            d.path = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            d.speed = e.moverSpeed;
+            d.sounds = e.moverSounds;
+        }
         movers_.push_back(std::move(d));
     }
     if (solid) propsSolid_ = placed;
     else
-        propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model (open when near)", propsSolid_,
-                                propsMissing_ ? std::format(", {} props without a mesh", propsMissing_) : std::string(), movers_.size());
+        propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model (open when near){}", propsSolid_,
+                                propsMissing_ ? std::format(", {} props without a mesh", propsMissing_) : std::string(), movers_.size(),
+                                worldSpaceMeshes_ ? std::format(", {} meshes in level space", worldSpaceMeshes_) : std::string());
 }
 
-// Movers slide up out of the way while the player is near, and back down.
+// Movers go along their own path (ENTI 0x13: start to end at their speed)
+// while the player is near, and back. What really sets a door going is the
+// level's trigger volumes (ENTI 0x14), not decoded yet: for now nearness does.
+// Objects without a path slide up out of the way.
 void AssetBrowser::updateMovers(float dt) {
     if (!walk_) return;
     const auto& p = player_.position;
     for (auto& d : movers_) {
         const float dx = d.centre[0] - p[0], dz = d.centre[2] - p[2], dy = d.centre[1] - (p[1] + 1);
         const bool near = dx * dx + dz * dz < 9.0f && std::fabs(dy) < 3.0f;
+        const float length = std::sqrt(d.path[0] * d.path[0] + d.path[1] * d.path[1] + d.path[2] * d.path[2]);
+        if (d.speed > 0 && length < 1e-3f) continue; // a mover that does not move
+        const float rate = length > 1e-3f && d.speed > 0 ? d.speed / length : 2.0f;
         const float before = d.open;
-        d.open = std::clamp(d.open + (near ? dt : -dt) * 2.0f, 0.0f, 1.0f);
-        if (d.open == before) continue;
-        const float lift = d.open * d.height * 0.95f;
-        for (std::size_t k = 0; k < d.base.size(); ++k) {
-            positions_[d.firstVertex + k] = d.base[k];
-            positions_[d.firstVertex + k][1] += lift;
+        d.open = std::clamp(d.open + (near ? dt : -dt) * rate, 0.0f, 1.0f);
+        // The mover's own sounds: start when it sets off, stop when it arrives
+        // (the loop sound is not played yet).
+        const int moving = d.open > before ? 1 : d.open < before ? -1 : 0;
+        if (moving != d.moving) {
+            const std::size_t set = (moving == 0 ? d.moving : moving) > 0 ? 0 : 3;
+            playSoundAt(moving == 0 ? d.sounds[set + 2] : d.sounds[set], d.centre);
+            d.moving = moving;
         }
+        if (d.open == before) continue;
+        std::array<float, 3> shift{0, d.open * d.height * 0.95f, 0};
+        if (length > 1e-3f) shift = {d.path[0] * d.open, d.path[1] * d.open, d.path[2] * d.open};
+        for (std::size_t k = 0; k < d.base.size(); ++k)
+            for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + shift[i];
     }
 }
 
@@ -203,9 +243,25 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
         }
         for (auto& p : m.local) p[1] -= lo; // feet on the floor
         m.height = std::max(0.5f, hi - lo);
+        m.feet = lo;
         m.tris = mesh.triangles();
+        m.verts = mesh.vertices;
     } catch (const std::exception&) {
         return nullptr;
+    }
+    // Its skeleton: one in the same file with a bone for every index the
+    // vertices use; the one named after the model if there are several.
+    std::size_t maxBone = 0;
+    for (const auto& v : m.verts)
+        for (std::size_t j = 0; j < 4; ++j)
+            if (v.weights[j] > 0) maxBone = std::max(maxBone, static_cast<std::size_t>(v.bones[j]));
+    for (const auto& sk : skeletonsIn(entry->container)) {
+        if (sk.bones.size() <= maxBone) continue;
+        if (!m.skeleton || lowerName(sk.name) == key) m.skeleton = sk;
+    }
+    if (m.skeleton) {
+        m.bind = game::bindPose(*m.skeleton);
+        findActorClips(m);
     }
     // Its texture: the one named after the model, else one in the same file
     // whose name starts with the model's ("casual_female_new"), else the first.
@@ -273,6 +329,7 @@ void AssetBrowser::spawnActors() {
         a.height = mesh->height;
         ActorDraw d;
         d.mesh = mesh;
+        d.lastPosition = a.position;
         d.firstVertex = static_cast<std::uint32_t>(positions_.size());
         for (std::size_t k = 0; k < mesh->local.size(); ++k) {
             positions_.push_back({});
@@ -291,18 +348,97 @@ void AssetBrowser::spawnActors() {
     updateActorGeometry();
     std::size_t hostile = 0;
     for (const auto& a : actors_) hostile += a.hostile() ? 1 : 0;
-    actorInfo_ = std::format("characters: {} placed, {} drawn ({} hostile){}{}{}", characters, actors_.size(), hostile,
+    std::size_t posed = 0, models = 0;
+    for (const auto& [name, mesh] : actorMeshes_)
+        if (mesh) {
+            ++models;
+            posed += (mesh->skeleton && (mesh->idleClip >= 0 || mesh->walkClip >= 0)) ? 1 : 0;
+        }
+    actorInfo_ = std::format("characters: {} placed, {} drawn ({} hostile), {}/{} models animated{}{}{}", characters, actors_.size(), hostile, posed, models,
                              npcTemplates_.empty() ? ", no NPC templates (Misc/NPCTemps.asr)" : "",
                              noTemplate ? std::format(", {} without a template", noTemplate) : "",
                              noModel ? std::format(", {} without a model", noModel) : "");
 }
 
-// Writes each actor's vertices: its model turned to its yaw, tipped over
-// when dead, crouched when it has given up, gone once arrested.
+// The clips a character plays, found by name among every HCAN with one
+// track per bone of its skeleton: an idle ("idle", "stand", "fidget"), a
+// walk ("walk", else "run") and a death ("death", "die"). Ours: the original
+// picks clips through its ATBL animation tables, not yet decoded.
+void AssetBrowser::findActorClips(ActorMesh& m) {
+    if (hcanEntries_.empty())
+        for (const auto* e : animations_) {
+            hcanEntries_.push_back(e);
+            hcanNames_.push_back(fs::toLower(animationName(*e)));
+        }
+    const std::size_t bones = m.skeleton->bones.size();
+    auto find = [&](std::initializer_list<std::string_view> words, std::initializer_list<std::string_view> avoid = {}) -> int {
+        for (const auto word : words)
+            for (std::size_t i = 0; i < hcanEntries_.size(); ++i) {
+                const auto& n = hcanNames_[i];
+                if (n.find(word) == std::string::npos) continue;
+                bool skip = false;
+                for (const auto bad : avoid) skip = skip || n.find(bad) != std::string::npos;
+                if (skip) continue;
+                auto data = asura::ResourceIndex::readData(*hcanEntries_[i]);
+                if (!data) continue;
+                try {
+                    auto anim = asura::decodeHCAN(*data);
+                    if (anim.tracks.size() != bones || !anim.hasKeys()) continue;
+                    m.clips.push_back(std::move(anim));
+                    return static_cast<int>(m.clips.size() - 1);
+                } catch (const std::exception&) {}
+            }
+        return -1;
+    };
+    m.idleClip = find({"idle", "stand", "fidget"}, {"hud", "crouch"});
+    m.walkClip = find({"walk", "run"}, {"hud", "crouch", "back"});
+    m.deathClip = find({"death", "die"}, {"hud"});
+}
+
+// Writes each actor's vertices: its model turned to its yaw and posed by
+// its clip (skinned, game/Skinning) when it has a skeleton and is near;
+// otherwise rigid, tipped over when dead. Crouched when it has given up,
+// gone once arrested.
 void AssetBrowser::updateActorGeometry() {
+    const Uint64 now = SDL_GetTicks();
+    const float dt = actorAnimTicks_ ? std::min(0.1f, static_cast<float>(now - actorAnimTicks_) / 1000.0f) : 0.0f;
+    actorAnimTicks_ = now;
+    skinnedActors_ = 0;
+    std::vector<game::Vec3> skinned;
     for (std::size_t i = 0; i < actors_.size() && i < actorDraws_.size(); ++i) {
         const auto& a = actors_[i];
-        const auto& d = actorDraws_[i];
+        auto& d = actorDraws_[i];
+        const auto& m = *d.mesh;
+        // How fast it moves, from where it was last frame.
+        if (dt > 0) {
+            const float dx = a.position[0] - d.lastPosition[0], dz = a.position[2] - d.lastPosition[2];
+            const float v = std::min(20.0f, std::sqrt(dx * dx + dz * dz) / dt);
+            d.speed += (v - d.speed) * std::min(1.0f, dt * 8);
+        }
+        d.lastPosition = a.position;
+        // Its clip: death once dead, walk while moving, else idle.
+        int want = m.idleClip;
+        if (a.state == game::Actor::State::Dead) want = m.deathClip;
+        else if (d.speed > 0.3f && m.walkClip >= 0) want = m.walkClip;
+        if (want != d.clip) { d.clip = want; d.animTime = 0; }
+        d.animTime += dt;
+        const float dx = a.position[0] - camPos_[0], dz = a.position[2] - camPos_[2];
+        const bool near = dx * dx + dz * dz < 40.0f * 40.0f;
+        if (m.skeleton && d.clip >= 0 && near && a.state != game::Actor::State::Arrested) {
+            const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
+            const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, d.clip != m.deathClip);
+            game::skin(m.verts, m.bind, pose, skinned);
+            const float phi = a.yaw + std::numbers::pi_v<float>;
+            const float c = std::cos(phi), s = std::sin(phi);
+            const float squash = a.state == game::Actor::State::Surrender ? 0.72f : 1.0f;
+            for (std::size_t k = 0; k < skinned.size(); ++k) {
+                const auto l = world::fromData(skinned[k]);
+                const float y = (l[1] - m.feet) * squash;
+                positions_[d.firstVertex + k] = {a.position[0] + l[0] * c + l[2] * s, a.position[1] + y, a.position[2] - l[0] * s + l[2] * c};
+            }
+            ++skinnedActors_;
+            continue;
+        }
         // The model faces -z; turn it to face (sin yaw, 0, cos yaw).
         const float phi = a.yaw + std::numbers::pi_v<float>;
         const float c = std::cos(phi), s = std::sin(phi);

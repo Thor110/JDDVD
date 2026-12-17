@@ -1,5 +1,7 @@
 # Roadmap
 
+The full list of what still differs from the original is in REMAINING.md.
+
 1. ~~**Inventory**~~ — done with GOG 2.0.0.11 (see FORMATS.md).
 2. ~~**Containers**~~ — plain Asura and `AsuraCmp` (canonical Huffman with a
    reversed symbol table and LSB-first bits) are both confirmed on all data.

@@ -21,8 +21,17 @@ From the data:
 
 How we use it:
 
-- The model is drawn in its bind pose (no animation yet), turned to the
-  entity's facing and standing on its placement.
+- The model is turned to the entity's facing and stands on its placement.
+- **Animation.** The model's skeleton (an HSKN in the same file with a bone
+  for every index the vertices use) and the HCAN clips with one track per
+  bone pose it. Each vertex is moved by up to four bones from their bind
+  pose to the animated pose and blended by weight (src/game/Skinning).
+  Characters within 40 units are skinned every frame; farther ones keep
+  the rigid model. Which clip plays is ours until the ATBL animation tables
+  are decoded: a clip named "idle"/"stand"/"fidget" while still, "walk"
+  (else "run") while moving, "death"/"die" once dead (held on its last
+  frame). Without a skeleton or clips the old rigid model is used and tips
+  over when it dies.
 - Who is hostile is read from the template name (ours): hoods, punks,
   suits, cyber goths, inmates, cultists, graffiti artists and sentry guns
   are perps. Vampires, the undead, zombies and skeletons are undead. Judges

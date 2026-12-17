@@ -53,6 +53,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/SoundBank.cpp
     src/game/Character.cpp
     src/game/Actors.cpp
+    src/game/Skinning.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp

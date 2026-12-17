@@ -15,6 +15,7 @@
 #include "engine/AudioMixer.hpp"
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
+#include "game/Skinning.hpp"
 #include "formats/asura/Npc.hpp"
 #include "formats/image/Image.hpp"
 #include "frontend/Profile.hpp"
@@ -209,11 +210,24 @@ private:
         std::vector<std::array<std::uint32_t, 3>> tris;
         std::uint32_t material = 0;                       // slot in rasterTextures_
         float height = 1.8f;
+        // Skinning: the raw vertices (data space), the model's skeleton and
+        // its bind pose, and the clips found for it (indices into clips; -1
+        // none). The clip choice by name is ours until ATBL is decoded.
+        std::vector<asura::MeshVertex> verts;
+        std::optional<asura::Skeleton> skeleton;
+        game::Pose bind;
+        float feet = 0;                                   // engine y of the lowest bind vertex
+        std::vector<asura::Animation> clips;
+        int idleClip = -1, walkClip = -1, deathClip = -1;
     };
     struct ActorDraw {
         const ActorMesh* mesh = nullptr;
         std::uint32_t firstVertex = 0;
         std::size_t firstTriangle = 0, triangleCount = 0;
+        int clip = -1;                                    // playing now
+        float animTime = 0;
+        std::array<float, 3> lastPosition{};
+        float speed = 0;                                  // smoothed, units a second
     };
     // Placed objects whose model hash names a rigid mesh: props (type 7)
     // become part of the level (drawn and solid); the other types are drawn
@@ -231,7 +245,17 @@ private:
         std::array<float, 3> centre{};
         float height = 0, open = 0;
         std::uint16_t type = 0;
+        // A mover's own path (ENTI 0x13): the offset from start to end in
+        // engine space and its speed; zero offset means "lift out of the way".
+        std::array<float, 3> path{};
+        float speed = 0;
+        std::array<std::uint32_t, 6> sounds{}; // out: start, loop, stop; back: the same
+        int moving = 0;                        // +1 opening, -1 closing, 0 still
     };
+    std::size_t worldSpaceMeshes_ = 0;
+    std::unordered_map<std::string, std::shared_ptr<const AudioClip>> oneShotClips_;
+    void playSoundAt(std::uint32_t id, const std::array<float, 3>& at);
+    [[nodiscard]] float sfxVolume() const; // placed meshes whose vertices were already in level space
     void spawnProps(bool solid);
     const PropMesh* propMesh(std::uint32_t hash);
     void updateMovers(float dt);
@@ -245,6 +269,11 @@ private:
     void spawnActors();
     const ActorMesh* actorMesh(const std::string& model);
     void updateActorGeometry();
+    void findActorClips(ActorMesh& mesh);
+    std::vector<const asura::ResourceEntry*> hcanEntries_;  // every HCAN, for actor clips
+    std::vector<std::string> hcanNames_;
+    Uint64 actorAnimTicks_ = 0;
+    std::size_t skinnedActors_ = 0;
     void loadViewWeapon();
     void stepGame(float dt);
     void gameAction(frontend::Bind slot);

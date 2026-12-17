@@ -593,6 +593,21 @@ for the shortest props is that the word right after the placement value,
 which is where the decoder used to read it, so most doors and other
 objects were missed. The decoder takes the hash only when the tail's 1 and
 0xFFFFFFFF are in place.
+**Movers (type 0x13).** Doors and lifts. After the header the record holds
+the words 1, 0 or 1, 4, then from +20 the start position (3 floats, equal to
+the placement), from +32 the end position, at +44 the speed (f32), at +48
+flags, and from +52 six sound ids (for example 500 501 502 500 501 502: the
+first two are taken as start and stop). Report 30 found 224 of the 233 with
+a known mesh. What sets a mover going (likely the type 0x14 volumes and the
+CT* event chunks) is not decoded.
+
+**Type 0x8016** (263 placed) was taken for pickups. The records are:
+version 3 or 4, an id (51..334), two pairs of floats such as 15/45 and
+15/25 or 999/999, then values that change between levels and look like
+stale memory. That reads more like a sound emitter (id, near and far
+distances) than a pickup. The report now checks the id against each
+level's sound names (SNDN).
+
 The browser draws every placed entity whose hash finds a mesh, preferring
 the copy in the level's own file (the resource index lists every rigid mesh
 with tag "RIGD", duplicates included). A rigid mesh has no material of its

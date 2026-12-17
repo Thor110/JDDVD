@@ -1316,6 +1316,23 @@ void animationSamples(const stdfs::path& root) {
     });
 }
 
+// Every animation clip by name, per file, so the clip each character plays
+// (idle, walk, death...) can be matched with the ATBL tables.
+void animationNameReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        std::string line;
+        std::size_t n = 0;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "HCAN") continue;
+            asura::Animation an;
+            try { an = asura::decodeHCAN(c.payload); } catch (const std::exception&) { continue; }
+            line += std::format(" {}({},{:.3g}s)", an.name, an.tracks.size(), an.duration);
+            ++n;
+        }
+        if (n) print(std::format("--- {}: {} clips\n   {}\n", path.filename().string(), n, line));
+    });
+}
+
 void resourceSamples(const stdfs::path& root) {
     asura::ResourceIndex index;
     index.build(root);
@@ -1839,6 +1856,34 @@ void executableReport(const stdfs::path& root) {
         print(std::format("  {:3}: {}{}\n", i, name, ours == name ? std::string() : std::format("  [ours: {}]", ours)));
     }
     print(std::format("{} entries, {} differ from game/CharacterNames.hpp\n", entries, mismatches));
+
+    // The music track table: pointers to "action\\*.wav" / "tension\\*.wav"
+    // names. The level code plays a track by number (FUN_004271e0), so the
+    // number is the index in this table. Every run of such pointers is shown.
+    auto vaOf = [&](std::size_t off) -> std::uint32_t {
+        for (const auto& sec : secs)
+            if (off >= sec.rawOff && off < sec.rawOff + sec.rawSize) return static_cast<std::uint32_t>(imageBase + sec.va + (off - sec.rawOff));
+        return 0;
+    };
+    auto isTrack = [&](std::uint32_t va) {
+        const auto n = cstringAt(va);
+        return n.size() > 4 && n.ends_with(".wav") && (n.starts_with("action\\") || n.starts_with("tension\\"));
+    };
+    print("\n=== music track tables (runs of pointers to the track names) ===\n");
+    std::size_t runs = 0;
+    for (std::size_t off = 0; off + 4 <= b.size(); off += 4) {
+        if (!isTrack(pe::u32(b, off))) continue;
+        // a run: back up to its first entry is not needed, we start at the first hit
+        std::size_t end = off;
+        while (end + 4 <= b.size() && isTrack(pe::u32(b, end))) end += 4;
+        if ((end - off) / 4 >= 4) {
+            ++runs;
+            print(std::format("table at 0x{:08X}, {} entries:\n", vaOf(off), (end - off) / 4));
+            for (std::size_t k = off; k < end; k += 4) print(std::format("  {:3}: {}\n", (k - off) / 4, cstringAt(pe::u32(b, k))));
+        }
+        off = end;
+    }
+    if (!runs) print("no table found\n");
 }
 
 // ENTI: one entity per chunk, grouped by the u16 type at +4 (report 24),
@@ -2245,6 +2290,13 @@ void pickupReport(const stdfs::path& root) {
         int count = 0;
         forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
             const auto file = path.filename().string();
+            // The level's sound names (SNDN), to test whether a record's
+            // second word is a sound id (0x8016 reads like a sound emitter:
+            // an id and two distance pairs).
+            std::map<std::uint32_t, std::string> soundNames;
+            for (const auto& c : a.chunks)
+                if (c.tagString() == "SNDN")
+                    try { for (auto& n : asura::decodeSNDN(c.payload)) soundNames[n.id] = n.path; } catch (const std::exception&) {}
             for (const auto& c : a.chunks) {
                 if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
                 const std::vector<std::byte> raw(c.payload.begin(), c.payload.end());
@@ -2261,6 +2313,11 @@ void pickupReport(const stdfs::path& root) {
                     for (std::size_t at = e.placementOffset + 36; at + 4 <= tail; at += 4) line += " " + word(raw, at);
                     if (e.modelHash) line += std::format(" | model 0x{:08X}", e.modelHash);
                 }
+                if (raw.size() >= 16) {
+                    const auto id = pe::u32(raw, 12);
+                    if (auto it = soundNames.find(id); it != soundNames.end()) line += " | sndn " + it->second;
+                    else if (!soundNames.empty()) line += " | sndn none";
+                }
                 print(line + "\n");
                 if (end >= 16) {
                     ++first[word(raw, 8)];
@@ -2274,6 +2331,103 @@ void pickupReport(const stdfs::path& root) {
         for (const auto& [v, n] : second) print(std::format(" [{}]x{}", v, n));
         print("\n");
     }
+}
+
+// Movers (ENTI 0x13, doors and lifts): path, speed, flags, sound ids, and
+// the bounds of the mesh the tail hash names, to see whether door meshes are
+// stored about their own origin or where they stand in the level.
+void moverReport(const stdfs::path& root) {
+    std::map<std::uint32_t, std::pair<std::array<float, 3>, std::array<float, 3>>> bounds;
+    std::vector<std::pair<std::string, asura::Entity>> movers;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            try {
+                if (tag == "RSCF") {
+                    auto res = asura::parseResource(c);
+                    if (!res.resource || res.resource->type != 0 || res.resource->unknown != asura::kMeshIdRigid) continue;
+                    const auto m = asura::decodeMesh(res.resource->unknown, res.resource->data);
+                    std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+                    for (const auto& v : m.vertices)
+                        for (std::size_t i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], v.pos[i]); hi[i] = std::max(hi[i], v.pos[i]); }
+                    bounds.emplace(m.nameHash, std::make_pair(lo, hi));
+                } else if (tag == "ENTI" && c.payload.size() >= 8) {
+                    auto e = asura::decodeENTI(c.payload);
+                    if (e.type == asura::kMoverEntity) movers.emplace_back(path.filename().string(), std::move(e));
+                }
+            } catch (const std::exception&) {}
+        }
+    });
+    int decoded = 0, local = 0, inLevel = 0, noMesh = 0;
+    for (const auto& [file, e] : movers) {
+        decoded += e.mover ? 1 : 0;
+        std::string line = std::format("  {:<12} id {:6} at ({:.2f} {:.2f} {:.2f})", file, e.id, e.position[0], e.position[1], e.position[2]);
+        if (e.mover)
+            line += std::format(" path ({:.2f} {:.2f} {:.2f}) -> ({:.2f} {:.2f} {:.2f}) speed {:g} flags 0x{:X} sounds {} {} {} {} {} {}",
+                                e.moverStart[0], e.moverStart[1], e.moverStart[2], e.moverEnd[0], e.moverEnd[1], e.moverEnd[2], e.moverSpeed,
+                                e.moverFlags, e.moverSounds[0], e.moverSounds[1], e.moverSounds[2], e.moverSounds[3], e.moverSounds[4],
+                                e.moverSounds[5]);
+        else
+            line += " (no mover header)";
+        if (auto it = bounds.find(e.modelHash); it != bounds.end()) {
+            const auto& [lo, hi] = it->second;
+            float mid2 = 0, gap2 = 0;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const float mid = (lo[i] + hi[i]) * 0.5f;
+                mid2 += mid * mid;
+                gap2 += (mid - e.position[i]) * (mid - e.position[i]);
+            }
+            const bool level = mid2 > 4.0f && gap2 < mid2 * 0.25f;
+            (level ? inLevel : local) += 1;
+            line += std::format(" mesh 0x{:08X} ({:.2f} {:.2f} {:.2f})..({:.2f} {:.2f} {:.2f}) {}", e.modelHash, lo[0], lo[1], lo[2], hi[0], hi[1],
+                                hi[2], level ? "LEVEL-SPACE" : "local");
+        } else {
+            ++noMesh;
+            line += std::format(" mesh 0x{:08X} not found", e.modelHash);
+        }
+        print(line + "\n");
+    }
+    print(std::format("{} movers, {} with the mover header; meshes: {} local, {} in level space, {} not found\n", movers.size(), decoded, local,
+                      inLevel, noMesh));
+}
+
+// Music cues: the game changes music on message 0x35 (payload: f32 fade
+// time, u8 track, u8 loop; track 0 fades out: FUN_0043c9d0, case 0x35), and
+// messages stored in level data are u16 type, u16 ?, 4 bytes, u8 size, then
+// the payload (FUN_0043cf00). This scans every chunk of every level for
+// records of that shape with type 0x35, to find which chunk holds them.
+void musicCueReport(const stdfs::path& root) {
+    std::map<std::string, int> perTag;
+    int shown = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            const auto& p = c.payload;
+            for (std::size_t at = 0; at + 16 <= p.size(); at += 2) {
+                if (static_cast<std::uint8_t>(p[at]) != 0x35 || static_cast<std::uint8_t>(p[at + 1]) != 0) continue;
+                for (std::size_t sizeAt : {at + 8, at + 4, at + 6}) {
+                    if (sizeAt + 1 + 6 > p.size()) continue;
+                    const auto size = static_cast<std::uint8_t>(p[sizeAt]);
+                    if (size != 6 && size != 8) continue;
+                    // payload after the size byte, aligned or not
+                    for (std::size_t pay : {sizeAt + 1, (sizeAt + 4) & ~std::size_t(3)}) {
+                        if (pay + 6 > p.size()) continue;
+                        float fade;
+                        std::memcpy(&fade, p.data() + pay, 4);
+                        const auto track = static_cast<std::uint8_t>(p[pay + 4]);
+                        const auto loop = static_cast<std::uint8_t>(p[pay + 5]);
+                        if (!std::isfinite(fade) || fade < 0 || fade > 30 || track > 64 || loop > 1) continue;
+                        ++perTag[c.tagString()];
+                        if (shown++ < 200)
+                            print(std::format("  {:<12} {} v{} +{}: size {} (at +{}) fade {:g} track {} loop {}\n", path.filename().string(),
+                                              c.tagString(), c.version, at, size, sizeAt - at, fade, track, loop));
+                    }
+                }
+            }
+        }
+    });
+    print("candidates per chunk tag:");
+    for (const auto& [t, n] : perTag) print(std::format(" {}x{}", t, n));
+    print("\n");
 }
 
 void frontendReport(const stdfs::path& root) {
@@ -2494,6 +2648,9 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("entity models: mesh hashes and resource names inside ENTI", [&] { entityModelReport(root); });
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
+    guarded("music cues: message 0x35 records in level data", [&] { musicCueReport(root); });
+    guarded("stored messages: SMSG of every level (first 1536 bytes)", [&] { deepSamples(root, {"SMSG"}, 64, 1536); });
+    guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });
@@ -2511,6 +2668,8 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
         guarded("audio: Bink, WAV formats, speech ids, sound mappings, esfx, MRVB, music references", [&] { audioReport(root); });
     }
     guarded("navigation: NAV1, MLIN, 4 KiB", [&] { deepSamples(root, {"NAV1", "MLIN"}, 1, 4096); });
+    guarded("animation tables: ATBL (12 per version, 1 KiB)", [&] { deepSamples(root, {"ATBL"}, 12, 1024); });
+    guarded("animation names: every HCAN with bone count and duration", [&] { animationNameReport(root); });
     guarded("deep samples of other undecoded chunks (2 per tag/version, 384 bytes)", [&] {
         deepSamples(root, {"HCAN", "HMPT", "SHPD", "LITE", "SKYB",
                            "WTHR", "CUTS", "ATBL", "PTXT", "TTXT", "SMSG", "SNDN", "MTNM", "FRAG", "STPS", "FNFO",

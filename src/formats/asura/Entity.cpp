@@ -47,6 +47,18 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.placementValue = f32(p, at + 32);
         break;
     }
+    if (e.type == kMoverEntity && p.size() >= 76 && u32(p, 8) == 1 && u32(p, 16) == 4) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            e.moverStart[i] = f32(p, 20 + i * 4);
+            e.moverEnd[i] = f32(p, 32 + i * 4);
+        }
+        e.moverSpeed = f32(p, 44);
+        e.moverFlags = u32(p, 48);
+        for (std::size_t i = 0; i < 6; ++i) e.moverSounds[i] = u32(p, 52 + i * 4);
+        bool ok = std::isfinite(e.moverSpeed);
+        for (std::size_t i = 0; i < 3; ++i) ok &= std::isfinite(e.moverStart[i]) && std::isfinite(e.moverEnd[i]);
+        e.mover = ok;
+    }
     // Every placed object ends in a 40-byte tail that opens with its model
     // hash: hash, 0, 0, 0, 1, -1, 64 or 65, 2, 0, 0 (the round 29 report, across
     // types 7, 8, 0x13, 0x15, 0x17, 0x8004 and 0x8009).

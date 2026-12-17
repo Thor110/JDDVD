@@ -47,7 +47,21 @@ struct Entity {
     // Check it against the meshes before using it.
     std::uint32_t modelHash = 0;
     std::string name;                  // the first embedded name, if any (e.g. "Hostage_CasualFemale")
+
+    // Movers (type 0x13: doors, lifts). After the id and type: u32 1, u32 ?
+    // (0 or 1), u32 4, the start position, the end position, f32 speed
+    // (units per second, it seems), u32 flags, then six sound ids (500, 501,
+    // 502, 500, 501, 502 in the arcade levels: start, loop and stop of the
+    // way out, then of the way back, it seems). The start is the placement
+    // position. Data space, as stored.
+    bool mover = false;
+    std::array<float, 3> moverStart{}, moverEnd{};
+    float moverSpeed = 0;
+    std::uint32_t moverFlags = 0;
+    std::array<std::uint32_t, 6> moverSounds{};
 };
+
+inline constexpr std::uint16_t kMoverEntity = 0x13;
 
 // Throws std::runtime_error when the chunk is shorter than 8 bytes.
 [[nodiscard]] Entity decodeENTI(std::span<const std::byte> payload);

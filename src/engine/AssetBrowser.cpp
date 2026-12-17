@@ -108,6 +108,8 @@ void AssetBrowser::clearLoaded() {
     actors_.clear();
     actorDraws_.clear();
     actorMeshes_.clear();
+    hcanEntries_.clear();
+    hcanNames_.clear();
     actorInfo_.clear();
     pickups_.clear();
     actorDropped_.clear();
@@ -329,6 +331,28 @@ void AssetBrowser::startAmbience() {
     updateAmbience();
 }
 
+float AssetBrowser::sfxVolume() const { return gameView_ && controls_ ? controls_->soundVolume : 1.0f; }
+
+// A one-shot level sound (by the level's sound id) at a point, with the same
+// fall-off as the ambience: 1 within 2 units, silent beyond 30 (ours).
+void AssetBrowser::playSoundAt(std::uint32_t id, const std::array<float, 3>& at) {
+    if (id == 0) return;
+    const auto* entry = bank_.ambience(index_, id);
+    if (!entry) return;
+    if (!mixer_) mixer_ = std::make_unique<AudioMixer>();
+    if (!mixer_->ok()) return;
+    const auto key = std::format("{}|{}", entry->container.generic_string(), entry->dataOffset);
+    auto& clip = oneShotClips_[key];
+    if (!clip) {
+        if (auto data = asura::ResourceIndex::readData(*entry)) clip = AudioMixer::loadWav(*data);
+        if (!clip) return;
+    }
+    const float dx = at[0] - camPos_[0], dy = at[1] - camPos_[1], dz = at[2] - camPos_[2];
+    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const float g = d <= 2 ? 1.0f : d >= 30 ? 0.0f : 1.0f - (d - 2) / 28;
+    if (g > 0) mixer_->play(clip, false, g * sfxVolume());
+}
+
 void AssetBrowser::stopAmbience() {
     if (mixer_) mixer_->stopAll();
     emitterVoices_.clear();
@@ -347,7 +371,7 @@ void AssetBrowser::updateAmbience() {
         if (d >= e.maxDistance) g = 0.0f;
         else if (d > e.minDistance && e.maxDistance > e.minDistance) g = 1.0f - (d - e.minDistance) / (e.maxDistance - e.minDistance);
         const float volume = e.volume[0] > 0 ? std::min(e.volume[0], 1.0f) : 1.0f;
-        mixer_->setGain(emitterVoices_[i], g * volume);
+        mixer_->setGain(emitterVoices_[i], g * volume * sfxVolume());
     }
     mixer_->update();
 }
@@ -384,7 +408,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         loadMaterialTextures();
         propMeshes_.clear(); // their materials belong to the previous level
         movers_.clear();
-        propsSolid_ = propsMissing_ = 0;
+        propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);
         levelTriangles_ = triangles_.size();
         spawnProps(false);
@@ -1443,6 +1467,8 @@ std::string AssetBrowser::animationName(const asura::ResourceEntry& entry) const
 
 bool AssetBrowser::playLevel(std::string_view level) {
     backdrop_ = false;
+    // In play the level's ambience is always on (the browser has H for it).
+    if (gameView_) ambience_ = true;
     if (mode_ != Mode::Levels) setMode(Mode::Levels);
     if (!selectByName(level)) return false;
     if (zUp_) zUp_ = false;
@@ -1452,6 +1478,10 @@ bool AssetBrowser::playLevel(std::string_view level) {
 
 bool AssetBrowser::showLevel(std::string_view level) {
     if (walk_) toggleWalk();
+    if (gameView_ && ambience_) {
+        ambience_ = false;
+        stopAmbience();
+    }
     if (mode_ != Mode::Levels) setMode(Mode::Levels);
     if (!selectByName(level)) return false;
     zUp_ = false;
