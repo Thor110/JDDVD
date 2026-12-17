@@ -54,8 +54,16 @@ struct CharacterParams {
     float radius = 0.35f;     // body radius
     float height = 1.8f;      // feet to top of head
     float eyeHeight = 1.65f;
-    float walkSpeed = 4.0f;   // m/s
-    float runSpeed = 7.0f;
+    float walkSpeed = 4.0f;   // m/s (our "walk" for the browser's Shift-less walking)
+    float runSpeed = 7.0f;    // forward, full stick
+    // The original moves backwards and sideways at its own, lower speed and
+    // brings the walk velocity towards the wanted one by at most a fixed
+    // acceleration per second (docs/EXECUTABLE_MAP.md, "Player movement").
+    // The values are ours until the report reads the globals.
+    float backSpeed = 4.5f;   // backwards and sideways
+    float acceleration = 40.0f;
+    // Crouching swaps to a shorter body and scales the speeds down.
+    float crouchHeight = 1.1f, crouchEyeHeight = 0.95f, crouchSpeedScale = 0.5f;
     // From the original's jump (docs/EXECUTABLE_MAP.md, "Player movement"):
     // a jump adds 5 units/s upward and cannot repeat for one second.
     float jumpSpeed = 5.0f;
@@ -72,6 +80,7 @@ struct MoveInput {
     float yaw = 0;                 // radians, 0 = +z
     bool run = false;
     bool jump = false;             // latched press: consumed by the step that sees it
+    bool crouch = false;           // held (or toggled by the caller)
 };
 
 class Character {
@@ -82,11 +91,13 @@ public:
     bool grounded = false;
     unsigned jumps = 0;
     float jumpTimer = 0; // seconds until the next jump is allowed
+    bool crouched = false;
 
     // One fixed simulation step. Clears input.jump when it is used, so a
     // press is never lost and never used twice.
     void step(const CollisionWorld& world, MoveInput& input, float dt);
-    [[nodiscard]] Vec3 eye() const { return {position[0], position[1] + params.eyeHeight, position[2]}; }
+    [[nodiscard]] float height() const { return crouched ? params.crouchHeight : params.height; }
+    [[nodiscard]] Vec3 eye() const { return {position[0], position[1] + (crouched ? params.crouchEyeHeight : params.eyeHeight), position[2]}; }
 
 private:
     void collide(const CollisionWorld& world, bool& onFloor);

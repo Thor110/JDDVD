@@ -35,6 +35,15 @@
    code. The executable is mapped by area in
    [EXECUTABLE_MAP.md](EXECUTABLE_MAP.md). Next: gravity and walk speeds
    from the report's "player movement globals".
+   Round 29: characters (ENTI 0x8001) are drawn with their models through
+   the NPC templates; props (ENTI 7) are drawn and solid; other placed
+   objects with a model open when the player comes near (doors, for now).
+   A first set of game rules (shooting, damage, perps that notice and shoot
+   back, challenge, surrender and arrest, a HUD) and the original's walk
+   model (forward, back and side speeds, acceleration, crouch) are in; see
+   [GAMEPLAY.md](GAMEPLAY.md). Next: check the character table and NPC
+   templates against the report, read the doors' and pickups' own data,
+   animate the characters with their HCAN clips, weapon sounds.
 6. **Audio** — a multi-voice SDL3 mixer plays the level's ambient emitters
    (PHON/SNDN) in the browser (H). A Bink audio decoder (checked against
    ffmpeg on synthetic files) plays the music and cutscene speech from the

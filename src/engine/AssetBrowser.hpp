@@ -14,6 +14,8 @@
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
 #include "game/Character.hpp"
+#include "game/Actors.hpp"
+#include "formats/asura/Npc.hpp"
 #include "formats/image/Image.hpp"
 #include "frontend/Profile.hpp"
 #include "render/Rasterizer.hpp"
@@ -192,9 +194,79 @@ private:
     std::filesystem::path walkContainer_;
     game::Character player_;
     game::MoveInput walkInput_;
+    bool crouchToggled_ = false; // the profile's "crouch toggles" setting
     double walkAccum_ = 0;
     std::uint64_t walkTicks_ = 0;
     std::string soundInfo_;
+
+    // Characters, combat and the first-person weapon (src/engine/LevelPlay.cpp).
+    // Character entities (ENTI 0x8001) become actors drawn with their model
+    // (NPC template -> character index -> PCChars/<name>.asr), appended
+    // after the level's own triangles so the collision keeps to the level.
+    struct ActorMesh {
+        std::vector<std::array<float, 3>> local;          // engine space, feet at 0, facing -z
+        std::vector<std::array<float, 2>> uv;
+        std::vector<std::array<std::uint32_t, 3>> tris;
+        std::uint32_t material = 0;                       // slot in rasterTextures_
+        float height = 1.8f;
+    };
+    struct ActorDraw {
+        const ActorMesh* mesh = nullptr;
+        std::uint32_t firstVertex = 0;
+        std::size_t firstTriangle = 0, triangleCount = 0;
+    };
+    // Placed objects whose model hash names a rigid mesh: props (type 7)
+    // become part of the level (drawn and solid); the other types are drawn
+    // as movers that slide open when the player comes near (doors, until
+    // the original's door logic is traced).
+    struct PropMesh {
+        std::vector<std::array<float, 3>> pos; // data space
+        std::vector<std::array<float, 2>> uv;
+        std::vector<std::array<std::uint32_t, 3>> tris;
+        std::uint32_t material = 0;
+    };
+    struct MoverDraw {
+        std::uint32_t firstVertex = 0;
+        std::vector<std::array<float, 3>> base; // engine space, closed
+        std::array<float, 3> centre{};
+        float height = 0, open = 0;
+        std::uint16_t type = 0;
+    };
+    void spawnProps(bool solid);
+    const PropMesh* propMesh(std::uint32_t hash);
+    void updateMovers(float dt);
+    std::unordered_map<std::uint32_t, const asura::ResourceEntry*> rigidByHash_;
+    std::unordered_map<std::string, const asura::ResourceEntry*> rigidByLevelHash_; // "<level stem>|<hash>"
+    bool rigidIndexed_ = false;
+    std::unordered_map<std::uint32_t, std::optional<PropMesh>> propMeshes_;
+    std::vector<MoverDraw> movers_;
+    std::string propInfo_;
+    std::size_t propsSolid_ = 0, propsMissing_ = 0;
+    void spawnActors();
+    const ActorMesh* actorMesh(const std::string& model);
+    void updateActorGeometry();
+    void loadViewWeapon();
+    void stepGame(float dt);
+    void gameAction(frontend::Bind slot);
+    void respawnPlayer();
+    void queueViewWeapon();
+    void drawGameHud(float w, float h);
+    std::vector<asura::NpcTemplate> npcTemplates_;
+    bool npcLoaded_ = false;
+    std::unordered_map<std::string, std::optional<ActorMesh>> actorMeshes_;
+    std::unordered_map<std::string, std::vector<const asura::ResourceEntry*>> skinnedByContainer_, texturesByContainer_;
+    std::vector<game::Actor> actors_;
+    std::vector<ActorDraw> actorDraws_;
+    std::size_t levelTriangles_ = 0;
+    game::Rules rules_;
+    game::Player gamePlayer_;
+    std::string actorInfo_, gameMessage_;
+    float gameMessageTime_ = 0, weaponKick_ = 0, muzzleFlash_ = 0;
+    std::vector<render::Vertex> weaponVerts_;                // view space
+    std::vector<std::array<std::uint32_t, 3>> weaponTris_;
+    std::vector<std::uint32_t> weaponMaterials_;
+    std::vector<render::Texture> weaponTextures_;
+    std::string weaponInfo_;
 
     // Animations: an HCAN played on the skeleton (HSKN) with the same bone
     // count from the same file, drawn as lines between joints.

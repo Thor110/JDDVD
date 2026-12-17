@@ -1,0 +1,263 @@
+#include "game/Actors.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace jddvd::game {
+
+namespace {
+
+bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
+
+float wrapAngle(float a) {
+    constexpr float kTwoPi = 2 * std::numbers::pi_v<float>;
+    a = std::fmod(a + std::numbers::pi_v<float>, kTwoPi);
+    if (a < 0) a += kTwoPi;
+    return a - std::numbers::pi_v<float>;
+}
+
+// The camera's yaw convention: forward = (sin yaw, 0, cos yaw).
+float yawTowards(const Vec3& from, const Vec3& to) { return std::atan2(to[0] - from[0], to[2] - from[2]); }
+
+float distance(const Vec3& a, const Vec3& b) {
+    const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// A ray against an upright cylinder (feet at p, radius r, height h).
+bool rayCylinder(const Vec3& o, const Vec3& d, const Vec3& p, float r, float h, float& t) {
+    const float ox = o[0] - p[0], oz = o[2] - p[2];
+    const float a = d[0] * d[0] + d[2] * d[2];
+    float best = -1;
+    if (a > 1e-12f) {
+        const float b = ox * d[0] + oz * d[2], c = ox * ox + oz * oz - r * r;
+        const float disc = b * b - a * c;
+        if (disc >= 0) {
+            const float s = std::sqrt(disc);
+            for (float cand : {(-b - s) / a, (-b + s) / a}) {
+                if (cand < 0) continue;
+                const float y = o[1] + d[1] * cand - p[1];
+                if (y >= 0 && y <= h) { best = cand; break; }
+            }
+        }
+    }
+    // The caps, for shots from straight above or below.
+    if (std::fabs(d[1]) > 1e-6f)
+        for (float capY : {p[1], p[1] + h}) {
+            const float cand = (capY - o[1]) / d[1];
+            if (cand < 0) continue;
+            const float x = ox + d[0] * cand, z = oz + d[2] * cand;
+            if (x * x + z * z <= r * r && (best < 0 || cand < best)) best = cand;
+        }
+    if (best < 0) return false;
+    t = best;
+    return true;
+}
+
+} // namespace
+
+TemplateName splitTemplateName(std::string_view name) {
+    TemplateName out;
+    const auto a = name.find('_');
+    out.character = std::string(name.substr(0, a));
+    if (a == std::string_view::npos) return out;
+    const auto rest = name.substr(a + 1);
+    const auto b = rest.find('_');
+    out.weapon = std::string(rest.substr(0, b));
+    if (b != std::string_view::npos) out.behaviour = std::string(rest.substr(b + 1));
+    return out;
+}
+
+bool armedTemplate(std::string_view templateName) {
+    const auto t = splitTemplateName(templateName);
+    return !t.weapon.empty() && t.weapon != "Unarmed" && t.weapon != "SprayCan";
+}
+
+Faction factionOf(std::string_view templateName) {
+    const auto t = splitTemplateName(templateName);
+    const std::string_view c = t.character;
+    if (contains(c, "Vampire") || contains(c, "Undead") || contains(c, "Zombie") || contains(c, "Skeleton") || contains(c, "Zombee") ||
+        contains(c, "Death") || contains(c, "Necrus"))
+        return Faction::Undead;
+    if (c == "Hostage" || contains(t.behaviour, "Hostage") || contains(t.behaviour, "RabbitHole")) return Faction::Civilian;
+    if (contains(c, "Judge") || c == "Cadet") return Faction::Judge;
+    if (contains(c, "Hood") || contains(c, "Punk") || contains(c, "Suit") || contains(c, "Cyber") || contains(c, "Inmate") ||
+        contains(c, "Cult") || contains(c, "Graffiti") || contains(c, "Sentry") || contains(c, "Priest"))
+        return Faction::Perp;
+    return armedTemplate(templateName) ? Faction::Perp : Faction::Civilian;
+}
+
+Hit hitscan(const std::vector<Actor>& actors, const CollisionWorld& world, const Vec3& from, const Vec3& dir, float range) {
+    Hit hit;
+    float best = range;
+    float d = 0;
+    Vec3 n{};
+    if (world.raycast(from, dir, range, d, n) && d < best) {
+        best = d;
+        hit.level = true;
+        hit.distance = d;
+    }
+    for (std::size_t i = 0; i < actors.size(); ++i) {
+        const auto& a = actors[i];
+        if (!a.alive()) continue;
+        float t = 0;
+        if (rayCylinder(from, dir, a.position, a.radius, a.height, t) && t < best) {
+            best = t;
+            hit = {};
+            hit.actor = true;
+            hit.index = i;
+            hit.distance = t;
+        }
+    }
+    if (hit.actor || hit.level) hit.point = {from[0] + dir[0] * hit.distance, from[1] + dir[1] * hit.distance, from[2] + dir[2] * hit.distance};
+    return hit;
+}
+
+bool lineOfSight(const CollisionWorld& world, const Vec3& a, const Vec3& b) {
+    const float len = distance(a, b);
+    if (len < 1e-4f) return true;
+    const Vec3 dir{(b[0] - a[0]) / len, (b[1] - a[1]) / len, (b[2] - a[2]) / len};
+    float d = 0;
+    Vec3 n{};
+    return !world.raycast(a, dir, len, d, n);
+}
+
+Events Rules::step(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& feet, const Vec3& eye, float dt) {
+    Events ev;
+    player.fireCooldown = std::max(0.0f, player.fireCooldown - dt);
+    player.hurtFlash = std::max(0.0f, player.hurtFlash - dt);
+    if (player.reloadTimer > 0) {
+        player.reloadTimer -= dt;
+        if (player.reloadTimer <= 0) {
+            player.reloadTimer = 0;
+            const int take = std::min(player.magazine - player.ammo, player.reserve);
+            player.ammo += take;
+            player.reserve -= take;
+        }
+    }
+    for (std::size_t i = 0; i < actors.size(); ++i) {
+        auto& a = actors[i];
+        a.timer += dt;
+        a.fireCooldown = std::max(0.0f, a.fireCooldown - dt);
+        if (!a.alive() || a.state == Actor::State::Surrender || !a.hostile() || player.dead()) continue;
+        const float dist = distance(a.position, feet);
+        const bool sees = dist < tuning.sightRange && lineOfSight(world, a.eye(), eye);
+        if (a.state == Actor::State::Idle) {
+            if (sees) { a.state = Actor::State::Alert; a.timer = 0; }
+            continue;
+        }
+        // Alert or attacking: face the player.
+        const float want = yawTowards(a.position, feet);
+        const float diff = wrapAngle(want - a.yaw);
+        const float turn = std::clamp(diff, -tuning.turnRate * dt, tuning.turnRate * dt);
+        a.yaw = wrapAngle(a.yaw + turn);
+        if (a.state == Actor::State::Alert && a.timer > 0.6f) { a.state = Actor::State::Attack; a.timer = 0; }
+        if (a.state != Actor::State::Attack) continue;
+        const bool facing = std::fabs(diff) < 0.25f;
+        const bool melee = !a.armed;
+        const float reach = melee ? tuning.meleeRange : 12.0f;
+        // Close in when out of reach or out of sight; stop on walls and ledges.
+        if (dist > reach || !sees) {
+            const Vec3 fwd{std::sin(a.yaw), 0, std::cos(a.yaw)};
+            const float stepLen = tuning.walkSpeed * dt;
+            float d = 0;
+            Vec3 n{};
+            const Vec3 chest{a.position[0], a.position[1] + 0.8f, a.position[2]};
+            const bool blocked = world.raycast(chest, fwd, a.radius + stepLen, d, n);
+            const Vec3 ahead{a.position[0] + fwd[0] * (a.radius + stepLen), a.position[1] + 0.5f, a.position[2] + fwd[2] * (a.radius + stepLen)};
+            const bool floor = world.raycast(ahead, {0, -1, 0}, 1.2f, d, n) && n[1] > 0.45f;
+            if (!blocked && floor) {
+                a.position[0] += fwd[0] * stepLen;
+                a.position[2] += fwd[2] * stepLen;
+                a.position[1] = ahead[1] - d; // follow the floor
+            }
+        }
+        if (!facing || a.fireCooldown > 0) continue;
+        if (melee) {
+            if (dist <= tuning.meleeRange) {
+                a.fireCooldown = tuning.meleeInterval;
+                player.health -= tuning.meleeDamage;
+                player.hurtFlash = 0.3f;
+                ++ev.hitsOnPlayer;
+            }
+            continue;
+        }
+        if (!sees) continue;
+        a.fireCooldown = tuning.perpInterval * (0.75f + 0.5f * roll());
+        ++ev.shotsAtPlayer;
+        const float chance = tuning.perpAccuracy * std::clamp(10.0f / std::max(dist, 1.0f), 0.2f, 1.5f);
+        if (roll() < chance) {
+            player.health -= tuning.perpDamage;
+            player.hurtFlash = 0.3f;
+            ++ev.hitsOnPlayer;
+        }
+    }
+    player.health = std::max(0.0f, player.health);
+    return ev;
+}
+
+Hit Rules::fire(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events) {
+    if (player.dead() || player.reloadTimer > 0 || player.fireCooldown > 0) return {};
+    if (player.ammo <= 0) {
+        reload(player);
+        return {};
+    }
+    --player.ammo;
+    player.fireCooldown = tuning.lawgiverInterval;
+    Hit hit = hitscan(actors, world, eye, dir, tuning.lawgiverRange);
+    if (!hit.actor) return hit;
+    auto& a = actors[hit.index];
+    a.health -= tuning.lawgiverDamage;
+    if (a.faction == Faction::Civilian || a.faction == Faction::Judge) ++player.civiliansHurt;
+    // Being shot at makes anyone hostile notice at once.
+    if (a.state == Actor::State::Idle || a.state == Actor::State::Surrender) { a.state = Actor::State::Alert; a.timer = 0.6f; }
+    if (a.health <= 0) {
+        a.health = 0;
+        a.state = Actor::State::Dead;
+        a.timer = 0;
+        if (a.hostile()) ++player.kills;
+        events.died.push_back(hit.index);
+    }
+    return hit;
+}
+
+void Rules::reload(Player& player) const {
+    if (player.reloadTimer > 0 || player.ammo >= player.magazine || player.reserve <= 0) return;
+    player.reloadTimer = tuning.reloadTime;
+}
+
+void Rules::challenge(std::vector<Actor>& actors, const CollisionWorld& world, const Vec3& eye, Events& events) {
+    for (std::size_t i = 0; i < actors.size(); ++i) {
+        auto& a = actors[i];
+        if (!a.alive() || a.faction != Faction::Perp || a.state == Actor::State::Surrender) continue;
+        if (distance(a.eye(), eye) > tuning.challengeRange || !lineOfSight(world, a.eye(), eye)) continue;
+        // Unarmed perps always give up; armed ones may.
+        if (!a.armed || roll() < tuning.surrenderChance) {
+            a.state = Actor::State::Surrender;
+            a.timer = 0;
+            events.surrendered.push_back(i);
+        } else if (a.state == Actor::State::Idle) {
+            a.state = Actor::State::Alert;
+            a.timer = 0;
+        }
+    }
+}
+
+bool Rules::arrest(std::vector<Actor>& actors, Player& player, const Vec3& feet, Events& events) {
+    std::size_t best = actors.size();
+    float bestD = tuning.arrestRange;
+    for (std::size_t i = 0; i < actors.size(); ++i) {
+        if (actors[i].state != Actor::State::Surrender) continue;
+        const float d = distance(actors[i].position, feet);
+        if (d <= bestD) { bestD = d; best = i; }
+    }
+    if (best == actors.size()) return false;
+    actors[best].state = Actor::State::Arrested;
+    actors[best].timer = 0;
+    ++player.arrests;
+    events.arrested.push_back(best);
+    return true;
+}
+
+} // namespace jddvd::game

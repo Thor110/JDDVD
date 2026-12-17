@@ -105,6 +105,14 @@ void AssetBrowser::clearLoaded() {
     entityCursor_ = 0;
     startPoints_.clear();
     startCursor_ = 0;
+    actors_.clear();
+    actorDraws_.clear();
+    actorMeshes_.clear();
+    actorInfo_.clear();
+    movers_.clear();
+    propMeshes_.clear();
+    propInfo_.clear();
+    levelTriangles_ = 0;
 }
 
 SDL_Texture* AssetBrowser::uploadTexture(const image::Image& img) {
@@ -372,6 +380,13 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
             }
         }
         loadMaterialTextures();
+        propMeshes_.clear(); // their materials belong to the previous level
+        movers_.clear();
+        propsSolid_ = propsMissing_ = 0;
+        spawnProps(true);
+        levelTriangles_ = triangles_.size();
+        spawnProps(false);
+        spawnActors();
         frameGeometry();
         return;
     }
@@ -394,6 +409,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         }
     }
     uvs_.assign(positions_.size(), {0.0f, 0.0f});
+    levelTriangles_ = triangles_.size();
     if (!envError.empty()) status_ = "Env (textured mesh) failed, showing structure: " + envError;
     frameGeometry();
 }
@@ -619,16 +635,21 @@ void AssetBrowser::updateFlyCamera() {
             walkInput_.forward = (held(Bind::Forward) ? 1.0f : 0.0f) - (held(Bind::Backward) ? 1.0f : 0.0f);
             walkInput_.strafe = (held(Bind::StrafeRight) ? 1.0f : 0.0f) - (held(Bind::StrafeLeft) ? 1.0f : 0.0f);
             walkInput_.run = true; // the game has no run key
+            walkInput_.crouch = controls_->crouchToggle ? crouchToggled_ : held(Bind::Crouch);
         } else {
+            walkInput_.crouch = k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL];
             walkInput_.forward = (k[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_S] ? 1.0f : 0.0f);
             walkInput_.strafe = (k[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_A] ? 1.0f : 0.0f);
             walkInput_.run = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
         }
         walkInput_.yaw = camYaw_;
+        if (gamePlayer_.dead()) walkInput_.forward = walkInput_.strafe = 0;
         constexpr double kStep = 1.0 / 60.0;
         walkAccum_ += dt;
         for (int n = 0; walkAccum_ >= kStep && n < 8; ++n) {
             player_.step(walkWorld_, walkInput_, static_cast<float>(kStep));
+            stepGame(static_cast<float>(kStep));
+            updateMovers(static_cast<float>(kStep));
             walkAccum_ -= kStep;
             ++walkTicks_;
         }
@@ -675,7 +696,16 @@ void AssetBrowser::handleGameEvent(const SDL_Event& e) {
     else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) code = frontend::kMouseBase + e.button.button;
     else if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) code = e.wheel.y > 0 ? frontend::kWheelUp : frontend::kWheelDown;
     if (code == 0) return;
-    if (code == controls_->bindings[static_cast<std::size_t>(frontend::Bind::Jump)]) walkInput_.jump = true; // latched
+    using frontend::Bind;
+    auto is = [&](Bind b) { return code == controls_->bindings[static_cast<std::size_t>(b)]; };
+    if (gamePlayer_.dead()) {
+        if (is(Bind::Jump) || is(Bind::Fire) || is(Bind::Action)) gameAction(Bind::Jump);
+        return;
+    }
+    if (is(Bind::Jump)) walkInput_.jump = true; // latched
+    if (is(Bind::Crouch)) crouchToggled_ = !crouchToggled_;
+    for (Bind b : {Bind::Challenge, Bind::Action, Bind::Reload})
+        if (is(b)) gameAction(b);
 }
 
 void AssetBrowser::toggleWalk() {
@@ -692,7 +722,12 @@ void AssetBrowser::toggleWalk() {
         // Collide with exactly what is drawn: the loaded level triangles
         // (Env = EMOD + pivot on game data, report 5); the EMOD chunks only
         // when nothing is loaded.
-        for (const auto& t : triangles_) walkWorld_.addTriangle(positions_[t[0]], positions_[t[1]], positions_[t[2]]);
+        // Characters drawn after them are not part of the level.
+        const std::size_t n = levelTriangles_ ? std::min(levelTriangles_, triangles_.size()) : triangles_.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& t = triangles_[i];
+            walkWorld_.addTriangle(positions_[t[0]], positions_[t[1]], positions_[t[2]]);
+        }
         if (walkWorld_.triangleCount() == 0)
             for (const auto* c : index_.chunksIn(e->container, "EMOD"))
             if (auto data = asura::ResourceIndex::readData(*c)) {
@@ -740,6 +775,7 @@ void AssetBrowser::toggleWalk() {
     walkTicks_ = 0;
     fly_ = true;
     walk_ = true;
+    loadViewWeapon();
     status_ = std::format("walking: {} collision triangles, {}{}", walkWorld_.triangleCount(),
                           sp ? std::format("from start point {}", sp->index) : std::string("no start point, from the camera"),
                           below ? "" : "; no floor found, falling");
@@ -1197,7 +1233,21 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
         }
         rasterizer_.draw(c[0], c[1], c[2], tex);
     };
+    // Characters behind the camera, too far away or taken away are skipped
+    // whole (their triangles are contiguous, in actor order).
+    std::size_t nextActor = 0;
+    auto actorHidden = [&](std::size_t i) {
+        const auto& a = actors_[i];
+        if (a.state == game::Actor::State::Arrested && a.timer > 1.0f) return true;
+        const auto& v = view[actorDraws_[i].firstVertex];
+        return v[2] < -3.0f || v[0] * v[0] + v[2] * v[2] > 90.0f * 90.0f;
+    };
     for (std::size_t t = 0; t < triangles_.size(); ++t) {
+        while (nextActor < actorDraws_.size() && t >= actorDraws_[nextActor].firstTriangle + actorDraws_[nextActor].triangleCount) ++nextActor;
+        if (nextActor < actorDraws_.size() && t >= actorDraws_[nextActor].firstTriangle && actorHidden(nextActor)) {
+            t = actorDraws_[nextActor].firstTriangle + actorDraws_[nextActor].triangleCount - 1;
+            continue;
+        }
         const render::Texture* tex = nullptr;
         if (levelTextured) {
             const auto m = triangleMaterials_[t];
@@ -1212,6 +1262,7 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     }
     std::sort(blended.begin(), blended.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
     for (const auto& [depth, t] : blended) drawTriangle(t, &rasterTextures_[triangleMaterials_[t]]);
+    if (walk_) queueViewWeapon();
     static const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     rasterizer_.flush(threads);
     SDL_UpdateTexture(rasterTarget_, nullptr, rasterizer_.pixels(), rw * 4);
@@ -1226,6 +1277,7 @@ void AssetBrowser::render(float w, float h) {
     h -= 12; // room for the key-hint line at the bottom
     if (gameView_) {
         if (mode_ == Mode::Levels) renderModel(w, h + 12 + 16, 0);
+        if (mode_ == Mode::Levels && walk_) drawGameHud(w, h + 12);
         if (mode_ == Mode::Levels && ambience_) updateAmbience();
         return;
     }
@@ -1260,7 +1312,7 @@ void AssetBrowser::render(float w, float h) {
     const char* keys = mode_ == Mode::Sounds ? "  Space play"
                        : mode_ == Mode::Models ? "  T texture  V flip V  Y up-axis  R spin  WASD turn  +/- zoom"
                        : mode_ == Mode::Levels
-                           ? (walk_ ? "  WALK: WASD move  Space jump  Shift run  IJKL look  P fly  H sound  X effects"
+                           ? (walk_ ? "  WALK: WASD move  Space jump  Shift run  Ctrl crouch  left mouse fire  IJKL look  P fly  H sound  X effects"
                               : fly_ ? "  FLY: WASD move  Space/C up/down  IJKL look  Shift fast  P walk  G orbit  H sound  X effects  B light  E/T/M as orbit"
                                    : "  G fly  H sound  K sky  X effects  E mesh/structure  T tex  M TEXT list  B light  Y up  R spin  WASD turn  +/- zoom")
                        : mode_ == Mode::Animations ? "  Space play  ,/. frame  N/P next playable  K packing  B bind  R spin  WASD  +/-"
@@ -1303,8 +1355,9 @@ void AssetBrowser::render(float w, float h) {
         }
         if (walk_) {
             const auto& p = player_.position;
-            const auto walkLine = std::format("walk: feet {:.2f} {:.2f} {:.2f}  {}  jumps {}  sim ticks {} at 60 Hz", p[0], p[1], p[2],
-                                       player_.grounded ? "on ground" : "in air", player_.jumps, walkTicks_);
+            const auto walkLine = std::format("walk: feet {:.2f} {:.2f} {:.2f}  {}  jumps {}  sim ticks {} at 60 Hz  |  health {:.0f}  ammo {}/{}  kills {}  (left mouse fires)",
+                                       p[0], p[1], p[2], player_.grounded ? "on ground" : "in air", player_.jumps, walkTicks_,
+                                       gamePlayer_.health, gamePlayer_.ammo, gamePlayer_.reserve, gamePlayer_.kills);
             SDL_RenderDebugText(renderer_, 8, 84, walkLine.c_str());
         }
         if (!entities_.empty()) {
@@ -1318,6 +1371,8 @@ void AssetBrowser::render(float w, float h) {
                                           entities_.size(), placed, entityTypes_.size(), which, startPoints_.size());
             SDL_RenderDebugText(renderer_, 8, 96, entLine.c_str());
         }
+        if (!actorInfo_.empty()) SDL_RenderDebugText(renderer_, 8, 108, (actorInfo_ + (weaponInfo_.empty() ? "" : "  |  " + weaponInfo_)).c_str());
+        if (!propInfo_.empty()) SDL_RenderDebugText(renderer_, 8, 120, propInfo_.c_str());
         if (!effectInfo_.empty()) {
             const auto fx = effectInfo_ + (showEffects_ ? "  [X: shown]" : "  [X: show]");
             SDL_RenderDebugText(renderer_, 8, 72, fx.c_str());

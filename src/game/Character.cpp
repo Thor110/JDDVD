@@ -135,7 +135,8 @@ void Character::collide(const CollisionWorld& world, bool& onFloor) {
     const float r = params.radius;
     for (int iteration = 0; iteration < 4; ++iteration) {
         bool moved = false;
-        const float centres[3] = {r, params.height * 0.5f, params.height - r};
+        const float h0 = height();
+        const float centres[3] = {r, h0 * 0.5f, h0 - r};
         for (float h : centres) {
             Vec3 c{position[0], position[1] + h, position[2]};
             world.query({c[0] - r, 0, c[2] - r}, {c[0] + r, 0, c[2] + r}, [&](std::size_t i) {
@@ -154,7 +155,7 @@ void Character::collide(const CollisionWorld& world, bool& onFloor) {
                     if (n[1] < 0) n = mul(n, -1.0f);
                 }
                 // Lower spheres only count as floor; the head sphere never does.
-                const bool floor = n[1] > params.maxSlopeCos && h < params.height * 0.5f;
+                const bool floor = n[1] > params.maxSlopeCos && h < h0 * 0.5f;
                 Vec3 push = mul(n, r - dist);
                 if (floor) push = {0, (r - dist) / n[1], 0}; // stand on slopes without sliding sideways
                 position = add(position, push);
@@ -172,14 +173,30 @@ void Character::collide(const CollisionWorld& world, bool& onFloor) {
 }
 
 void Character::step(const CollisionWorld& world, MoveInput& input, float dt) {
-    // Wanted horizontal velocity from the input, relative to the view yaw.
+    // Crouch: stand up again only where the full height fits.
+    if (input.crouch) {
+        crouched = true;
+    } else if (crouched) {
+        float d;
+        Vec3 n;
+        const Vec3 from{position[0], position[1] + params.crouchHeight - params.radius, position[2]};
+        crouched = world.raycast(from, {0, 1, 0}, params.height - params.crouchHeight + 0.05f, d, n);
+    }
+    // Wanted walk velocity: forward at the run (or walk) speed, backwards and
+    // sideways at the back speed, as the original splits them.
+    const float scale = crouched ? params.crouchSpeedScale : 1.0f;
+    const float fwdSpeed = (input.run ? params.runSpeed : params.walkSpeed) * scale;
+    const float backSpeed = std::min(params.backSpeed, input.run ? params.backSpeed : params.walkSpeed) * scale;
+    float f = std::clamp(input.forward, -1.0f, 1.0f), st = std::clamp(input.strafe, -1.0f, 1.0f);
+    const float len = std::sqrt(f * f + st * st);
+    if (len > 1) { f /= len; st /= len; }
+    const float along = f * (f > 0 ? fwdSpeed : backSpeed), side = st * backSpeed;
     const float sy = std::sin(input.yaw), cy = std::cos(input.yaw);
-    Vec3 wish{sy * input.forward + cy * input.strafe, 0, cy * input.forward - sy * input.strafe};
-    const float wl = std::sqrt(wish[0] * wish[0] + wish[2] * wish[2]);
-    if (wl > 1) wish = mul(wish, 1.0f / wl);
-    const float speed = input.run ? params.runSpeed : params.walkSpeed;
-    const float control = grounded ? 1.0f : params.airControl;
-    for (int k : {0, 2}) velocity[static_cast<std::size_t>(k)] += (wish[static_cast<std::size_t>(k)] * speed - velocity[static_cast<std::size_t>(k)]) * std::min(1.0f, control * 12.0f * dt);
+    const Vec3 want{sy * along + cy * side, 0, cy * along - sy * side};
+    // Towards it by at most the acceleration (less in the air), per axis.
+    const float maxChange = params.acceleration * (grounded ? 1.0f : params.airControl) * dt;
+    for (std::size_t k : {std::size_t{0}, std::size_t{2}})
+        velocity[k] += std::clamp(want[k] - velocity[k], -maxChange, maxChange);
 
     jumpTimer = std::max(0.0f, jumpTimer - dt);
     if (input.jump && grounded && jumpTimer <= 0) {

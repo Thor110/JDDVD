@@ -62,9 +62,11 @@ public:
     // because every level has one with the same name. So are sound mappings
     // (RSCF type 5, "Sound Mappings"), with chunkTag "SMAP", and every type 3
     // sound, duplicates included, with chunkTag "SND3" and its own name and id
-    // (sound ids are per container: report 19).
+    // (sound ids are per container: report 19). Every rigid mesh (RSCF type 0
+    // id 2) too, with chunkTag "RIGD": levels each keep their own copies of
+    // props under the same names.
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
-    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL"};
+    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL", "npct"};
     // Chunks of `tag` from the same container as `e`, in file order.
     [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::string_view tag) const;
 

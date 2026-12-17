@@ -30,6 +30,8 @@
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Npc.hpp"
+#include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
@@ -1801,6 +1803,42 @@ void executableReport(const stdfs::path& root) {
         std::memcpy(&f, &v, 4);
         print(std::format("  0x{:08X}  {:.9g}  (0x{:08X})  {}\n", n.va, f, v, n.what));
     }
+
+    // The character name table (pointers to names, by the index an NPC
+    // template's `character` holds): to check game::kCharacterNames.
+    auto fileOffset = [&](std::uint32_t va) -> std::size_t {
+        for (const auto& sec : secs) {
+            const std::uint32_t rva = va - imageBase;
+            if (rva >= sec.va && rva < sec.va + sec.rawSize) return rva - sec.va + sec.rawOff;
+        }
+        return std::size_t(-1);
+    };
+    auto cstringAt = [&](std::uint32_t va) -> std::string {
+        const auto off = fileOffset(va);
+        if (off == std::size_t(-1)) return {};
+        std::string out;
+        for (std::size_t i = off; i < b.size() && out.size() < 64; ++i) {
+            const auto ch = static_cast<char>(b[i]);
+            if (ch == 0) return out;
+            if (ch < 0x20 || ch > 0x7E) return {};
+            out += ch;
+        }
+        return {};
+    };
+    print("\n=== character name table at 0x00615738 (index: name; ours in brackets when it differs) ===\n");
+    std::size_t mismatches = 0, entries = 0;
+    for (std::uint32_t i = 0; i < 200; ++i) {
+        const auto off = fileOffset(0x615738 + i * 4);
+        if (off == std::size_t(-1) || off + 4 > b.size()) break;
+        const auto ptr = pe::u32(b, off);
+        const auto name = cstringAt(ptr);
+        if (name.empty()) break;
+        ++entries;
+        const auto ours = game::characterName(i);
+        if (ours != name) ++mismatches;
+        print(std::format("  {:3}: {}{}\n", i, name, ours == name ? std::string() : std::format("  [ours: {}]", ours)));
+    }
+    print(std::format("{} entries, {} differ from game/CharacterNames.hpp\n", entries, mismatches));
 }
 
 // ENTI: one entity per chunk, grouped by the u16 type at +4 (report 24),
@@ -2081,6 +2119,46 @@ void entityModelReport(const stdfs::path& root) {
     }
 }
 
+// NPC templates (Misc/NPCTemps.asr "npct"): every template with the model
+// its character index picks, whether that PCChars file exists, and the
+// first records whole, for the fields still unknown.
+void npcReport(const stdfs::path& root) {
+    std::set<std::string> pcchars;
+    std::error_code ec;
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec))
+        if (!ec && it->is_regular_file(ec) && fs::toLower(it->path().parent_path().filename().string()) == "pcchars")
+            pcchars.insert(fs::toLower(it->path().stem().string()));
+    bool found = false;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "npct") continue;
+            found = true;
+            print(std::format("npct v{} [{} bytes] in {}\n", c.version, c.payload.size(), path.filename().string()));
+            std::vector<asura::NpcTemplate> ts;
+            try { ts = asura::decodeNPCT(c.version, c.payload); } catch (const std::exception& ex) { print(std::string("  decode failed: ") + ex.what() + "\n"); continue; }
+            std::size_t withModel = 0;
+            std::map<std::uint32_t, int> f24;
+            for (std::size_t i = 0; i < ts.size(); ++i) {
+                const auto& t = ts[i];
+                const std::string model(game::characterName(t.character));
+                const bool has = !model.empty() && pcchars.count(fs::toLower(model));
+                withModel += has ? 1 : 0;
+                ++f24[t.field24];
+                print(std::format("  {:3} {:<40} char {:3} {:<24} {} +24 {:3} +28 {:g}\n", i, t.name, t.character, model.empty() ? "?" : model,
+                                  has ? "ok  " : "MISSING", t.field24, t.field28));
+            }
+            print(std::format("{} templates, {} with a PCChars model; +0x24 values:", ts.size(), withModel));
+            for (const auto& [v, n] : f24) print(std::format(" {}x{}", v, n));
+            print("\n");
+            for (std::size_t i = 0; i < ts.size() && i < 4; ++i) {
+                print(std::format("  record {} '{}':\n", i, ts[i].name));
+                hexBlock(ts[i].raw, ts[i].raw.size(), "    ");
+            }
+        }
+    });
+    if (!found) print("no npct chunk found\n");
+}
+
 void frontendReport(const stdfs::path& root) {
     asura::StringTable text;
     if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr")) {
@@ -2297,6 +2375,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("executable: Dredd.exe header, sections, imports, RTTI class names, gameplay strings", [&] { executableReport(root); });
     guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
     guarded("entity models: mesh hashes and resource names inside ENTI", [&] { entityModelReport(root); });
+    guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });
     guarded("scan", [&] { cmdScan(root); });

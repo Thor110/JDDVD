@@ -93,6 +93,11 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     e.memory = memory;
                     if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, memory);
                     if (e.type == 5) addChunk(path, "SMAP", 0, e.dataOffset, e.dataSize, memory);
+                    if (e.type == 0 && e.id == 2) {
+                        addChunk(path, "RIGD", 0, e.dataOffset, e.dataSize, memory);
+                        chunks_.back().name = e.name;
+                        chunks_.back().id = 2;
+                    }
                     if (e.type == 3) addSound(e);
                     add(std::move(e));
                 }
@@ -136,6 +141,11 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     if (e.dataOffset + e.dataSize > pos + size) throw ParseError("data overruns chunk");
                     if (e.type == 0 && e.id == 0) addChunk(path, "Env", 0, e.dataOffset, e.dataSize, nullptr);
                     if (e.type == 5) addChunk(path, "SMAP", 0, e.dataOffset, e.dataSize, nullptr);
+                    if (e.type == 0 && e.id == 2) {
+                        addChunk(path, "RIGD", 0, e.dataOffset, e.dataSize, nullptr);
+                        chunks_.back().name = e.name;
+                        chunks_.back().id = 2;
+                    }
                     if (e.type == 3) addSound(e);
                     add(std::move(e));
                 } catch (const ParseError& err) {

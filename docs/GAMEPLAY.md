@@ -1,0 +1,82 @@
+# Gameplay
+
+What happens in a level once it is loaded, and where each part comes from.
+Two kinds of sources are kept apart here: **the game's data** (read from
+your own copy, so it is the original's) and **ours** (a first version
+written for this engine, to be replaced by the original's rules as they
+are traced in the executable). The code is in `src/game/Actors.*` (the
+rules, no SDL, unit tested), `src/game/Character.*` (movement) and
+`src/engine/LevelPlay.cpp` (drawing and input).
+
+## Characters
+
+From the data:
+
+- Every character entity (ENTI type 0x8001) names an NPC template, such as
+  `HoloHoodF_Pistol_Loiter`. Its placement block gives where it stands and
+  which way it faces.
+- The template (`Misc/NPCTemps.asr`, see FORMATS.md) gives a character
+  index. The executable's table of names turns that into a model, and the
+  model is `PCChars/<name>.asr`: a skinned mesh with its texture.
+
+How we use it:
+
+- The model is drawn in its bind pose (no animation yet), turned to the
+  entity's facing and standing on its placement.
+- Who is hostile is read from the template name (ours): hoods, punks,
+  suits, cyber goths, inmates, cultists, graffiti artists and sentry guns
+  are perps. Vampires, the undead, zombies and skeletons are undead. Judges
+  are on your side. Hostages, civilians and robots are neutral. A
+  character holds a weapon unless the name says `Unarmed` (or `SprayCan`).
+- Health is the template's float at +0x28 when it looks like one (30 in
+  the civilians sampled), else 100. Not confirmed.
+
+## Player
+
+- **Movement** follows the original's model, described in
+  EXECUTABLE_MAP.md under "Player movement". Forward has one speed;
+  backwards and sideways share a lower one. The walk velocity moves towards
+  the wanted one by at most a fixed acceleration. Crouch swaps to a shorter
+  body, slows you down, and stays on while something is overhead.
+- The jump (5 units/s, one second between jumps) and the slope limit come
+  from the original code. The speeds, acceleration, gravity and crouch
+  sizes are ours until the report reads the globals.
+
+## Rules (ours, for now)
+
+| What | Value |
+|---|---|
+| Lawgiver | 25 rounds a magazine, 100 in reserve, 4 shots a second, 34 damage, 1.5 s reload |
+| Perps | notice you within 30 units with a clear line of sight; turn, wait 0.6 s, then fire about every 1.2 s for 6 damage; accuracy falls off past 10 units |
+| Undead and unarmed perps | walk up and hit for 10 within 1.6 units, once a second |
+| Moving in | 2.2 units/s, stopping at walls and ledges |
+| Challenge (E) | armed perps in sight within 15 units give up half the time; unarmed ones always do |
+| Arrest (action key) | the nearest perp who has given up, within 2.5 units |
+| Death | Jump, Fire or the action key returns you to the start with full health |
+
+The HUD shows health (bottom left), ammo (bottom right), the perps still
+standing, arrests and kills (top left), civilians hurt, a red flash when
+you are hit and a crosshair. Shooting a civilian or a judge counts against
+you; the original's sentencing score is not traced yet.
+
+## Objects
+
+- **Props** (ENTI type 7) name a rigid mesh by its hash (FORMATS.md). They
+  are drawn and are solid, like the level.
+- **Other placed objects** with a model hash are drawn and slide up out of
+  the way while the player is within 3 units. That is how doors behave
+  for now. The original's door, lift and trigger logic (ENTI types 3, 0x13,
+  0x16 and the level's CTTR/CTAC chunks are the leads) is not traced yet.
+- **The Lawgiver in your hand** is the multi-part mesh whose name holds
+  "HUD" and "Lawgiver", with its file's TEXT and MTRL. It is placed in view
+  space and kicks back on each shot.
+
+## Not done yet
+
+- Character animation (the HCAN clips play in the browser's Animations tab
+  but not on characters in the level).
+- Pickups (medpacks, ammo), grenades, the other weapons and ammo types.
+- Sounds for shots and hits.
+- Objectives, the sentencing score and the end of a level.
+- AI spawners (ENTI 0x8005, 0x800E, 0x801F) and the original's behaviours
+  (Loiter, Patrol, SeekPlayer and the rest, in the AI area 51F000–550000).

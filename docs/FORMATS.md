@@ -578,6 +578,37 @@ AI spawn groups ("Hoods_subway", "Zombies", ...) with a box. 0x801C (68
 bytes, in deathmatch and arcade levels) ends with a position; the word
 before 30.0 looks like a yaw in degrees.
 
+Right after the placement block's value, many placed types hold a 32-bit
+**model hash**: the hash a rigid mesh (RSCF type 0 id 2) starts with, the
+one its SHAP chunk names by source path. Props (type 7, 2,441 placed) all
+carry one (the entity report's samples: 0xEEF69EA5 and 0x1489F28F after the value).
+The browser draws every placed entity whose hash finds a mesh, preferring
+the copy in the level's own file (the resource index lists every rigid mesh
+with tag "RIGD", duplicates included). A rigid mesh has no material of its
+own: its texture is the one name in the TEXT list stored just before it.
+
+### NPC templates (npct v2) — `src/formats/asura/Npc.cpp`
+
+One chunk, in `Misc/NPCTemps.asr` (57,804 bytes): u32 count (289), then
+count × 200-byte records. Each starts with a 32-byte name, the name a
+character entity (ENTI 0x8001) carries, such as `BusinessF_Unarmed_Demonstrate`:
+character, weapon and behaviour joined by underscores.
+
+```
+char name[32]
+u32  character   index into the executable's table of character names;
+                 the model is PCChars/<name>.asr (13 = business_female)
+u32  +0x24       6 in the samples; not known yet
+f32  +0x28       30.0 in the samples; we use it as health for now
+...              undecoded
+```
+
+The original copies version 2 records as they are; its loader also accepts
+version 0 (20-byte records: 16-byte name, u32) and version 1 (192 bytes).
+The table of character names is listed in `src/game/CharacterNames.hpp`, in
+the reverse of the strings' order in the executable. The report's
+"character name table" section reads the table itself to confirm it.
+
 ### Start points (STPS v3) — `src/formats/asura/Entity.cpp`
 
 291 chunks in 37 levels, 56 bytes each:

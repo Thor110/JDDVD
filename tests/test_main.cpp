@@ -18,6 +18,9 @@
 #include "render/Rasterizer.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "game/Character.hpp"
+#include "game/Actors.hpp"
+#include "game/CharacterNames.hpp"
+#include "formats/asura/Npc.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -1283,6 +1286,148 @@ void testCharacter() {
     di.jump = true;  // pressed during a short frame (no step this frame)
     d.step(world, di, dt); // next frame's step uses it
     CHECK(d.jumps == 1 && d.velocity[1] > 0);
+
+    // Backwards is slower than forwards, and crouching slower still; under a
+    // low ceiling the character stays crouched until it is clear.
+    game::Character e;
+    e.position = {0, 0, -5};
+    game::MoveInput ei;
+    for (int i = 0; i < 30; ++i) e.step(world, ei, dt);
+    ei.forward = -1;
+    ei.run = true;
+    for (int i = 0; i < 60; ++i) e.step(world, ei, dt);
+    const float back = std::hypot(e.velocity[0], e.velocity[2]);
+    CHECK(std::fabs(back - e.params.backSpeed) < 0.05f);
+    ei.forward = 1;
+    ei.crouch = true;
+    for (int i = 0; i < 60; ++i) e.step(world, ei, dt);
+    CHECK(e.crouched && std::fabs(std::hypot(e.velocity[0], e.velocity[2]) - e.params.runSpeed * e.params.crouchSpeedScale) < 0.05f);
+    CHECK(e.eye()[1] - e.position[1] == e.params.crouchEyeHeight);
+    ei.crouch = false;
+    ei.forward = 0;
+    e.step(world, ei, dt);
+    CHECK(!e.crouched); // nothing overhead
+}
+
+void testNpcTemplates() {
+    // Two synthetic 200-byte records after the count.
+    std::vector<std::byte> p(4 + 2 * 200);
+    const std::uint32_t count = 2;
+    std::memcpy(p.data(), &count, 4);
+    auto put = [&](std::size_t rec, const char* name, std::uint32_t ch, float hp) {
+        auto* r = p.data() + 4 + rec * 200;
+        std::memcpy(r, name, std::strlen(name));
+        std::memcpy(r + 0x20, &ch, 4);
+        const std::uint32_t six = 6;
+        std::memcpy(r + 0x24, &six, 4);
+        std::memcpy(r + 0x28, &hp, 4);
+    };
+    put(0, "BusinessF_Unarmed_Demonstrate", 13, 30.0f);
+    put(1, "HoodM_Pistol_Loiter", 15, 60.0f);
+    const auto t = asura::decodeNPCT(2, p);
+    CHECK(t.size() == 2 && t[0].name == "BusinessF_Unarmed_Demonstrate" && t[0].character == 13 && t[0].field24 == 6);
+    CHECK(t[1].name == "HoodM_Pistol_Loiter" && t[1].field28 == 60.0f);
+    CHECK(game::characterName(t[0].character) == "business_female");
+    CHECK(game::characterName(0) == "judge_dredd" && game::characterName(9999).empty());
+    bool threw = false;
+    try { (void)asura::decodeNPCT(2, std::span<const std::byte>(p).first(p.size() - 1)); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { (void)asura::decodeNPCT(1, p); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+}
+
+void testEntityModelHash() {
+    // id, type 7, then 2, junk, 6, position, rotation, value, the mesh hash.
+    std::vector<std::byte> p(8 + 12 + 12 + 16 + 4 + 4 + 16);
+    auto put = [&](std::size_t at, const void* v) { std::memcpy(p.data() + at, v, 4); };
+    const std::uint32_t id = 100032, type = 7, two = 2, junk = 0x12F724, six = 6, hash = 0xEEF69EA5u;
+    const float pos[3] = {42.25f, 14.29f, -74.13f}, q[4] = {0, 0.9961f, 0, 0.0878f}, value = 5;
+    put(0, &id); put(4, &type); put(8, &two); put(12, &junk); put(16, &six);
+    for (std::size_t i = 0; i < 3; ++i) put(20 + i * 4, &pos[i]);
+    for (std::size_t i = 0; i < 4; ++i) put(32 + i * 4, &q[i]);
+    put(48, &value);
+    put(52, &hash);
+    const auto e = asura::decodeENTI(p);
+    CHECK(e.placed && e.type == 7 && e.position[0] == 42.25f && e.placementValue == 5.0f && e.modelHash == hash);
+}
+
+void testActors() {
+    using game::Faction;
+    const auto n = game::splitTemplateName("HoloHoodF_Pistol_Loiter");
+    CHECK(n.character == "HoloHoodF" && n.weapon == "Pistol" && n.behaviour == "Loiter");
+    CHECK(game::splitTemplateName("MenialBot").weapon.empty());
+    CHECK(game::factionOf("HoloHoodF_Pistol_Loiter") == Faction::Perp);
+    CHECK(game::factionOf("JudgeM_LawGiver_MilLoiter") == Faction::Judge);
+    CHECK(game::factionOf("Hostage_CasualFemale") == Faction::Civilian);
+    CHECK(game::factionOf("CasualM_Unarmed_Hangout") == Faction::Civilian);
+    CHECK(game::factionOf("VampireM_SeekPlayer") == Faction::Undead);
+    CHECK(game::factionOf("TekJudge_Unarmed_Hostage") == Faction::Civilian);
+    CHECK(game::armedTemplate("SuitA_Pistol_Loiter") && !game::armedTemplate("CasualM_Unarmed_Loiter"));
+
+    // A floor, a wall at z = 10 with a gap: the player at the origin, a perp
+    // at z = 6 in the open and one behind the wall at z = 14.
+    game::CollisionWorld world;
+    world.addTriangle({-50, 0, -50}, {50, 0, -50}, {50, 0, 50});
+    world.addTriangle({-50, 0, -50}, {50, 0, 50}, {-50, 0, 50});
+    world.addTriangle({-50, 0, 10}, {50, 0, 10}, {50, 5, 10});
+    world.addTriangle({-50, 0, 10}, {50, 5, 10}, {-50, 5, 10});
+    world.build(4.0f);
+    std::vector<game::Actor> actors(2);
+    actors[0].templateName = "HoodM_Pistol_Loiter";
+    actors[0].faction = Faction::Perp;
+    actors[0].armed = true;
+    actors[0].position = {0, 0, 6};
+    actors[0].yaw = 0; // facing away from the player
+    actors[1] = actors[0];
+    actors[1].position = {0, 0, 14};
+    const game::Vec3 feet{0, 0, 0}, eye{0, 1.65f, 0};
+
+    // Hit scan: straight ahead meets the first perp, not the wall.
+    auto hit = game::hitscan(actors, world, eye, {0, 0, 1}, 100);
+    CHECK(hit.actor && hit.index == 0 && std::fabs(hit.distance - (6 - actors[0].radius)) < 0.01f);
+    // Aimed over its head, the ray reaches the wall.
+    const float l = std::sqrt(1 + 0.3f * 0.3f);
+    hit = game::hitscan(actors, world, eye, {0, 0.3f / l, 1 / l}, 100);
+    CHECK(hit.level && !hit.actor);
+    CHECK(game::lineOfSight(world, eye, actors[0].eye()) && !game::lineOfSight(world, eye, actors[1].eye()));
+
+    // The perp in sight notices, turns round and shoots; the hidden one does not.
+    game::Rules rules;
+    rules.tuning.perpAccuracy = 10; // every shot hits, for the test
+    game::Player player;
+    int shots = 0;
+    for (int i = 0; i < 60 * 5; ++i) shots += rules.step(actors, player, world, feet, eye, 1.0f / 60).shotsAtPlayer;
+    CHECK(actors[0].state == game::Actor::State::Attack && actors[1].state == game::Actor::State::Idle);
+    CHECK(std::fabs(std::fabs(actors[0].yaw) - 3.14159f) < 0.3f); // faces the player (-z)
+    CHECK(shots >= 2 && player.health < 100 && player.health == 100 - static_cast<float>(shots) * rules.tuning.perpDamage);
+
+    // Three Lawgiver rounds put it down; the shots used come off the magazine.
+    game::Events ev;
+    int fired = 0;
+    for (int i = 0; i < 60 && actors[0].alive(); ++i) {
+        const int before = player.ammo;
+        rules.fire(actors, player, world, eye, {0, 0, 1}, ev);
+        fired += before - player.ammo;
+        player.fireCooldown = 0;
+    }
+    CHECK(!actors[0].alive() && fired == 3 && player.ammo == 22 && player.kills == 1 && ev.died.size() == 1);
+    // Reload tops the magazine up from the reserve after the reload time.
+    rules.reload(player);
+    game::Events none;
+    for (int i = 0; i < 120; ++i) (void)rules.step(actors, player, world, feet, eye, 1.0f / 60);
+    CHECK(player.ammo == 25 && player.reserve == 97);
+
+    // Challenge: an unarmed perp in range always gives up and can be arrested
+    // up close.
+    std::vector<game::Actor> crowd(1);
+    crowd[0].faction = Faction::Perp;
+    crowd[0].armed = false;
+    crowd[0].position = {0, 0, 2};
+    rules.challenge(crowd, world, eye, none);
+    CHECK(crowd[0].state == game::Actor::State::Surrender && none.surrendered.size() == 1);
+    CHECK(rules.arrest(crowd, player, feet, none) && player.arrests == 1 && !crowd[0].alive());
+    CHECK(!rules.arrest(crowd, player, feet, none));
 }
 
 } // namespace
@@ -1321,6 +1466,9 @@ int main() {
         {"BinkAudio", testBinkAudio},
         {"SoundBank", testSoundBank},
         {"Character", testCharacter},
+        {"NpcTemplates", testNpcTemplates},
+        {"Actors", testActors},
+        {"EntityModelHash", testEntityModelHash},
         {"Entity", testEntity},
     };
     for (const auto& [name, fn] : tests) {

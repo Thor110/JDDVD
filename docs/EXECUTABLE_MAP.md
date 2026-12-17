@@ -90,3 +90,32 @@ the section "player movement globals, by name". Until a report shows
 them, the engine's values in `src/game/Character.hpp` are provisional.
 The jump of 5, the one-second jump timer and the ground limit of 0.458
 come from the code itself.
+
+## Entities
+
+The ENTI loader (0x435F90) reads a chunk and hands it to a factory
+(0x435C70). Ids 100000–199999 and 200000+ are registered in two different
+lists. Types 1, 2, 3, 10, 11, 13, 14, 24 and 28 build engine-level objects
+there. Every other type goes to the game's own factory (0x551530), which
+builds one class per type. The table gives the object's size in bytes and
+what it is, where that is known.
+
+| Type | Size | What |
+|---|---|---|
+| 3 | 0x24 | named scripted object ("doorstand", "train", "traffic", "Psi_cage_1"): probably what moves doors and vehicles |
+| 6 | 0x140 | placed object with a texture name (glass panes: breakable glass?) |
+| 7 | 0x8C | prop: placement, then the rigid mesh's hash (2,441 placed) |
+| 8, 9, 0x11, 0x13, 0x15, 0x17 | 0xEC, –, 0x154, 0xDC, 0xB4, 0xA8 | placed objects with a model; which are doors is not known yet |
+| 0x8001 | 0x6A4 | character: names its NPC template |
+| 0x8002, 0x8003 | 0xD0, 0xD4 | grenades (load `stumm_grenade.asr`) |
+| 0x8005 | 0x14 | AI spawn group ("Hoods_subway", "Zombies") |
+| 0x800E | 0x78 | AI spawner naming a template ("VampireM_SeekPlayer") |
+| 0x8012, 0x8013, 0x801D | 0x13C, 0x140, – | one shared class |
+| 0x8019 | 0xD0 | man trap (`mantrap`, `mantrap_anim`) |
+| 0x801A | 0xAC | psi cage (`Psi_Cage_Closed`) |
+| 0x801C | 0x44 | team flag in deathmatch and arcade levels (`tag_b.asr` is loaded nearby) |
+| 0x801F | 0xA4 | arcade spawn list |
+
+A character's constructor looks its model up in the character name table at
+0x615738, by the index the NPC template holds. Medpacks (`medpack_small`)
+are made by the character code (0x4CC260), probably dropped by characters.

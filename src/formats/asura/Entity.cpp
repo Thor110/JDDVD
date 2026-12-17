@@ -45,6 +45,7 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.position = pos;
         e.rotation = q;
         e.placementValue = f32(p, at + 32);
+        if (at + 40 <= p.size()) e.modelHash = u32(p, at + 36);
         break;
     }
     // First run of 6+ name characters.
