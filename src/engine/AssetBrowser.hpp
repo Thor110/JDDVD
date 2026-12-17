@@ -139,6 +139,12 @@ private:
     std::vector<std::uint32_t> entityTypes_; // distinct placed types, sorted
     int entityFilter_ = -2;                  // -2 hidden, -1 all, else an index into entityTypes_
     std::size_t entityCursor_ = 0;
+    // Start points (STPS): green markers; O moves to the next one, and walk
+    // mode (P) starts on index 0, the single-player start.
+    void gotoNextStart();
+    [[nodiscard]] const asura::StartPoint* playerStart() const;
+    std::vector<asura::StartPoint> startPoints_;
+    std::size_t startCursor_ = 0;
     // Walk mode (P in the Levels tab): a character with collision against the
     // level's EMOD, stepped at a fixed 60 Hz whatever the frame rate.
     void toggleWalk();

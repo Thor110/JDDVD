@@ -64,7 +64,7 @@ public:
     // sound, duplicates included, with chunkTag "SND3" and its own name and id
     // (sound ids are per container: report 19).
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
-    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI"};
+    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS"};
     // Chunks of `tag` from the same container as `e`, in file order.
     [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::string_view tag) const;
 

@@ -897,8 +897,8 @@ void testEntity() {
     p.push_back(std::byte{0});
     while (p.size() % 4) p.push_back(std::byte{0});
     const auto e = asura::decodeENTI(p);
-    CHECK(e.id == 100033 && e.type == 7);
-    CHECK(e.placed && e.placementOffset == 20);
+    CHECK(e.id == 100033 && e.type == 7 && e.flags == 0);
+    CHECK(e.placed && e.placementOffset == 28);
     CHECK(std::fabs(e.position[0] - 37.25f) < 1e-5f && std::fabs(e.position[2] + 79.0f) < 1e-5f);
     CHECK(std::fabs(e.placementValue - 5.0f) < 1e-6f);
     CHECK(e.name == "Hostage_CasualFemale");
@@ -911,6 +911,26 @@ void testEntity() {
     CHECK(b.type == 22 && !b.placed);
     bool threw = false;
     try { (void)asura::decodeENTI(std::span<const std::byte>(box).first(4)); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+    // The type is the low u16; the high u16 is flags (report 24: 0xC2298001).
+    std::vector<std::byte> flagged(16, std::byte{0});
+    flagged[4] = std::byte{0x01}; flagged[5] = std::byte{0x80}; flagged[6] = std::byte{0x29}; flagged[7] = std::byte{0xC2};
+    const auto fl = asura::decodeENTI(flagged);
+    CHECK(fl.type == 0x8001 && fl.flags == 0xC229);
+    // Saves lead the placement block with 3, 999 instead of 2, junk.
+    p[20] = std::byte{3}; p[24] = std::byte{0xE7}; p[25] = std::byte{0x03}; p[26] = std::byte{0}; p[27] = std::byte{0};
+    CHECK(asura::decodeENTI(p).placed);
+
+    // STPS: a quarter turn (forward = third column = +x), position, index 0.
+    std::vector<std::byte> st;
+    auto sf = [&](float v) { std::uint32_t x; std::memcpy(&x, &v, 4); for (int i = 0; i < 4; ++i) st.push_back(static_cast<std::byte>((x >> (8 * i)) & 0xFF)); };
+    for (float v : {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f, -15.5f, -7.8f, 26.75f}) sf(v);
+    for (int i = 0; i < 8; ++i) st.push_back(std::byte{0});
+    const auto sp = asura::decodeSTPS(3, st);
+    CHECK(sp.index == 0 && std::fabs(sp.position[2] - 26.75f) < 1e-5f);
+    CHECK(std::fabs(sp.yaw() - 1.5707963f) < 1e-4f);
+    threw = false;
+    try { (void)asura::decodeSTPS(2, st); } catch (const std::exception&) { threw = true; }
     CHECK(threw);
 }
 

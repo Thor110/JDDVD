@@ -505,12 +505,13 @@ two save games (report 23).
 
 ```
 u32 uniqueId   100001.. (4 chunks below 100000, 27 at 200000..)
-u32 type       0x0001..0x0018 and 0x8000..0x801F
+u16 type       0x0001..0x001C and 0x8000..0x801F
+u16 flags      0 in most (report 24 showed types like 0xC2298001: type 0x8001)
 ...            type-specific
 ```
 
 Many types carry the same placement block, at an offset that depends on the
-type:
+type (in saves it starts 3, 999 instead, so the decoder keys on the 6):
 
 ```
 u32 2, u32 0x0012F7xx (a stack address left in the file), u32 6,
@@ -524,8 +525,34 @@ Seen in types 0x6, 0x7, 0x8, 0x13, 0x15, 0x8001, 0x8004, 0x8009, 0x8010,
 0x801F "HoodF_Stumpgun_Arcade" (spawn lists in the arcade levels). 0x16 (60..64 bytes)
 holds two points, a box (a trigger volume?). 0x8000 and 0x8006 appear once
 in each save game and in no level: probably the live player and the game
-state. The report matches the save's 0x8000 floats against level entity
-positions to find the type the player starts on.
+state (report 24: no player position in them). 0x8005 (64..236 bytes) names
+AI spawn groups ("Hoods_subway", "Zombies", ...) with a box. 0x801C (68
+bytes, in deathmatch and arcade levels) ends with a position; the word
+before 30.0 looks like a yaw in degrees.
+
+### Start points (STPS v3) — `src/formats/asura/Entity.cpp`
+
+291 chunks in 37 levels, 56 bytes each:
+
+```
+f32 rotation[9]   3x3 matrix, rows; yaw only (middle row about 0, 1, 0)
+f32 position[3]
+u32 index         0..30
+u32 team          0 in every level seen
+```
+
+The facing is yaw = atan2(m[2], m[8]) (the third column's x and z). That is
+how the game turns the matrix into angles; an earlier version of this page
+and the browser used m[6], which mirrored the facing.
+
+Story levels hold exactly two start points, index 0 and 1, side by side:
+one for each co-op player. Deathmatch and arcade levels hold up to 31. When
+it spawns a player the game picks one at random among the start points
+whose team matches the player's (always 0 in single player). With two
+neighbouring points that comes to the same place in practice. Unused
+table slots sit 0.2 below the origin.
+
+Walk mode starts on index 0; O in the Levels tab steps through them.
 
 `plrd` is 28..56 bytes, two per level (player 0 and 1): 100.0, 25.0, a
 small number (0..3), 2, the player index, then a level-specific list. 100

@@ -3,16 +3,25 @@
 // (report 23).
 //
 //   u32 uniqueId      100001.. (a few 0..4 and 200000..)
-//   u32 type          0x0001..0x0018 and 0x8000..0x801F; 0x8000 and 0x8006
-//                     appear only in save games (the live player?)
+//   u16 type          0x0001..0x001C and 0x8000..0x801F; 0x8000 and 0x8006
+//                     appear only in save games (game state, no position)
+//   u16 flags         0 in most; other values in a few (report 24)
 //   ...               type-specific
 //
 // Many types carry the same placement block somewhere after the type:
 //   u32 2, u32 (junk: 0x0012F7xx, a stack address left in the file), u32 6,
 //   f32 position[3], f32 rotation[4] (x, y, z, w; unit length, mostly a
-//   yaw such as (0, 0.707, 0, 0.707)), f32 (100.0 or 5.0, a radius?)
-// The offset differs by type, so it is found by its shape. Everything else
-// is undecoded.
+//   yaw such as (0, 0.707, 0, 0.707)), f32 (100.0, 30.0, 20.0 or 5.0)
+// The first two words differ (saves hold 3, 999), so the block is found by
+// the 6 followed by a position and a unit quaternion. Everything else is
+// undecoded.
+//
+// STPS v3 (56 bytes, 291 chunks in 37 levels): start points.
+//   f32 rotation[9]   a 3x3 matrix, rows, yaw only (the middle row is about
+//                     0,1,0); yaw = atan2(m[2], m[8]), as the game computes it
+//   f32 position[3]
+//   u32 index         0..30; story levels have 0 and 1 (players 1 and 2)
+//   u32 0
 
 #include <array>
 #include <cstddef>
@@ -25,9 +34,10 @@ namespace jddvd::asura {
 
 struct Entity {
     std::uint32_t id = 0;
-    std::uint32_t type = 0;
+    std::uint16_t type = 0;
+    std::uint16_t flags = 0;
     bool placed = false;               // the placement block was found
-    std::size_t placementOffset = 0;   // byte offset of its leading u32 2
+    std::size_t placementOffset = 0;   // byte offset of the u32 6 before the position
     std::array<float, 3> position{};
     std::array<float, 4> rotation{0, 0, 0, 1}; // x, y, z, w
     float placementValue = 0;          // the float after the rotation
@@ -36,6 +46,17 @@ struct Entity {
 
 // Throws std::runtime_error when the chunk is shorter than 8 bytes.
 [[nodiscard]] Entity decodeENTI(std::span<const std::byte> payload);
+
+struct StartPoint {
+    std::array<float, 9> rotation{1, 0, 0, 0, 1, 0, 0, 0, 1}; // rows
+    std::array<float, 3> position{};
+    std::uint32_t index = 0;
+    // Yaw in radians: the matrix's third row as the forward direction.
+    [[nodiscard]] float yaw() const;
+};
+
+// Throws std::runtime_error unless version 3 with 56 bytes.
+[[nodiscard]] StartPoint decodeSTPS(std::uint32_t version, std::span<const std::byte> payload);
 
 // Yaw in radians of a rotation, as the angle of its rotated +z axis in the
 // x/z plane (atan2(x, z)).

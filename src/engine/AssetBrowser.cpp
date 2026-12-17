@@ -95,6 +95,8 @@ void AssetBrowser::clearLoaded() {
     entities_.clear();
     entityTypes_.clear();
     entityCursor_ = 0;
+    startPoints_.clear();
+    startCursor_ = 0;
 }
 
 SDL_Texture* AssetBrowser::uploadTexture(const image::Image& img) {
@@ -204,11 +206,19 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
             ++failed;
         }
     }
+    for (const auto* c : index_.chunksIn(container, "STPS")) {
+        try {
+            if (auto data = asura::ResourceIndex::readData(*c)) startPoints_.push_back(asura::decodeSTPS(c->chunkVersion, *data));
+        } catch (const std::exception&) {
+            ++failed;
+        }
+    }
+    std::sort(startPoints_.begin(), startPoints_.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
     for (const auto& e : entities_)
         if (e.placed && std::find(entityTypes_.begin(), entityTypes_.end(), e.type) == entityTypes_.end()) entityTypes_.push_back(e.type);
     std::sort(entityTypes_.begin(), entityTypes_.end());
     if (entityFilter_ >= static_cast<int>(entityTypes_.size())) entityFilter_ = -1;
-    if (failed) status_ = std::format("{} ENTI chunks failed to decode", failed);
+    if (failed) status_ = std::format("{} ENTI or STPS chunks failed to decode", failed);
 }
 
 bool AssetBrowser::entityShown(const asura::Entity& e) const {
@@ -221,6 +231,26 @@ void AssetBrowser::cycleEntityFilter() {
     ++entityFilter_;
     if (entityFilter_ >= static_cast<int>(entityTypes_.size())) entityFilter_ = -2;
     entityCursor_ = 0;
+}
+
+// The lowest-numbered start point: index 0, the single-player start.
+const asura::StartPoint* AssetBrowser::playerStart() const { return startPoints_.empty() ? nullptr : &startPoints_.front(); }
+
+void AssetBrowser::gotoNextStart() {
+    if (startPoints_.empty()) { status_ = "no start points (STPS) in this level"; return; }
+    const auto& sp = startPoints_[startCursor_ % startPoints_.size()];
+    ++startCursor_;
+    camYaw_ = sp.yaw();
+    camPitch_ = 0;
+    if (walk_) {
+        player_.position = sp.position;
+        player_.velocity = {};
+    } else {
+        fly_ = true;
+        camPos_ = {sp.position[0], sp.position[1] + 1.65f, sp.position[2]};
+    }
+    status_ = std::format("start point {} of {}: index {} at {:.2f} {:.2f} {:.2f}, facing {:.0f} deg", (startCursor_ - 1) % startPoints_.size() + 1,
+                          startPoints_.size(), sp.index, sp.position[0], sp.position[1], sp.position[2], sp.yaw() * 57.29578f);
 }
 
 // The camera (or the walking player) to the next shown entity, facing its way.
@@ -475,8 +505,15 @@ void AssetBrowser::toggleWalk() {
         walkContainer_ = e->container;
     }
     if (walkWorld_.triangleCount() == 0) { status_ = "no collision (EMOD) for this level"; return; }
-    // Start where the fly camera is (or the level centre), standing on whatever is below.
+    // Start on the level's start point 0 (STPS) when it has one, else where
+    // the fly camera is (or the level centre); standing on whatever is below.
     game::Vec3 start = fly_ ? camPos_ : center_;
+    const auto* sp = playerStart();
+    if (sp) {
+        start = {sp->position[0], sp->position[1] + 0.5f, sp->position[2]};
+        camYaw_ = sp->yaw();
+        camPitch_ = 0;
+    }
     float d = 0;
     game::Vec3 n{};
     bool below = walkWorld_.raycast(start, {0, -1, 0}, radius_ * 4, d, n) && n[1] > 0.5f;
@@ -506,7 +543,9 @@ void AssetBrowser::toggleWalk() {
     walkTicks_ = 0;
     fly_ = true;
     walk_ = true;
-    status_ = std::format("walking: {} collision triangles{}", walkWorld_.triangleCount(), below ? "" : "; no floor found, falling");
+    status_ = std::format("walking: {} collision triangles, {}{}", walkWorld_.triangleCount(),
+                          sp ? std::format("from start point {}", sp->index) : std::string("no start point, from the camera"),
+                          below ? "" : "; no floor found, falling");
 }
 
 void AssetBrowser::addLooseFiles(const std::filesystem::path& root) {
@@ -641,6 +680,7 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
             else if (mode_ == Mode::Levels) cycleEntityFilter();
             break;
         case SDLK_U: if (mode_ == Mode::Levels) gotoNextEntity(); break;
+        case SDLK_O: if (mode_ == Mode::Levels) gotoNextStart(); break;
         case SDLK_K:
             if (mode_ == Mode::Animations) animPacking_ = (animPacking_ + 1) % asura::rotationPackings().size();
             break;
@@ -868,6 +908,21 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         }
     }
 
+    // Start points (STPS): a green square with its index and a facing line.
+    if (mode_ == Mode::Levels) {
+        for (const auto& stp : startPoints_) {
+            SDL_FPoint q, f;
+            if (!toScreen(stp.position, q)) continue;
+            const float yaw = stp.yaw();
+            SDL_SetRenderDrawColor(renderer_, 60, 255, 60, 255);
+            if (toScreen({stp.position[0] + std::sin(yaw), stp.position[1], stp.position[2] + std::cos(yaw)}, f)) SDL_RenderLine(renderer_, q.x, q.y, f.x, f.y);
+            const SDL_FRect box{q.x - 4, q.y - 4, 8, 8};
+            SDL_RenderFillRect(renderer_, &box);
+            const auto label = std::format("S{}", stp.index);
+            SDL_RenderDebugText(renderer_, q.x + 6, q.y - 4, label.c_str());
+        }
+    }
+
     // Entities (N): a cyan square with a line one unit long the way it faces,
     // and its type when few are shown.
     if (mode_ == Mode::Levels && entityFilter_ != -2) {
@@ -977,11 +1032,11 @@ void AssetBrowser::render(float w, float h) {
             std::size_t placed = 0, shown = 0;
             for (const auto& ent : entities_) { placed += ent.placed ? 1 : 0; shown += entityShown(ent) ? 1 : 0; }
             const std::string which = entityFilter_ == -2 ? "hidden"
-                                      : entityFilter_ == -1 ? std::format("all types, {} shown", shown)
+                                      : entityFilter_ == -1 ? std::format("all, {} shown", shown)
                                                             : std::format("type 0x{:X} ({} of {}), {} shown", entityTypes_[static_cast<std::size_t>(entityFilter_)],
                                                                           entityFilter_ + 1, entityTypes_.size(), shown);
-            const auto entLine = std::format("entities: {} ({} placed, {} types): {}  [N: type  U: go to next]", entities_.size(), placed,
-                                          entityTypes_.size(), which);
+            const auto entLine = std::format("entities {} ({} placed, {} types): {} [N,U]  starts {} [O]",
+                                          entities_.size(), placed, entityTypes_.size(), which, startPoints_.size());
             SDL_RenderDebugText(renderer_, 8, 96, entLine.c_str());
         }
         if (!effectInfo_.empty()) {

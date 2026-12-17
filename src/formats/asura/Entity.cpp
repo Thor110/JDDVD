@@ -27,12 +27,14 @@ Entity decodeENTI(std::span<const std::byte> p) {
     if (p.size() < 8) throw std::runtime_error("ENTI: shorter than 8 bytes");
     Entity e;
     e.id = u32(p, 0);
-    e.type = u32(p, 4);
-    // Placement block: 2, junk, 6, position[3], rotation[4], value: 44 bytes.
-    for (std::size_t at = 8; at + 44 <= p.size(); at += 4) {
-        if (u32(p, at) != 2 || u32(p, at + 8) != 6) continue;
-        std::array<float, 3> pos{f32(p, at + 12), f32(p, at + 16), f32(p, at + 20)};
-        std::array<float, 4> q{f32(p, at + 24), f32(p, at + 28), f32(p, at + 32), f32(p, at + 36)};
+    const auto typeWord = u32(p, 4);
+    e.type = static_cast<std::uint16_t>(typeWord & 0xFFFF);
+    e.flags = static_cast<std::uint16_t>(typeWord >> 16);
+    // Placement block: 6, position[3], rotation[4], value: 36 bytes.
+    for (std::size_t at = 8; at + 36 <= p.size(); at += 4) {
+        if (u32(p, at) != 6) continue;
+        std::array<float, 3> pos{f32(p, at + 4), f32(p, at + 8), f32(p, at + 12)};
+        std::array<float, 4> q{f32(p, at + 16), f32(p, at + 20), f32(p, at + 24), f32(p, at + 28)};
         bool ok = true;
         for (float v : pos) ok &= std::isfinite(v) && std::fabs(v) < 1e5f;
         float n = 0;
@@ -42,7 +44,7 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.placementOffset = at;
         e.position = pos;
         e.rotation = q;
-        e.placementValue = f32(p, at + 40);
+        e.placementValue = f32(p, at + 32);
         break;
     }
     // First run of 6+ name characters.
@@ -57,6 +59,18 @@ Entity decodeENTI(std::span<const std::byte> p) {
     }
     return e;
 }
+
+StartPoint decodeSTPS(std::uint32_t version, std::span<const std::byte> p) {
+    if (version != 3 || p.size() != 56) throw std::runtime_error("STPS: expected version 3, 56 bytes");
+    StartPoint s;
+    for (std::size_t i = 0; i < 9; ++i) s.rotation[i] = f32(p, i * 4);
+    for (std::size_t i = 0; i < 3; ++i) s.position[i] = f32(p, 36 + i * 4);
+    s.index = u32(p, 48);
+    return s;
+}
+
+// Same as the game's matrix-to-angles routine: yaw from the third column.
+float StartPoint::yaw() const { return std::atan2(rotation[2], rotation[8]); }
 
 float entityYaw(const std::array<float, 4>& q) {
     const float x = q[0], y = q[1], z = q[2], w = q[3];

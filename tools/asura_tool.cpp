@@ -1718,13 +1718,38 @@ void executableReport(const stdfs::path& root) {
         }
     }
     print(std::format("{} UTF-16 strings\n", wide));
+
+    // The float constant pool at the start of .rdata (Ghidra's _DAT_005e4xxx
+    // .. _DAT_005e8xxx in the timer and movement code): every 4-byte value
+    // that reads as an ordinary float, by virtual address.
+    const std::uint32_t imageBase = 0x400000;
+    print("\n=== float constants, VA 0x5E4000..0x5E9000 (value as float; as double when it starts a plausible one) ===\n");
+    std::size_t floats = 0;
+    for (std::uint32_t va = 0x5E4000; va < 0x5E9000; va += 4) {
+        std::size_t off = std::size_t(-1);
+        for (const auto& sec : secs)
+            if (va - imageBase >= sec.va && va - imageBase < sec.va + sec.rawSize) off = va - imageBase - sec.va + sec.rawOff;
+        if (off == std::size_t(-1) || off + 8 > b.size()) continue;
+        const auto v = pe::u32(b, off);
+        float f;
+        std::memcpy(&f, &v, 4);
+        double d;
+        std::memcpy(&d, b.data() + off, 8);
+        const bool fl = v != 0 && std::isfinite(f) && std::fabs(f) >= 1e-6f && std::fabs(f) <= 1e7f;
+        const bool db = std::isfinite(d) && std::fabs(d) >= 1e-6 && std::fabs(d) <= 1e7 && (va % 8) == 0;
+        if (!fl && !db) continue;
+        ++floats;
+        std::string line = std::format("  0x{:08X}", va);
+        if (fl) line += std::format("  {:.9g}", f);
+        if (db) line += std::format("  (double {:.12g})", d);
+        print(line + "\n");
+    }
+    print(std::format("{} values\n", floats));
 }
 
-// ENTI: one entity per chunk, grouped by the u32 type at +4 (report 23),
-// with the placement block found by shape (asura::decodeENTI). Save games
-// hold types the levels don't (0x8000, 0x8006: the live player?); their
-// float triples are matched against level entity positions to find which
-// level entity type the player starts on.
+// ENTI: one entity per chunk, grouped by the u16 type at +4 (report 24),
+// with the placement block found by shape (asura::decodeENTI); the save
+// games' own types in full; and the start points (STPS) of every level.
 void entityReport(const stdfs::path& root) {
     struct Item {
         std::string file;
@@ -1787,7 +1812,10 @@ void entityReport(const stdfs::path& root) {
         for (const auto* s : g.samples) newFile &= s->file != it.file;
         if (g.samples.size() < 4 && newFile) g.samples.push_back(&it);
     }
-    print(std::format("{} ENTI chunks, {} types (u32 at +4)\n", items.size(), groups.size()));
+    print(std::format("{} ENTI chunks, {} types (u16 at +4)\n", items.size(), groups.size()));
+    std::map<std::uint16_t, int> flagCounts;
+    for (const auto& it : items) ++flagCounts[it.e.flags];
+    print(std::format("flags (u16 at +6): {} distinct, 0 in {}\n", flagCounts.size(), flagCounts[0]));
     auto hist = [](const auto& m, int maxN) {
         std::string s;
         int k = 0;
@@ -1827,33 +1855,32 @@ void entityReport(const stdfs::path& root) {
         print("\n");
     }
 
-    // Save-only entities in full, then their float triples matched against
-    // placed level entities.
+    // Save-only entities in full (game state: report 24 found no position).
     std::set<std::uint32_t> levelTypes;
     for (const auto& it : items)
         if (!it.save) levelTypes.insert(it.e.type);
     print("\nsave-only entity types in full:\n");
     for (const auto& it : items) {
         if (!it.save || levelTypes.count(it.e.type)) continue;
-        print(std::format("  {} id {} type 0x{:X} [{}]:{}\n", it.file, it.e.id, it.e.type, it.raw.size(), words(it.raw, 400)));
-        std::size_t shown = 0;
-        for (std::size_t at = 8; at + 12 <= it.raw.size() && shown < 30; at += 4) {
-            float v[3];
-            std::memcpy(v, it.raw.data() + at, 12);
-            bool ok = true, big = false;
-            for (float x : v) { ok &= std::isfinite(x) && std::fabs(x) < 5000; big |= std::fabs(x) > 0.5f; }
-            if (!ok || !big) continue;
-            for (const auto& l : items) {
-                if (l.save || !l.e.placed) continue;
-                const float dx = l.e.position[0] - v[0], dy = l.e.position[1] - v[1], dz = l.e.position[2] - v[2];
-                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-                if (d > 2.0f) continue;
-                print(std::format("    @{} ({:.2f} {:.2f} {:.2f}) is {:.2f} from {} id {} type 0x{:X}\n", at, v[0], v[1], v[2], d, l.file, l.e.id,
-                                  l.e.type));
-                if (++shown >= 30) break;
-            }
-        }
+        print(std::format("  {} id {} type 0x{:X} [{}]:{}\n", it.file, it.e.id, it.e.type, it.raw.size(), words(it.raw, 300)));
     }
+
+    // Start points per level.
+    print("\nSTPS start points (index: position, yaw in degrees, matrix middle row):\n");
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        std::vector<asura::StartPoint> pts;
+        for (const auto& c : a.chunks)
+            if (c.tagString() == "STPS") {
+                try { pts.push_back(asura::decodeSTPS(c.version, c.payload)); } catch (const std::exception& ex) { print(std::format("  {}: {}\n", path.filename().string(), ex.what())); }
+            }
+        if (pts.empty()) return;
+        std::sort(pts.begin(), pts.end(), [](const auto& x, const auto& y) { return x.index < y.index; });
+        print(std::format("  {} ({}):", path.filename().string(), pts.size()));
+        for (const auto& sp : pts)
+            print(std::format(" [{}: {:.2f} {:.2f} {:.2f}, {:.0f}, {:.2f} {:.2f} {:.2f}]", sp.index, sp.position[0], sp.position[1], sp.position[2],
+                              sp.yaw() * 57.29578f, sp.rotation[3], sp.rotation[4], sp.rotation[5]));
+        print("\n");
+    });
     print(std::format("\nplrd: {} chunks, all words (int, or float when it looks like one)\n", plrd.size()));
     for (const auto& [where, p] : plrd) print(std::format("  {} [{}]:{}\n", where, p.size(), words(p, 32)));
 }

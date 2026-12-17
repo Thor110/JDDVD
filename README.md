@@ -126,7 +126,9 @@ timing code (A/D move, Space jump). Other modes:
   the cure for the original's jump bug. N shows the level's entities
   (ENTI) as cyan markers with a line the way each one faces: all of them,
   then one type at a time. U jumps the camera (or the walking player) to
-  the next shown entity, facing its way. Esc quits.
+  the next shown entity, facing its way. Green markers are the level's
+  start points (STPS); O jumps to the next one, and walk mode starts on
+  start point 0, where the game puts the player. Esc quits.
 - Animations (tab 5) play an animation on the skeleton with the same bone
   count from the same file, as lines between joints. Space pauses, `,`/`.`
   step, B shows the bind pose.
