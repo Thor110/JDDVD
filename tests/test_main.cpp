@@ -18,6 +18,11 @@
 #include "formats/asura/Cutscene.hpp"
 #include "formats/asura/Lights.hpp"
 #include "game/CutscenePlayer.hpp"
+#include "game/ViewArms.hpp"
+#include "game/Objectives.hpp"
+#include "formats/asura/Objectives.hpp"
+#include "game/FixedStep.hpp"
+#include "game/Weapons.hpp"
 #include "game/ModelLighting.hpp"
 #include "game/Ambience.hpp"
 #include "game/LevelVisibility.hpp"
@@ -1638,6 +1643,31 @@ void testCharacter() {
     d.step(world, di, dt); // next frame's step uses it
     CHECK(d.jumps == 1 && d.velocity[1] > 0);
 
+    // Frame-rate independence: the same jump through the 60 Hz clock at 17,
+    // 30, 144 and 240 frames a second peaks at exactly the same height after
+    // the same number of steps, and the clock drops time past 8 steps a frame.
+    {
+        float peaks[4] = {};
+        const double frames[4] = {1.0 / 17, 1.0 / 30, 1.0 / 144, 1.0 / 240};
+        for (int f = 0; f < 4; ++f) {
+            game::Character j;
+            game::MoveInput ji;
+            game::FixedStep clock;
+            for (int i = 0; i < 60; ++i) j.step(world, ji, dt);
+            ji.jump = true;
+            int steps = 0;
+            while (steps < 90)
+                for (int n = clock.advance(frames[f]); n > 0 && steps < 90; --n, ++steps) {
+                    j.step(world, ji, static_cast<float>(clock.step));
+                    peaks[f] = std::max(peaks[f], j.position[1]);
+                }
+            CHECK(clock.alpha() >= 0 && clock.alpha() <= 1);
+        }
+        CHECK(peaks[0] > 1.0f && peaks[0] == peaks[1] && peaks[1] == peaks[2] && peaks[2] == peaks[3]);
+        game::FixedStep slow;
+        CHECK(slow.advance(1.0) == 8 && slow.accum < slow.step);
+    }
+
     // Backwards is slower than forwards, and crouching slower still; under a
     // low ceiling the character stays crouched until it is clear.
     game::Character e;
@@ -2035,6 +2065,115 @@ void testScriptText() {
     CHECK(t.strings.strings.size() == 2);
     CHECK(t.strings.get(1) == "Dredd");
     CHECK(t.strings.get(7).empty());
+}
+
+void testViewArms() {
+    using namespace jddvd;
+    // Synthetic 3 x 4 tables (rows: actions, columns: weapon ids).
+    auto table = [](const char* stance, std::vector<std::string> cells) {
+        game::ClipLibrary::Table t;
+        t.file = "hudcore";
+        t.table.set = "HUD";
+        t.table.master = "Master";
+        t.table.stance = stance;
+        t.table.rows = 3;
+        t.table.columns = 4;
+        t.table.cells = std::move(cells);
+        return t;
+    };
+    std::vector<game::ClipLibrary::Table> tables;
+    tables.push_back(table("LEFT ARM", {"", "", "", "L_rest", "", "", "", "", "", "", "", "L_punch"}));
+    tables.push_back(table("RIGHT ARM", {"", "", "", "R_rest", "", "", "", "", "", "", "", "R_punch"}));
+    tables.push_back(table("WEAPON", std::vector<std::string>(12)));
+    const auto hud = game::hudClipTable(tables);
+    CHECK(hud.loaded() && hud.layers[game::kHudRightArm] == &tables[1].table && hud.layers[game::kHudLeftArm] == &tables[0].table);
+    CHECK(hud.clip(game::kHudRightArm, 2, game::kHudFists) == "R_punch");
+    CHECK(hud.clip(game::kHudLeftArm, 2, 3) == "L_punch");
+    CHECK(hud.clip(game::kHudRightArm, 1, 3) == "R_rest");   // empty cell: row 0
+    CHECK(hud.clip(game::kHudRightArm, 12, 3) == "R_rest");  // action 12 reads row 0
+    CHECK(hud.clip(game::kHudRightArm, 9, 3) == "R_rest");   // past the rows: row 0
+    CHECK(hud.clip(game::kHudRightArm, 2, 40).empty());      // past the columns: column 0, empty
+    CHECK(hud.clip(game::kHudWeapon, 0, 3).empty());
+    CHECK(game::hudLayer("WEAPON") == 2 && game::hudLayer("HANDS EMPTY") == -1);
+    CHECK(game::hudWeaponId(game::Weapon::None) == 3 && game::hudWeaponId(game::Weapon::Lawgiver) == 4 &&
+          game::hudWeaponId(game::Weapon::LasPistol) == 22);
+    game::ViewBob bob;
+    bob.step(0.5f, 0); // 0.25 rad
+    CHECK(std::abs(bob.lift() - std::sin(0.25f) * 0.015f) < 1e-6f);
+}
+
+void testObjectives() {
+    using namespace jddvd;
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto str = [&](const std::string& t) {
+        for (char c : t) b.push_back(static_cast<std::byte>(c));
+        b.push_back(std::byte{0});
+        while (b.size() % 4) b.push_back(std::byte{0});
+    };
+    // A synthetic list: a kind-8 counter (as the arcade levels hold), then
+    // two kind-4 trigger objectives chained by an "activate" slot, the
+    // second also sending message 3 to entity 500, and a name entry.
+    w(1000); w(1); w(3);
+    w(8); w(0); w(1); w(16); w(0); w(0);           // counter v1: target 16
+    w(2); w(1); w(1); w(0); w(1); w(0); w(8); w(0); // base v2: 1 slot {1, 0, 8, 0}
+    w(6); w(2); w(0); w(0x2F6); w(0x2F7); w(0); w(0x40A626); w(999); w(2); // tail v6
+    w(4); w(7); w(0); w(100052); w(1); w(2);       // kind 4, trigger 100052
+    w(2); w(1); w(1); w(0); w(1); w(3); w(1); w(0); // slot: on complete activate 3
+    w(6); w(2); w(0); w(568); w(575); w(25); w(0x7); w(999); w(2);
+    w(4); w(3); w(0); w(100081); w(1); w(2);
+    w(1); w(1); w(1); w(500); w(6); w(3);          // base v1: on complete send 3 to 500
+    w(6); w(2); w(1); w(571); w(578); w(0); w(0x4); w(100081); w(2); // hidden, fatal
+    w(1); w(1); w(0); str("DREDD_TEXT_ID_ARCADE01_OBJ_NAME"); str("DREDD_TEXT_ID_ARCADE01_OBJ_DESC");
+    const auto list = asura::decodeObjectives(4, b);
+    CHECK(list.owner == 1000 && list.nodes.size() == 3 && list.names.size() == 1 && list.names[0].name == "DREDD_TEXT_ID_ARCADE01_OBJ_NAME");
+    const auto& c = list.nodes[0];
+    CHECK(c.kind == 8 && c.counter && c.target == 16 && c.slots.size() == 1 && c.slots[0].action == 8 && c.title == 0x2F6 && c.active && c.fatal && !c.latch);
+    CHECK(list.nodes[1].trigger == 100052 && list.nodes[1].reward == 25 && list.nodes[1].slots[0].target == 3);
+    CHECK(!list.nodes[2].active && list.nodes[2].fatal && list.nodes[2].markerId == 100081 && list.nodes[2].slots[0].arg == 3);
+
+    game::Objectives o;
+    std::vector<std::uint32_t> texts;
+    std::vector<std::pair<std::uint32_t, std::uint16_t>> sent;
+    int law = 0, failed = 0, ended = 0;
+    o.fx.hudText = [&](std::uint32_t id) { texts.push_back(id); };
+    o.fx.send = [&](std::uint32_t e, std::uint16_t t) { sent.emplace_back(e, t); };
+    o.fx.lawMeter = [&](int a) { law += a; };
+    o.fx.missionFailed = [&] { ++failed; };
+    o.fx.levelComplete = [&] { ++ended; };
+    o.load(list);
+    o.start();
+    CHECK(texts.size() == 4 && texts[0] == game::objective::kUpdated); // two active at the start
+    texts.clear();
+    o.message(5, 999, {}); // a trigger from an entity with no objective
+    CHECK(texts.empty());
+    o.message(5, 100052, {});
+    // complete: "Objective Complete" + title, reward 25, then 3 revealed: "Objectives Updated" + its title
+    CHECK(texts.size() == 4 && texts[0] == game::objective::kCompleteText && texts[1] == 568 && texts[2] == game::objective::kUpdated && texts[3] == 571);
+    CHECK(law == 25 && o.listed().size() == 3 && o.listed()[0]->order == 0);
+    o.message(5, 100081, {});
+    CHECK(sent.size() == 1 && sent[0].first == 500 && sent[0].second == 3);
+    // 0x8002 {id, 0}: fails the counter, which is fatal
+    std::vector<std::byte> p(8);
+    p[0] = std::byte{0};
+    texts.clear();
+    o.message(0x8002, 0, p);
+    CHECK(failed == 1 && texts.size() == 2 && texts[0] == game::objective::kFailedText && ended == 0);
+    std::uint32_t word = 0, argb = 0;
+    game::Objectives::status(1, word, argb);
+    CHECK(word == 4 && argb == 0xFF00FF00u);
+
+    // A marker point record: id, type, version 1, position, offset, attach, colour, flags.
+    b.clear();
+    w(100053); w(0x800B); w(1);
+    for (float f : {1.0f, 2.0f, 3.0f, 0.0f, 0.5f, 0.0f}) w(std::bit_cast<std::uint32_t>(f));
+    w(999); w(0xFF2828); w(5);
+    const auto mk = asura::decodeMarker(b);
+    CHECK(mk && mk->position[2] == 3.0f && mk->offset[1] == 0.5f && mk->colour == 0xFF2828 && mk->visible() && mk->ownColour());
+    b[4] = std::byte{0x16}; b[5] = std::byte{0x80};
+    CHECK(!asura::decodeMarker(b));
 }
 
 void testTannoy() {
@@ -2529,6 +2668,8 @@ int main() {
         {"Particles", testParticles},
         {"ScriptText", testScriptText},
         {"Tannoy", testTannoy},
+        {"ViewArms", testViewArms},
+        {"Objectives", testObjectives},
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},
         {"Entity", testEntity},

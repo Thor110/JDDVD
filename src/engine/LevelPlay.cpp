@@ -423,6 +423,7 @@ void AssetBrowser::spawnActors() {
     actors_.clear();
     actorDraws_.clear();
     actorMeshes_.clear(); // their materials belong to the previous level
+    resetViewArms();
     pickups_.clear();
     actorDropped_.clear();
     gamePlayer_ = {};
@@ -494,6 +495,16 @@ void AssetBrowser::spawnActors() {
 
 // The clips a character plays: game/ActorClips, shared with the report.
 void AssetBrowser::findActorClips(ActorMesh& m, const std::filesystem::path& container) {
+    ensureClipLibrary();
+    auto found = game::findActorClips(clipLibrary_, lowerStem(container), m.skeleton->bones.size());
+    m.clips = std::move(found.clips);
+    m.unarmed = found.unarmed;
+    m.armed = found.armed;
+    m.clipSource = std::move(found.source);
+}
+
+// Every clip name and animation table, read once.
+void AssetBrowser::ensureClipLibrary() {
     if (clipLibrary_.names.empty()) {
         for (const auto* e : animations_) {
             hcanEntries_.push_back(e);
@@ -518,11 +529,6 @@ void AssetBrowser::findActorClips(ActorMesh& m, const std::filesystem::path& con
             }
         }
     }
-    auto found = game::findActorClips(clipLibrary_, lowerStem(container), m.skeleton->bones.size());
-    m.clips = std::move(found.clips);
-    m.unarmed = found.unarmed;
-    m.armed = found.armed;
-    m.clipSource = std::move(found.source);
 }
 
 // Writes each actor's vertices: its model turned to its yaw and posed by
@@ -688,8 +694,10 @@ void AssetBrowser::loadViewWeapon() {
 }
 
 void AssetBrowser::queueViewWeapon() {
-    // Only while a gun is in hand: fists have no model yet.
-    if (!showWeapon_ || gamePlayer_.dead() || gamePlayer_.weapon == game::Weapon::None) return;
+    if (!showWeapon_ || gamePlayer_.dead()) return;
+    // The original's arms and gun when the data has them; else our boxed gun.
+    if (queueViewArms()) return;
+    if (gamePlayer_.weapon == game::Weapon::None) return;
     loadViewWeapon();
     if (weaponTris_.empty()) return;
     // Recoil: back and up for a moment after each shot.
@@ -773,7 +781,9 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
             (void)rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
         }
     } else if (slot == Bind::Reload) {
+        const bool was = gamePlayer_.reloadTimer > 0;
         rules_.reload(gamePlayer_);
+        if (!was && gamePlayer_.reloadTimer > 0) playViewAction(game::HudAction::Reload, false, 0.1f);
     } else if (slot == Bind::Weapon1 || slot == Bind::Weapon2) {
         gamePlayer_.switchTo(slot == Bind::Weapon1 ? 0 : 1);
         gamePlayer_.reloadTimer = 0;
@@ -785,7 +795,9 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         gamePlayer_.select(gamePlayer_.current);
     } else if (slot == Bind::Melee) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
+        const float before = gamePlayer_.fireCooldown;
         (void)rules_.punch(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev); // no text: the original shows none
+        if (gamePlayer_.fireCooldown > before) playViewAction(game::HudAction::Melee, false, 0.1f);
     }
     updateActorGeometry();
 }
@@ -798,10 +810,15 @@ void AssetBrowser::stepGame(float dt) {
     if (fire && !wasDead) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
         const int before = gamePlayer_.ammo;
+        const float cooldown = gamePlayer_.fireCooldown;
+        const bool punch = gamePlayer_.punching();
         (void)rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
         if (gamePlayer_.ammo < before) {
             weaponKick_ = 1;
             muzzleFlash_ = 0.05f;
+            playViewAction(game::HudAction::Shoot, false, 0); // row 1: ours (1 and 2 are the firing actions)
+        } else if (punch && gamePlayer_.fireCooldown > cooldown) {
+            playViewAction(game::HudAction::Melee, false, 0.1f);
         }
     }
     const auto stepEv = rules_.step(actors_, gamePlayer_, walkWorld_, player_.position, player_.eye(), dt);
@@ -851,10 +868,13 @@ void AssetBrowser::stepGame(float dt) {
         gameMessage_ = "You are dead. Jump or Fire to return to duty.";
         gameMessageTime_ = 1e9f;
     }
+    stepViewArms(dt, std::hypot(player_.velocity[0], player_.velocity[2]));
     weaponKick_ = std::max(0.0f, weaponKick_ - dt * 8);
     muzzleFlash_ = std::max(0.0f, muzzleFlash_ - dt);
     gameMessageTime_ = std::max(0.0f, gameMessageTime_ - dt);
+    objectives_.start();
     script_.step(dt);
+    objectives_.step();
     stepCutscenes(dt);
     stepParticles(dt);
     updateActorGeometry();
@@ -892,11 +912,7 @@ void AssetBrowser::drawGameHud(float w, float h) {
         HudState s;
         s.elements = hudElements_;
         s.health = gamePlayer_.maxHealth > 0 ? gamePlayer_.health / gamePlayer_.maxHealth * 100 : 0;
-        auto hudId = [](game::Weapon wpn) {
-            if (wpn == game::Weapon::None) return 3;
-            if (wpn == game::Weapon::Lawgiver) return 4; // standard rounds: the first of the six types
-            return static_cast<int>(wpn);
-        };
+        auto hudId = [](game::Weapon wpn) { return static_cast<int>(game::hudWeaponId(wpn)); };
         s.weaponId = hudId(gamePlayer_.weapon);
         s.clip = gamePlayer_.ammo;
         s.clipSize = game::Player::kMagazine;
@@ -908,7 +924,10 @@ void AssetBrowser::drawGameHud(float w, float h) {
         }
         s.currentSlot = gamePlayer_.current;
         s.prompt = gamePrompt_;
+        s.law = lawMeter_;
+        hudMarkers(s);
         hud_.draw(renderer_, w, h, s, hudDt);
+        if (gameView_ && controls_ && held(frontend::Bind::Scores)) drawObjectivesList(w, h);
         if (const auto snd = hud_.takeSound()) playHudSound(snd);
         if (gameMessageTime_ > 0 && !gameMessage_.empty())
             if (const auto* f = hud_.font(); f && f->loaded())

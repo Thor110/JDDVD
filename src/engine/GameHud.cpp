@@ -7,6 +7,7 @@
 #include <cctype>
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <numbers>
 #include <utility>
 
@@ -149,6 +150,7 @@ void GameHud::draw(SDL_Renderer* r, float screenW, float screenH, const HudState
     W_ = screenW;
     H_ = screenH;
     k_ = screenW / 1280.0f; // DAT_0067de70
+    markers(s); // the HUD's 3D pass (FUN_004E7FB0) comes before its 2D one
     // The 2D order of FUN_004e91e0.
     weaponPanel(s, dt);
     healthPanel(s, dt);
@@ -439,6 +441,38 @@ void GameHud::textQueues(float dt) {
         const float h = font_->draw(r_, it->text, W_ * 0.5f, y, scale, rgba(colour, alpha), ui::kTextCentre | ui::kTextBottom | ui::kTextWrap,
                                     W_ * 0.6f);
         y -= h + H_ * 0.01f;
+    }
+}
+
+// FUN_004E6330 for each marker: off screen (behind, or outside the
+// ellipse r^2 = 0.16 about the centre) the pointer sits on that ellipse
+// turned towards the target; on screen the diamond at the target, scaled
+// 1 to 20 m then down by 0.02 a metre (0.5 from 45 m), the pointer above it
+// while it is nearer than 45 m and in sight, and the distance "%3.1f m".
+void GameHud::markers(const HudState& s) {
+    const int ha = hudAlpha;
+    for (const auto& m : s.markers) {
+        float dx = m.sx - 0.5f, dy = m.sy - 0.5f;
+        if (m.behind || dx * dx + dy * dy > 0.16f) {
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1e-5f) { dx = 0; dy = 1; } else { dx /= len; dy /= len; }
+            const float px = (0.5f + dx * 0.4f) * W_, py = (0.5f + dy * 0.4f) * H_;
+            float angle = std::acos(std::clamp(-dy, -1.0f, 1.0f)); // from (0, -1)
+            if (dx < 0) angle = -angle;
+            rotated(px, py, "objective_marker_pointer", angle + kPi, m.rgb, ha);
+            continue;
+        }
+        float k = m.distance < 20 ? 1.0f : 1.0f - (m.distance - 20) * 0.02f;
+        if (m.distance >= 45) k = 0.5f;
+        k = std::max(k, 0.5f);
+        const float x = m.sx * W_, y = m.sy * H_;
+        if (m.distance < 45 && m.lineOfSight) whole(x, y - k_ * k * 20, "objective_marker_pointer", kPixels | kCentreX | kCentreY, m.rgb, ha, k);
+        whole(x, y, "objective_marker_diamond", kPixels | kCentreX | kCentreY, m.rgb, ha, k);
+        if (font_ && font_->loaded()) {
+            const float sc = k_ * k * 1.5f;
+            const auto c = rgba(m.rgb, ha);
+            font_->draw(r_, std::format("{:3.1f} m", m.distance), x + 10 * sc, y + 10 * sc, sc, c, ui::kTextLeft);
+        }
     }
 }
 

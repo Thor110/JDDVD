@@ -26,6 +26,10 @@
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
 #include "game/ActorClips.hpp"
+#include "game/ViewArms.hpp"
+#include "game/Objectives.hpp"
+#include "formats/asura/Objectives.hpp"
+#include "game/FixedStep.hpp"
 #include "game/Script.hpp"
 #include "game/Skinning.hpp"
 #include "formats/asura/Npc.hpp"
@@ -192,7 +196,7 @@ private:
     void stopMusic(float fade);
     // A stored message (SMSG) delivered to the level: only the music change
     // (0x35: f32 fade, u8 track, u8 loop; FUN_0043c9d0) is handled so far.
-    void deliverMessage(const asura::StoredMessage& m);
+    void deliverMessage(const asura::StoredMessage& m, std::uint32_t sender = 0);
     asura::SoundBank bank_; // speech ids, level sound ids and mappings
     std::vector<asura::SoundEmitter> emitters_;
     // The emitters as the original runs them (game/Ambience.hpp): on/off
@@ -240,7 +244,8 @@ private:
     game::Character player_;
     game::MoveInput walkInput_;
     bool crouchToggled_ = false; // the profile's "crouch toggles" setting
-    double walkAccum_ = 0;
+    game::FixedStep walkClock_;               // the simulation's 60 Hz steps
+    game::Vec3 prevEye_{};                     // the eye before the last step (for drawing between steps)
     std::uint64_t walkTicks_ = 0;
     std::string soundInfo_;
 
@@ -360,6 +365,27 @@ private:
     // A multi-part model (mesh id 5) by name, with the skeleton named after
     // it in the same file; null when there is none.
     const ActorMesh* multiPartMesh(const std::string& model);
+    const ActorMesh* modelMesh(const std::string& model, bool skinned);
+    // The first-person arms and gun (engine/ViewArms.cpp, game/ViewArms).
+    struct ViewPart {
+        ActorMesh* mesh = nullptr;
+        std::string name;                  // the model's name
+        int clip = -1, prevClip = -1;      // into mesh->clips
+        float time = 0, prevTime = 0;
+        bool loop = true, prevLoop = true;
+        float blend = 0;                   // seconds to blend from the previous clip
+    };
+    std::array<ViewPart, 3> viewParts_{};  // game::kHudRightArm, kHudLeftArm, kHudWeapon
+    game::HudClipTable hudClips_;
+    game::ViewBob viewBob_;
+    std::uint32_t viewAction_ = 0, viewWeaponId_ = 0;
+    bool viewArmsTried_ = false, viewBoundsLogged_ = false;
+    void ensureClipLibrary();
+    void resetViewArms();
+    void loadViewArms();
+    void playViewAction(std::uint32_t action, bool loop, float blend);
+    void stepViewArms(float dt, float groundSpeed);
+    bool queueViewArms();
     // The raster texture slot for a material of the level's material table
     // (beyond the Env mesh's own, made on first use).
     std::uint32_t levelMaterialSlot(std::uint32_t material);
@@ -400,6 +426,26 @@ private:
     std::vector<Tannoy> tannoys_;
     std::unordered_map<std::uint32_t, std::size_t> tannoyById_;
     void tannoyMessage(Tannoy& t, std::uint16_t type);
+    // Objectives and marker points (engine/ObjectivesPlay.cpp).
+    game::Objectives objectives_;
+    struct Marker {
+        std::uint32_t id = 0;
+        asura::MarkerRecord rec;
+        std::array<float, 3> position{};
+        bool visible = false, removed = false;
+    };
+    std::vector<Marker> markers_;
+    std::unordered_map<std::uint32_t, std::size_t> markerById_;
+    float lawMeter_ = 50;    // player +0xF8 (inferred), what objective rewards add to
+    int missionState_ = 0;   // 1 complete, -1 failed (DAT_0066C3D8)
+    std::array<float, 5> hudProj_{1, 0, 0, 1, 1}; // focal, centre x, centre y, screen w, h (pixels)
+    void resetObjectives();
+    void loadObjectives(const std::filesystem::path& container);
+    void addMarker(const asura::Entity& e, const asura::MarkerRecord& rec);
+    bool markerMessage(std::uint32_t id, std::uint16_t type);
+    [[nodiscard]] std::optional<std::array<float, 3>> entityPosition(std::uint32_t id) const;
+    void hudMarkers(HudState& s) const;
+    void drawObjectivesList(float w, float h);
     // Plays speech `id` (a speech-list id), at `at` with the near / far
     // fall-off when far > 0, else at full volume. The voice, or -1.
     int playSpeech(std::uint32_t id, const std::array<float, 3>* at, float nearD, float farD);

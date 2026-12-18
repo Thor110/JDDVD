@@ -64,6 +64,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `FRAG` | 62 | 16 | Fragments (breakables?) |
 | `STPS` | 290 | 36 | Footsteps (?) |
 | `SMSG` | 74 | 37 | Stored messages (see *Stored messages* below) |
+| `objs` | 24 | 4 | Player 1's objectives (`decodeObjectives`, docs/OBJECTIVES.md): owner, node list (kind, id, data), editor names |
 | `SNDN` | 26 | 13 | Sound names |
 | `MTNM` | 12 | 12 | Motion names |
 | `FONT` | 2 | 2 | **Confirmed** by exact size on both fonts. Layout below. |
@@ -857,7 +858,8 @@ per set: HANDS EMPTY and AIM / NEUTRAL for ONE HANDED WEAPON, SHOTGUN and
 TWO HANDED WEAPON (clip suffixes _ohwa, _sa, _sn, _thwa, _thwn). Slave
 tables live in each character's model file and override a few cells
 (smoking, talk). The first-person arms use LEFT ARM, RIGHT ARM and WEAPON
-(14 x 23). Small masters (Walter 8 x 2, vampire_m 15 x 9) have their own
+(14 x 23; rows are actions, columns HUD weapon ids; the game numbers the
+stances RIGHT ARM 0, LEFT ARM 1, WEAPON 2, docs/HUD.md section 4). Small masters (Walter 8 x 2, vampire_m 15 x 9) have their own
 row layouts.
 
 In the full 46 x 12 masters column 0 is the movement: 0 stand, 1 walk,

@@ -118,6 +118,9 @@ void AssetBrowser::clearLoaded() {
     particleById_.clear();
     tannoys_.clear();
     tannoyById_.clear();
+    markers_.clear();
+    markerById_.clear();
+    resetObjectives();
     hud_.clearText();
     cutscenes_.clear();
     cutsceneModels_.clear();
@@ -256,6 +259,7 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                     particles_.emplace_back(*pr, e.id);
                 }
                 e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
+                if (auto mk = asura::decodeMarker(*data)) addMarker(e, *mk);
                 if (auto t = asura::decodeTannoy(*data)) {
                     tannoyById_[e.id] = tannoys_.size();
                     tannoys_.push_back({e.id, *t, e.position, -1});
@@ -345,7 +349,7 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
         log::info("level {}: {} logic records, {} trigger volumes ({} on), {} entities", container.filename().string(), logic_.size(), volumes, on,
                   entities_.size());
     }
-    script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}); };
+    script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}, m.sender); };
     script_.traceList = [this](std::uint16_t list, std::uint32_t sender) { log::info("script {:.2f}s: list {} sent by {}", static_cast<double>(walkTicks_) / 60.0, list, sender); };
     script_.trace = [this](const game::ScriptMessage& m) {
         std::string hex;
@@ -511,15 +515,18 @@ void AssetBrowser::updateMusic() {
 
 // Messages the level script sends to game objects: doors and lifts, the
 // characters, player 1 (1000) and the music player.
-void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
+void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t sender) {
     if (moverById_.contains(m.target)) {
         moverMessage(m.target, m.id, false);
         return;
     }
     if (m.target == 1000) {
+        // The objectives see every message to player 1 first (0x4C7910).
+        objectives_.message(m.id, sender, m.payload);
         playerMessage(m);
         return;
     }
+    if (markerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
     for (const auto& a : actors_)
         if (a.entityId == m.target) {
             actorMessage(m.target, m);
@@ -685,6 +692,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     loadLevelSounds(emodEntry.container);
     loadTextTables();
     loadLevelEntities(emodEntry.container);
+    loadObjectives(emodEntry.container);
     loadCutscenes(emodEntry.container);
     loadSky(emodEntry.container);
     const auto envs = index_.chunksIn(emodEntry.container, "Env");
@@ -1034,17 +1042,19 @@ void AssetBrowser::updateFlyCamera() {
         }
         walkInput_.yaw = camYaw_;
         if (gamePlayer_.dead()) walkInput_.forward = walkInput_.strafe = 0;
-        constexpr double kStep = 1.0 / 60.0;
-        walkAccum_ += dt;
-        for (int n = 0; walkAccum_ >= kStep && n < 8; ++n) {
-            player_.step(walkWorld_, walkInput_, static_cast<float>(kStep));
+        const float kStep = static_cast<float>(walkClock_.step);
+        for (int n = walkClock_.advance(dt); n > 0; --n) {
+            prevEye_ = player_.eye();
+            player_.step(walkWorld_, walkInput_, kStep);
             pushOutOfMovers(player_.position, player_.params.radius, player_.height());
-            stepGame(static_cast<float>(kStep));
-            updateMovers(static_cast<float>(kStep));
-            walkAccum_ -= kStep;
+            stepGame(kStep);
+            updateMovers(kStep);
             ++walkTicks_;
         }
-        camPos_ = player_.eye();
+        // Between the last two steps, so the view is smooth at any rate.
+        const auto eye = player_.eye();
+        const float a = walkClock_.alpha();
+        for (std::size_t i = 0; i < 3; ++i) camPos_[i] = prevEye_[i] + (eye[i] - prevEye_[i]) * a;
         return;
     }
     const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
@@ -1170,7 +1180,8 @@ void AssetBrowser::toggleWalk() {
     player_ = {};
     player_.position = start;
     walkInput_ = {};
-    walkAccum_ = 0;
+    walkClock_ = {};
+    prevEye_ = player_.eye();
     walkTicks_ = 0;
     fly_ = true;
     walk_ = true;
@@ -1398,6 +1409,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     const float areaH0 = h - top - 16;
     const float nearZ = walk_ ? 0.05f : radius_ * 0.002f;
     const float focal = backdrop_ && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH0) * 0.9f;
+    hudProj_ = {focal, w / 2, top + areaH0 / 2, w, h + 12}; // for the HUD's markers (drawGameHud gets h + 12)
     // The original's level pass (0x474E00) draws an Env object only when the
     // visibility pass (0x41A8F0) left it marked: the objects whose box holds
     // the camera and their MLIN lists, less those whose bounding sphere is

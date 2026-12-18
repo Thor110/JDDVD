@@ -469,6 +469,9 @@ sets the timer hud+0x14C = **2.5 s**. While the timer is > 0:
   * Otherwise "%ls %ls" with a number and Year/Years/Month/Months (0x3D/0x3E/0x3F/0x40).
 
 ### 3.10 Waypoint / objective markers (`FUN_004e7fb0` → `FUN_004e6330(pos, rgb, showDist=1)`)
+Implemented (GameHud::markers; sprites slot 19 `objective_marker_diamond`, slot 20
+`objective_marker_pointer`). The marker list is the ENTI 0x800B points and the objectives' own
+markers (docs/OBJECTIVES.md section 5).
 For every entity in list 0x67DD0C with +0x6C bit 0. Colour = entity+0x70 if bit 2 is set,
 otherwise hc. Alpha = ha. Not drawn when mission failed.
 
@@ -533,7 +536,27 @@ No direct caller was found. It is drawn while hud+0x164 > 0:
   `HUD_Manacles` for arrests.
 * Animations: per weapon state, from the "HUD" animation table (e.g. `HUD_RDreddArm_Fidget_1/_5`,
   `..._Reload_2/_3`, `HUD_*_Arrest`). Blend 0.1–0.3.
-* Rendered with offset [D:615b74..7c] rotated by the camera.
+* **Clip lookup** (`FUN_004e0b30` right arm, `FUN_004e0aa0` left arm, `FUN_004e0a10` gun): the
+  table set "HUD" has three stances, numbered by the name list at 0x613E50 (`FUN_0042d560`):
+  **RIGHT ARM 0, LEFT ARM 1, WEAPON 2** (14 rows x 23 columns). Row = the weapon manager's
+  action (`FUN_004eecd0`), column = the HUD weapon id (`FUN_004f0950`; **3 = nothing in hand**,
+  so fists are column 3 and the WEAPON layer's column 3 is empty). Action 12 reads row 0; a row
+  or column past the table reads 0; an empty cell falls back to row 0 of the same column, and an
+  empty result plays nothing new. Cells hold the clip name's hash (`FUN_00433160`, the same hash
+  as text tables).
+* **Actions** (`FUN_004eecd0`): 7 while the melee flag (+0x55, set by `FUN_004efff0` when the
+  melee key is pressed at rest) is up; 8 arrest (+0x5D, `HUD_Manacles`); 9/10 the weapon change
+  (+0x90 and +0x7C timers, 0.5 s); 11 a 0.35 s timed action with sound 0x17FF; otherwise the gun's
+  own state (0 rest, 1 and 2 firing, 3 reload, 4–6, 13). The update `FUN_004e8140` plays rest
+  looping, the others once with blends 0.1 (3, 4, 7, 13), 0.2 (9), 0.3 (8) or 0, and goes back to
+  rest (blend 0.1) when all three models have finished.
+* **Our implementation** (engine/ViewArms.cpp, game/ViewArms): the arms and gun load from
+  HudCore.asr and PCChars, play their table clips (rest, melee on a punch, reload, and row 1 for a
+  shot: which of 1 and 2 is the plain shot is ours), and are drawn at the offset below with the
+  bob. Not yet: the Lawgiver "bits" model, the fidgets (`FUN_004e0bb0`), the 9/10 weapon change,
+  the arrest and the timed action, and the model lighting.
+* Rendered at the camera plus **(0.1, 0.2, −0.5)** ([D:615b74..7c]) in camera axes (the data's:
+  x right, y down, z ahead), with the camera's rotation; the models' own space is camera space.
 * Bob: y −= sin(φ)·**0.015**. φ advances at **1.8 rad/s** in character state 0x10. Otherwise it
   advances at |horizontal speed|·**1.3** + 0.5, ×1.3 again while φ is in (π/2, 3π/2).
 * "Weapon Linked" (orange 0xFFFFAA00) is debug text. Muzzle and eject points are read from the

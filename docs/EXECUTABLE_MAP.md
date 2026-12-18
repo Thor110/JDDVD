@@ -106,8 +106,8 @@ model for its "muzzle" bone:
 
 | Number | Gun | HUD model | PCChars file |
 |---|---|---|---|
-| 3 | Lawgiver | HUD_Lawgiver | Lawgiver |
-| 4..9 | Lawgiver with one of its six ammunition types: the same model plus HUD_Lawgiver_bits, attached at "attachments" and turned to frame (n - 4) of HUD_Lawgiver_bits_cycle | | |
+| 3 | nothing in hand (fists): no gun model (`FUN_004f0950` returns 3 for an empty slot) | | |
+| 4..9 | Lawgiver with one of its six ammunition types: HUD_Lawgiver plus HUD_Lawgiver_bits, attached at "attachments" and turned to frame (n - 4) of HUD_Lawgiver_bits_cycle | HUD_Lawgiver | Lawgiver |
 | 10 | perps' pistol | HUD_Perp_Pistol | PerpPistol |
 | 11 | Judge shotgun ("Judge Pump", "Arbitrator") | HUD_JudgeShotgun | JudgeShotgun |
 | 12, 13 | Law Rod (two fire modes) | HUD_LawRod | LawRod |
@@ -119,8 +119,14 @@ model for its "muzzle" bone:
 
 The arms' animations are named per gun (`HUD_RDreddArm_JudgeShotgun_Reload_2`,
 `HUD_LDreddArm_StumpGun_Reload2`, ...) and looked up through a table the
-code fetches by the name "HUD" (`FUN_004e0a10`, `FUN_004e0aa0`). Arresting
-uses its own HUD model, `HUD_Manacles`, with `HUD_Manacles_Arrest`.
+code fetches by the name "HUD" (`FUN_004e0a10` gun, `FUN_004e0aa0` left arm,
+`FUN_004e0b30` right arm; layers RIGHT ARM 0, LEFT ARM 1, WEAPON 2 by the
+name list at 0x613E50; rows are actions from `FUN_004eecd0`, 7 = melee;
+docs/HUD.md section 4). Arresting uses its own HUD model, `HUD_Manacles`,
+with `HUD_Manacles_Arrest`. Animation tables are loaded by `FUN_004331a0`:
+a stance's number comes from `FUN_0042d560`, which looks the name up in four
+lists (0x613D48 stances, 0x613D68 the 46 rows, 0x613E20 the 12 columns,
+0x613E50 the HUD's three); cells store the clip name's hash.
 
 The string table names the guns ("Law Giver", "Pistol", "Judge Pump", "Law
 Rod", "Las Rifle", "Grenade Launcher", "Spit Gun", "Stump Gun", ids
@@ -170,6 +176,7 @@ what it is, where that is known.
 | 0x8012, 0x8013, 0x801D | 0x13C, 0x140, – | one shared class |
 | 0x8019 | 0xD0 | man trap (`mantrap`, `mantrap_anim`) |
 | 0x8016 | 0xAC | Tannoy (constructor 0x4B8370, reader 0x4B86B0, handler 0x4B8500): message 3 plays line n once (speech 22000 + n, "tannoy" text n) by posting 0x8067 to itself, 4 stops it (0x806C). 263 placed. Shares its base class 0x4B79D0 with type 0x17 (docs/SCRIPTING.md 7a) |
+| 0x800B | 0x34 | Objective marker point (record 0x4DD650, reader 0x4DD8D0, live object 0x4DD2E0 vtable 0x5F0F34, drawn by 0x4E7FB0): position, offset, attach, colour, flags (bit 0 visible, bit 2 own colour). docs/OBJECTIVES.md section 5 |
 | 0x801A | 0xAC | psi cage (`Psi_Cage_Closed`) |
 | 0x801C | 0x44 | team flag in deathmatch and arcade levels (`tag_b.asr` is loaded nearby) |
 | 0x801F | 0xA4 | arcade spawn list |
@@ -334,3 +341,11 @@ state is not traced; the report lists every table's rows and columns.
     to name the classes.
   The earlier search missed the start-game fade-outs because it cut its
   list short; they are in the export (FUN_00491880 lines).
+
+## Objectives
+
+`objs` loader 0x552590, node list 0x55EB20, factory 0x55DE70, shared readers
+0x55F890 / 0x55F600 / 0x55F280, update 0x55DAA0, evaluate 0x5612F0 and
+0x561AB0, outcome 0x561280, HUD texts 0x55E4A0, own marker 0x560F90. The
+message handler (vtable 0x5EFF34 slot 1) and most per-kind methods are not in
+the export. Everything is in docs/OBJECTIVES.md.

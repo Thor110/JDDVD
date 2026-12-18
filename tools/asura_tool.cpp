@@ -39,6 +39,7 @@
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Tannoy.hpp"
+#include "formats/asura/Objectives.hpp"
 #include "game/ActorClips.hpp"
 #include "game/Music.hpp"
 #include "game/Skinning.hpp"
@@ -1172,6 +1173,45 @@ void speechReport(const stdfs::path& root) {
         }
     }
     print(std::format("tannoys {} ({} with speech), script lines {} ({} with speech)\n", tannoys, tannoySpeech, lines, lineSpeech));
+    // Objectives as the engine reads them (asura::decodeObjectives), and
+    // the marker points (ENTI 0x800B).
+    std::size_t objsChunks = 0, objsFailed = 0, markers = 0;
+    for (const auto& c : index.chunks()) {
+        if (c.chunkTag == "ENTI") {
+            auto d = asura::ResourceIndex::readData(c);
+            if (!d) continue;
+            if (const auto m = asura::decodeMarker(*d)) {
+                std::uint32_t id = 0;
+                std::memcpy(&id, d->data(), 4);
+                ++markers;
+                print(std::format("{} marker {} v{}: at {:.2f} {:.2f} {:.2f} offset {:g} {:g} {:g} attach {} colour 0x{:06X} flags {}\n",
+                                  c.container.filename().string(), id, m->version, m->position[0], m->position[1], m->position[2], m->offset[0],
+                                  m->offset[1], m->offset[2], m->attach, m->colour, m->flags));
+            }
+        }
+        if (c.chunkTag != "objs") continue;
+        ++objsChunks;
+        auto d = asura::ResourceIndex::readData(c);
+        if (!d) continue;
+        try {
+            const auto list = asura::decodeObjectives(c.chunkVersion, *d);
+            print(std::format("{} objs v{}: owner {}, {} objectives\n", c.container.filename().string(), c.chunkVersion, list.owner, list.nodes.size()));
+            for (const auto& n : list.nodes) {
+                std::string slots, own, entries;
+                for (const auto& sl : n.slots) slots += std::format(" {{{},{},{},{}}}", sl.when, sl.target, sl.action, sl.arg);
+                for (const auto v : n.own) own += std::format(" {}", v);
+                for (const auto& e : n.entries) entries += std::format(" ({},{})", e.entity, e.status);
+                print(std::format("  {} kind {} order {} state {}{}{}{} title {} \"{}\" desc {} reward {} marker {}/{} own[{}] entries[{}]{} slots[{}] d4 {} d8 {}\n",
+                                  n.id, n.kind, n.order, n.state, n.active ? " active" : "", n.fatal ? " fatal" : "", n.latch ? " latch" : "", n.title,
+                                  main.get(n.title), n.description, n.reward, n.markerId, n.markerState, own, entries,
+                                  n.counter ? std::format(" counter {}/{} +{}", n.progress, n.target, n.perUnitReward) : std::string(), slots, n.d4, n.d8));
+            }
+        } catch (const std::exception& ex) {
+            ++objsFailed;
+            print(std::format("{} objs v{}: {}\n", c.container.filename().string(), c.chunkVersion, ex.what()));
+        }
+    }
+    print(std::format("objs chunks {} ({} failed), marker points {}\n", objsChunks, objsFailed, markers));
 }
 
 void particleReport(const stdfs::path& root) {
@@ -2430,6 +2470,50 @@ void executableReport(const stdfs::path& root) {
                 if (t >= 0x401000 && t < 0x5C0000) print(std::format("    slot {} code:{}\n", k, code(t, 0xC0)));
             }
         }
+        // Objectives (docs/OBJECTIVES.md): the containers', nodes' and the
+        // marker's vtables, 16 slots each with 0x400 bytes of code for the
+        // slots the spec needs most (0x5EFF34 slot 1, each server kind's
+        // reader +0x20 and evaluator +0x3C), and page 0x1D's draw method.
+        {
+            const std::uint32_t tables[] = {0x5EFF34u, 0x5EEB7Cu, 0x5F6D38u, 0x5F6D50u, 0x5F6DA8u, 0x5F6DE8u, 0x5F6AA8u, 0x5F6A68u, 0x5F6B20u,
+                                            0x5F6B98u, 0x5F6C10u, 0x5F6C88u, 0x5F6F18u, 0x5F6E68u, 0x5F6950u, 0x5F6EA8u, 0x5F6EE0u, 0x5F6AE8u,
+                                            0x5F6A30u, 0x5F697Cu, 0x5F6B60u, 0x5F6BD8u, 0x5F6C50u, 0x5F6CC8u, 0x5F6D00u, 0x5F0F34u};
+            std::set<std::uint32_t> dumped;
+            for (const auto vt : tables) {
+                const auto o = fileOffset(vt);
+                if (o == std::size_t(-1) || o + 64 > b.size()) continue;
+                std::string row = std::format("objectives vtable 0x{:08X}:", vt);
+                for (std::size_t k = 0; k < 16; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+                print(row + "\n");
+                static const std::set<std::uint32_t> kServer = {0x5F6D50u, 0x5F6DA8u, 0x5F6DE8u, 0x5F6AA8u, 0x5F6A68u, 0x5F6B20u,
+                                                                0x5F6B98u, 0x5F6C10u, 0x5F6C88u, 0x5F6F18u, 0x5F6E68u};
+                const bool server = kServer.contains(vt);
+                for (std::size_t k : {1u, 8u, 15u}) { // byte offsets 4, 0x20, 0x3C
+                    if (k == 1 && vt != 0x5EFF34u && vt != 0x5EEB7Cu && vt != 0x5F0F34u) continue;
+                    if (k != 1 && !server) continue;
+                    const auto t = pe::u32(b, o + k * 4);
+                    if (t < 0x401000 || t >= 0x5C0000 || !dumped.insert(t).second) continue;
+                    print(std::format("    slot {} (0x{:X}) code:{}\n", k, t, code(t, 0x400)));
+                }
+            }
+            print(std::format("page 0x1D draw 0x48D8E0..0x48DD00:{}\n", code(0x48D8E0, 0x420)));
+            std::string fl = "objectives floats:";
+            for (const auto va : {0x5E7A80u, 0x5F16F0u, 0x5F1168u, 0x5ED880u, 0x5E473Cu, 0x5EC53Cu, 0x5EC540u, 0x5EC538u}) {
+                const auto o = fileOffset(va);
+                if (o == std::size_t(-1) || o + 4 > b.size()) continue;
+                fl += std::format(" 0x{:X}={:g}", va, std::bit_cast<float>(pe::u32(b, o)));
+            }
+            print(fl + "\n");
+        }
+        // The animation tables' name lists (0x42D560 numbers a stance by
+        // them): stances (7), rows (46), columns (12) and the HUD's three.
+        for (const auto& [va, n] : std::initializer_list<std::pair<std::uint32_t, std::size_t>>{{0x613D48u, 7}, {0x613D68u, 46}, {0x613E20u, 12}, {0x613E50u, 3}}) {
+            const auto o = fileOffset(va);
+            if (o == std::size_t(-1) || o + n * 4 > b.size()) continue;
+            std::string row = std::format("names at 0x{:08X}:", va);
+            for (std::size_t k = 0; k < n; ++k) row += std::format(" {}:{}", k, cstringAt(pe::u32(b, o + k * 4)));
+            print(row + "\n");
+        }
     }
 
     // The music track table: pointers to "action\\*.wav" / "tension\\*.wav"
@@ -3030,6 +3114,16 @@ void animationTableReport(const stdfs::path& root) {
             line += std::format("\n    {} / {}{} / {}: {} x {}{}", t.set, t.master, t.slave() ? " of " + t.parent : std::string(), t.stance, t.rows, t.columns,
                                 t.trailing ? std::format(", {} trailing bytes", t.trailing) : std::string());
             if (t.cells.empty() || !shown.insert(t.master + "|" + t.stance).second) continue;
+            if (t.set == "HUD") {
+                // The first-person arms: every cell (rows: actions; columns:
+                // HUD weapon ids), as game/ViewArms reads them.
+                for (std::uint32_t i = 0; i < t.rows; ++i) {
+                    line += std::format("\n      row {}:", i);
+                    for (std::uint32_t j = 0; j < t.columns; ++j)
+                        if (!t.cell(i, j).empty()) line += std::format(" {}:{}", j, t.cell(i, j));
+                }
+                continue;
+            }
             std::string rows, cols;
             for (std::uint32_t i = 0; i < t.rows; ++i) rows += std::format(" {}:{}", i, t.cell(i, 0).empty() ? "-" : t.cell(i, 0));
             for (std::uint32_t j = 0; j < t.columns; ++j) cols += std::format(" {}:{}", j, t.cell(0, j).empty() ? "-" : t.cell(0, j));
@@ -3980,7 +4074,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
-    guarded("speech: tannoys (ENTI 0x8016), script lines and HUD text", [&] { speechReport(root); });
+    guarded("speech: tannoys (ENTI 0x8016), script lines and HUD text; objectives (objs) and marker points (ENTI 0x800B)", [&] { speechReport(root); });
     guarded("visibility: MLIN lists against the Env objects", [&] { visibilityReport(root); });
     guarded("beams: cutscene events of type 9", [&] { beamReport(root); });
     guarded("particles: ENTI 0xA emitters", [&] { particleReport(root); });

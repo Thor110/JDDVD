@@ -11,7 +11,8 @@
 // segments, medi-pack icons), the law meter (body and needle), the
 // crosshair (per gun, pulsing, growing with spread), the damage arrows, the
 // two-slot weapon selector and the centre prompts.
-// Not yet: the sniper scopes, rap sheet, objective markers, use brackets,
+// Objective markers (docs/HUD.md 3.10). Not yet: the sniper scopes, rap
+// sheet, use brackets,
 // arcade stats, the shield charger lights.
 // Text: queue A (script messages and subtitles, bottom left) and queue B
 // (centre messages), fed by addText (FUN_004E3B00, docs/HUD.md 3.8).
@@ -41,6 +42,16 @@ struct HudSprite {
     [[nodiscard]] float height() const { return (v1 - v0) * texH; }
 };
 
+// A marker to draw (FUN_004E6330): where it is on screen (0..1 of the
+// width and height), how far, and whether it can be seen.
+struct HudMarker {
+    float sx = 0.5f, sy = 0.5f;
+    bool behind = false;
+    float distance = 0;
+    bool lineOfSight = false;
+    std::uint32_t rgb = 0x4DC7FF;
+};
+
 // What the HUD shows, in the original's terms.
 struct HudState {
     float health = 100;     // 100 = a full bar, up to 200 with the white overcharge
@@ -61,6 +72,7 @@ struct HudState {
     // script with message 0x800B to player 1, all on (-1) after a HUD reset.
     // SP_00 starts with 7 (crosshair only) and adds the panels as it goes.
     std::uint32_t elements = 0xFFFFFFFFu;
+    std::vector<HudMarker> markers; // objective markers (FUN_004E7FB0, FUN_00560F90)
 };
 
 class GameHud {
@@ -108,6 +120,7 @@ private:
     void selector(const HudState& s);
     void prompts(const HudState& s);
     void textQueues(float dt);
+    void markers(const HudState& s);
 
     struct TextLine {
         std::string text;

@@ -53,6 +53,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Lights.cpp
     src/formats/asura/Particles.cpp
     src/formats/asura/Tannoy.cpp
+    src/formats/asura/Objectives.cpp
     src/formats/asura/Visibility.cpp
     src/formats/asura/Logic.cpp
     src/formats/asura/SpriteAtlas.cpp
@@ -61,6 +62,8 @@ add_library(jddvd_core STATIC
     src/game/Character.cpp
     src/game/Actors.cpp
     src/game/Skinning.cpp
+    src/game/ViewArms.cpp
+    src/game/Objectives.cpp
     src/game/ActorClips.cpp
     src/game/Music.cpp
     src/game/Script.cpp
@@ -107,6 +110,8 @@ if(JDDVD_BUILD_GAME)
         src/engine/AssetBrowser.cpp
         src/engine/LevelPlay.cpp
         src/engine/Cutscenes.cpp
+        src/engine/ViewArms.cpp
+        src/engine/ObjectivesPlay.cpp
         src/engine/Speech.cpp
         src/engine/AudioMixer.cpp
         src/engine/MusicPlayer.cpp

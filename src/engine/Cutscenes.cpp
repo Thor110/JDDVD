@@ -405,9 +405,13 @@ void AssetBrowser::updateCutsceneGeometry() {
     }
 }
 
-const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& model) {
+const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& model) { return modelMesh(model, false); }
+
+// A model by name with its file's materials: a multi-part one, or with
+// `skinned` also a skinned one (the first-person arms, HudCore.asr).
+const AssetBrowser::ActorMesh* AssetBrowser::modelMesh(const std::string& model, bool skinned) {
     const auto key = fs::toLower(model);
-    const auto cacheKey = "multi|" + key;
+    const auto cacheKey = (skinned ? "model|" : "multi|") + key;
     if (auto it = actorMeshes_.find(cacheKey); it != actorMeshes_.end()) return it->second ? &*it->second : nullptr;
     auto& slot = actorMeshes_[cacheKey];
     // The level's own copy first (the menu's props are stored in SP_Menu),
@@ -415,7 +419,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& mo
     const std::string level = textLists_.empty() ? std::string() : lowerStemOf(textLists_.front()->container.string());
     const asura::ResourceEntry* entry = nullptr;
     for (const auto& e : index_.entries()) {
-        if (e.type != 0 || e.id != asura::kMeshIdMulti || fs::toLower(e.name) != key) continue;
+        if (e.type != 0 || (e.id != asura::kMeshIdMulti && !(skinned && e.id == asura::kMeshIdSkinned)) || fs::toLower(e.name) != key) continue;
         if (!entry || lowerStemOf(e.container.string()) == level) entry = &e;
     }
     if (!entry) return nullptr;
@@ -425,7 +429,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& mo
     try { mesh = asura::decodeMesh(entry->id, *data); } catch (const std::exception&) { return nullptr; }
     if (mesh.parts.empty() || mesh.vertices.empty()) return nullptr; // nothing to draw (particle_bloke)
     ActorMesh m;
-    m.multiPart = true;
+    m.multiPart = entry->id == asura::kMeshIdMulti;
     m.verts = mesh.vertices;
     m.partOf.assign(mesh.vertices.size(), 0);
     for (const auto& v : mesh.vertices) {
@@ -491,12 +495,13 @@ const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& mo
     // Its skeleton: the one in the same file named after it, with a bone for
     // every part.
     const auto& skeletons = skeletonsIn(entry->container);
-    if (const int k = game::pickSkeleton(skeletons, mesh.parts.size() - 1, key); k >= 0) {
+    const std::size_t maxBone = m.multiPart ? mesh.parts.size() - 1 : game::maxBoneUsed(m.verts);
+    if (const int k = game::pickSkeleton(skeletons, maxBone, key); k >= 0) {
         m.skeleton = skeletons[static_cast<std::size_t>(k)];
         m.bind = game::bindPose(*m.skeleton);
     }
-    log::info("  multi-part model '{}' ({}): {} parts, {} triangles, skeleton {}, materials from {} ({} textures, {} textured)", entry->name,
-              entry->container.filename().string(), mesh.parts.size(), m.tris.size(),
+    log::info("  {} model '{}' ({}): {} parts, {} triangles, skeleton {}, materials from {} ({} textures, {} textured)",
+              m.multiPart ? "multi-part" : "skinned", entry->name, entry->container.filename().string(), mesh.parts.size(), m.tris.size(),
               m.skeleton ? std::format("'{}' ({} bones)", m.skeleton->name, m.skeleton->bones.size()) : std::string("none"),
               textures.empty() ? std::string("the level's table") : std::format("the TEXT{} before it", mtrl ? " and MTRL" : ""), textures.size(), textured);
     slot = std::move(m);

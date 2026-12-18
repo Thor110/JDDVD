@@ -453,9 +453,10 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
 ## 7. Player 1 (1000), handler 0x4C7910
 
 Every message goes first to the objectives object (handler not in the
-export). The level data sends 4, 5, 0x8001, 0x8002 and 0x800A to 1000:
-objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
-0x3D7, "Objectives Updated" 0x252, then the objective's text). 0x800B
+export; docs/OBJECTIVES.md). 5 completes the kind-4 objective whose trigger
+entity sent it, 0x8001 {id} activates an objective, 0x8002 {id, state} sets
+its state (inferred, run by game/Objectives); 0x800A is the controller's
+"level complete if a player lives", not an objectives check. 0x800B
 (HUD parts), 0x8011 (HUD text), 0x8014 (push) and 0x803D go on to the
 controller. 0x800B sets the HUD's part flags (0x4E0C50, docs/HUD.md).
 0x8011 hands its three words to FUN_004E3B00; the decompiled call reads
