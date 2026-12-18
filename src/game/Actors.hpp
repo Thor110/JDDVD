@@ -138,7 +138,7 @@ struct Tuning {
     float punchDamage = 15, punchRange = 2.5f, punchInterval = 0.5f; // the player's fists
     int magazineSize = Player::kMagazine;
     int dropAmmo = 12;              // rounds in a dropped gun
-    float pickupRange = 1.2f;
+    float pickupRange = 1.25f;      // the original's pickup prompt radius (0x61572C)
     float walkSpeed = 2.2f;         // perps and undead closing in
     float turnRate = 4.0f;          // radians per second
     float challengeRange = 15;      // "Freeze!" reaches this far

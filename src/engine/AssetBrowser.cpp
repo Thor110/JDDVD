@@ -307,6 +307,13 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 if (a.entityId == L.volumeEntity && a.alive() && in(a.position)) return true;
         return false;
     };
+    {
+        std::size_t volumes = 0, on = 0;
+        for (const auto& L : logic_)
+            if (L.type == asura::logic::kVolume) { ++volumes; on += L.enabled ? 1 : 0; }
+        log::info("level {}: {} logic records, {} trigger volumes ({} on), {} entities", container.filename().string(), logic_.size(), volumes, on,
+                  entities_.size());
+    }
     script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}); };
     script_.traceList = [this](std::uint16_t list, std::uint32_t sender) { log::info("script {:.2f}s: list {} sent by {}", static_cast<double>(walkTicks_) / 60.0, list, sender); };
     script_.trace = [this](const game::ScriptMessage& m) {
@@ -493,6 +500,7 @@ void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m)
         return v;
     };
     auto f32 = [&](std::size_t at) { return std::bit_cast<float>(u32(at)); };
+    log::info("character {}: message 0x{:X}", id, m.id);
     for (auto& a : actors_) {
         if (a.entityId != id) continue;
         switch (m.id) {

@@ -216,6 +216,7 @@ void AssetBrowser::moverMessage(std::uint32_t id, std::uint16_t type, bool relay
         return;
     }
     auto& d = movers_[it->second];
+    log::info("mover {}: message 0x{:X} (flags 0x{:X} before)", id, type, d.flags);
     switch (type) {
     case 3: // open
         if (d.flags & 1) {
@@ -845,6 +846,11 @@ void AssetBrowser::stepGame(float dt) {
     gameMessageTime_ = std::max(0.0f, gameMessageTime_ - dt);
     script_.step(dt);
     updateActorGeometry();
+    // Where the player is, in the data's space (as volumes are given), every 2 s.
+    if (walkTicks_ % 120 == 0) {
+        const auto d = world::fromData(player_.position);
+        log::info("player at data ({:.2f} {:.2f} {:.2f})", d[0], d[1], d[2]);
+    }
 }
 
 void AssetBrowser::drawGameHud(float w, float h) {

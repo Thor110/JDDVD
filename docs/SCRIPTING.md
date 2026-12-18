@@ -454,9 +454,37 @@ objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
 * Action (press, or held for 9-11) sends 0x803A to what the same ray meets,
   prompt or not; the object's use method runs. Doors: 0x4B51F0, close if
   open, else open (locked: the denied sound).
-* Ours until the getters (vtable slot 7) are read from the next report:
-  doors give 5 / 6 / 12 by state, a perp who gave up gives 7; nothing else
-  gives a prompt. NPC "speak", "follow"/"stay" (order 0xE, Dredd's voice
+* The getters (vtable slot 7), read from report ec6f61cc's code bytes:
+  * Door 0x4B5250: 0 unless the wrapper's "usable" bit (+0x28 bit 0) is set;
+    then 12 "Door Locked" when locked, 6 "close" when open, else 5 "open".
+  * NPC 0x4CF560: 0 unless active (+0x5D4 bit 2) and alive; a follower
+    (order 0xE, not released) gives 3 "follow" or 4 "stay" when following;
+    then 0x548010 gives 14, 0x547FF0 (medic) gives 8; the rest is in the
+    next report. Its use method 0x4D1420 runs the same tests: follower →
+    toggle follow (0x547F30), medic → medical aid (0x548040), ...
+  * One placed-object family (vtable 0x5EF640): kind = bit 0 of a byte in
+    its component (1 "use"); use calls 0x452FB0. The other placed-object
+    vtables have empty use methods.
+  * Ours: a perp who gave up gives 7 (the NPC getter's later branches are
+    not read yet).
+* NPC reply lines (0x535930..0x535F40, the speech ids the decompiler lost;
+  each call picks one at random): {0x280 0x283} {0x26F 0x101 0x273}
+  {0x101 0x102} {0x101 0x102 0x260} {0x299 0x29A 0x29B}
+  {0x28B 0x28D 0x28F 0x290 0x291} {0x276 0x283} {0x274 0x103 0x104 0x277}
+  {0xFB 0x261 0x263 0x264} {0x271 0x272} {0x271 0x272 0x159} {0x297 0x298}
+  {0x28C 0x28E} {0x282 0x284} {0x275 0x106 0x281} {0x262 0x266 0x270}
+  {0xFC 0xFD 0x265} {0x115 0x292 0x293} {0x285 0x286 0x287 0x10E}
+  {0x278 0x279 0x105} {0x27A 0x27B 0x27C} {0xFE 0x267 0x268} {0x269 0x26A}
+  {0x116 0x294 0x117} {0x288 0x110 0x289} {0x107 0x108} {0x109 0x10A 0x27D}
+  {0x26B 0x26C 0x26D} {0x26E 0xFF} {0x295 0x118 0x296} {0x111 0x28A 0x112}
+  {0x27E 0x27F}. Which reply each call is (follow, stay, ...) and the speech
+  id → sound mapping are still to be traced. NPC "speak", "follow"/"stay" (order 0xE, Dredd's voice
   events 6 and 7 via 0x805E) and medics (order 0x11) are not done.
 * Our pickup prompt still comes from nearness (the original's needs both
-  slots full and the radius at 0x61572C, which the next report reads).
+  slots full; its radius at 0x61572C is 1.25, report ec6f61cc).
+* SP_00 opens its doors with trigger volumes too: entering volume 100151
+  sends list 45 (open door 100011), leaving it list 46 (close), and so on
+  for 100154/100153, 100156/100155, 100162/100161, 100171/100170,
+  100177/100176. The first NPC's line (list 4, 0x8009 to 100184) comes
+  from timer 100249, which list 18 enables when the player enters volume
+  100052.

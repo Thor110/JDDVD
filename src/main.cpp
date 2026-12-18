@@ -91,11 +91,10 @@ int main(int argc, char* argv[]) {
         else { std::fprintf(stderr, "unknown argument: %s\n", arg.c_str()); usage(); return 2; }
     }
 
-    // A play log beside the profiles: what the level scripts did, for reports.
-    if (char* pref = SDL_GetPrefPath("jddvd", "JDDVD")) {
-        jddvd::log::setFile(std::filesystem::path(reinterpret_cast<const char8_t*>(pref)) / "jddvd.log");
-        SDL_free(pref);
-    }
+    // A play log beside the executable (bin/jddvd.log in the build folder):
+    // what the level scripts did, for reports.
+    if (const char* base = SDL_GetBasePath()) jddvd::log::setFile(std::filesystem::path(reinterpret_cast<const char8_t*>(base)) / "jddvd.log");
+    else jddvd::log::setFile("jddvd.log");
 
     if (installPath) return runInstall(*installPath);
 

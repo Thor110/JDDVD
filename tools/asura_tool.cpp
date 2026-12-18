@@ -2095,8 +2095,12 @@ void executableReport(const stdfs::path& root) {
             std::string row = std::format("vtable 0x{:08X}:", vt);
             for (std::size_t k = 0; k < 10; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
             print(row + "\n");
-            for (std::size_t k : {6u, 7u}) print(std::format("    slot {} code:{}\n", k, code(pe::u32(b, o + k * 4), 128)));
+            for (std::size_t k : {6u, 7u}) print(std::format("    slot {} code:{}\n", k, code(pe::u32(b, o + k * 4), vt == 0x5F0398u ? 0x240u : 128u)));
         }
+        // The NPC brain's order queries the use methods call, and the NPC's
+        // list sender (0x4CF970).
+        print(std::format("NPC brain order queries 0x547EF0..0x548300:{}\n", code(0x547EF0, 0x548300 - 0x547EF0)));
+        print(std::format("NPC list sender 0x4CF970..0x4CFA40:{}\n", code(0x4CF970, 0xD0)));
         print(std::format("NPC reply functions 0x535930..0x535F40:{}\n", code(0x535930, 0x535F40 - 0x535930)));
     }
 
