@@ -66,6 +66,7 @@ public:
     bool load(SDL_Renderer* r, const asura::ResourceIndex& index);
     void unload();
     [[nodiscard]] bool loaded() const { return !sprites_.empty(); }
+    [[nodiscard]] std::size_t spriteCount() const { return sprites_.size(); }
     void setFont(const ui::UiFont* f) { font_ = f; }
     [[nodiscard]] const ui::UiFont* font() const { return font_; }
     // hudcolour (RGB) and hudalpha (0..255): the console variables.

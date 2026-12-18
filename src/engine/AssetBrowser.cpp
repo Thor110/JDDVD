@@ -655,7 +655,11 @@ void AssetBrowser::updateAmbience() {
 
 void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
-    if (!hud_.loaded()) hud_.load(renderer_, index_);
+    if (!hud_.loaded()) {
+        hud_.load(renderer_, index_);
+        log::info("hud: {}", hud_.loaded() ? std::format("{} sprites from graphics\\hud.dds and hud2.dds", hud_.spriteCount())
+                                           : std::string("the atlases (graphics\\HUD\\hud.asr) were not found: drawing the debug HUD (ours)"));
+    }
     loadLevelSounds(emodEntry.container);
     loadLevelEntities(emodEntry.container);
     loadCutscenes(emodEntry.container);
@@ -1732,10 +1736,13 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     if (now - frameStats_.since >= 5000 && frameStats_.frames > 0) {
         const double n = static_cast<double>(frameStats_.frames), secs = static_cast<double>(now - frameStats_.since) / 1000.0;
         log::info("frame: {:.0f} fps over {:.0f} s; per frame: transform {:.1f} ms, queue {:.1f} ms, draw {:.1f} ms, upload {:.1f} ms; "
-                  "{:.0f} triangles queued, {} x {} pixels, {} threads{}",
+                  "{:.0f} triangles queued, {} x {} pixels, {} threads{}{}",
                   n / secs, secs, frameStats_.transform / n * 1000, frameStats_.queue / n * 1000, frameStats_.raster / n * 1000,
                   frameStats_.present / n * 1000, static_cast<double>(frameStats_.triangles) / n, rw, rh, threads,
-                  culling_ ? std::format(", {} of {} objects drawn", visibility_.visibleCount(), visibility_.size()) : std::string());
+                  culling_ ? std::format(", {} of {} objects drawn", visibility_.visibleCount(), visibility_.size()) : std::string(),
+                  particles_.empty() ? std::string()
+                                     : std::format("; particles: {:.1f} alive, {:.1f} drawn, {:.1f} behind the eye", static_cast<double>(frameStats_.particles) / n,
+                                                   static_cast<double>(frameStats_.particlesDrawn) / n, static_cast<double>(frameStats_.particlesBehind) / n));
         frameStats_ = {};
         frameStats_.since = now;
     }

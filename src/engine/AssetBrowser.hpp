@@ -438,6 +438,7 @@ private:
     struct FrameStats {
         double transform = 0, queue = 0, raster = 0, present = 0; // seconds, summed
         std::size_t frames = 0, triangles = 0;
+        std::size_t particles = 0, particlesDrawn = 0, particlesBehind = 0; // summed over the frames
         std::uint64_t since = 0;
     } frameStats_;
     game::Rules rules_;

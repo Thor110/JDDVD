@@ -46,7 +46,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 |---|---|---|---|
 | Placement and models | done | ENTI 0x8001 → NPC template → PCChars model | |
 | Skinned animation | partial | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours), in game/ActorClips. Report 34 found why characters did not move: mesh bone values are stored x 3 (shader register offsets, confirmed by the game's skinning shader); the decoder now divides by 3 | Confirm in play and in the report's "character animation" section (skeleton and clips per model, values not a multiple of 3). Then: which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
-| Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
+| Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names; loaded in play since round 42 (the resource index did not collect ATBL chunks before, so characters fell back to clips by name) | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
 | AI | partial | NPCs wait for message 3 (activate) as the original; spoken-line orders stand and face the player; idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
 | Voices and barks | missing | Speech ids resolve | Play the right lines at the right events |
@@ -66,7 +66,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
-| HUD | partial | Parts shown or hidden by the level script (message 0x800B, hud+0x194); the original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
+| HUD | partial | Drawn in play since round 42 (TTXT was not indexed, so play fell back to the debug HUD); parts shown or hidden by the level script (message 0x800B, hud+0x194); the original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
 | Cutscenes (CUTS) | partial | See "Cutscene tracks" above | Camera takeover in levels, speech, skipping |

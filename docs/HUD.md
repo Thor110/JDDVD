@@ -8,7 +8,9 @@ weapon panel (ring, latch, symbols, clip and reserve numbers), health panel
 prompts, crosshair, weapon selector. Ours: the values the game does not track
 yet (law 50, one medi-pack, shield 0, no grenades), health and shield
 smoothing scaled to 60 fps, the shield segment size (5). If the atlases are
-missing, the old debug HUD (ours) is drawn instead.
+missing, the old debug HUD (ours) is drawn instead. Until round 42 that was always the
+case in play: the resource index did not collect TTXT chunks, so the atlases had no sprites.
+The log now says which HUD is drawn ("hud: ...").
 
 
 Sources: the Ghidra export (`008ab051-dreddexe`), `hud.c` (0x4DE900–0x4EA000), and the float table in

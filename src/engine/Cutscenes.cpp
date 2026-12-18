@@ -577,23 +577,50 @@ void AssetBrowser::queueParticles(const std::function<std::array<float, 3>(const
         for (const auto& e : particles_) on += e.on() ? 1 : 0;
         log::info("particles: {} emitters ({} on at the start), texture {}", particles_.size(), on,
                   particleTexture_.width > 0 ? std::format("{}x{}", particleTexture_.width, particleTexture_.height) : std::string("not found"));
+        // What each emitter's rectangle of the texture holds: its average
+        // colour times alpha, and the average alpha (0..255).
+        auto rectInfo = [&](const std::array<float, 4>& uv) -> std::string {
+            if (particleTexture_.width <= 0 || particleTexture_.levels.empty()) return "";
+            const int w = particleTexture_.width, h = particleTexture_.height;
+            const int x0 = std::clamp(static_cast<int>(std::min(uv[0], uv[2]) * static_cast<float>(w)), 0, w - 1);
+            const int x1 = std::clamp(static_cast<int>(std::max(uv[0], uv[2]) * static_cast<float>(w)), x0 + 1, w);
+            const int y0 = std::clamp(static_cast<int>(std::min(uv[1], uv[3]) * static_cast<float>(h)), 0, h - 1);
+            const int y1 = std::clamp(static_cast<int>(std::max(uv[1], uv[3]) * static_cast<float>(h)), y0 + 1, h);
+            double r = 0, g = 0, b = 0, a = 0;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    const auto px = particleTexture_.pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+                    const double al = static_cast<double>(px >> 24 & 0xFF);
+                    a += al;
+                    r += static_cast<double>(px >> 16 & 0xFF) * al / 255;
+                    g += static_cast<double>(px >> 8 & 0xFF) * al / 255;
+                    b += static_cast<double>(px & 0xFF) * al / 255;
+                }
+            const double n = static_cast<double>((x1 - x0) * (y1 - y0));
+            return std::format(", texture rectangle: colour x alpha {:.0f} {:.0f} {:.0f}, alpha {:.0f}", r / n, g / n, b / n, a / n);
+        };
         for (const auto& e : particles_) {
             const auto& r = e.record();
             log::info("  emitter at data ({:.2f} {:.2f} {:.2f}) dir ({:.2f} {:.2f} {:.2f}) speed {:g} rate {:g}/s for {:g}s{} spread {:g}, "
-                      "life rate {:g}, size {:g}..{:g}, blend {}, flags 0x{:X}, gravity {:g}, max {}{}{}{}",
+                      "life rate {:g}, size {:g}..{:g}, blend {}, flags 0x{:X}, gravity {:g}, max {}{}{}{}{}",
                       r.position[0], r.position[1], r.position[2], r.direction[0], r.direction[1], r.direction[2], r.speed, r.rate, r.lifetime,
                       r.endless ? " (endless)" : "", r.spread, r.templ.lifeRate, r.templ.startSize, r.templ.endSize, r.templ.blend,
                       r.templ.flags, r.gravity, e.maxParticles(), e.on() ? ", on" : ", off", r.named ? ", named template '" + r.templateName + "' (not loaded: its inline one is used)" : "",
-                      r.attachTo != 999 ? std::format(", follows {} (not yet)", r.attachTo) : "");
+                      r.attachTo != 999 ? std::format(", follows {} (not yet)", r.attachTo) : "", rectInfo(r.templ.uv));
         }
     }
     if (particleTexture_.width <= 0) return;
     for (auto& e : particles_) {
         const auto& t = e.record().templ;
+        frameStats_.particles += e.particles().size();
         if (t.blend != 5) continue;
         for (const auto& p : e.particles()) {
             const auto c = toView(world::fromData(p.position));
-            if (c[2] <= 0.05f) continue;
+            if (c[2] <= 0.05f) {
+                ++frameStats_.particlesBehind;
+                continue;
+            }
+            ++frameStats_.particlesDrawn;
             float cs = 1, sn = 0;
             if (t.flags & asura::ParticleTemplate::kRandomSpin) {
                 const float a = e.random() * 6.2831853f; // the angle's scale (0x5E854C) is taken as a full turn: inferred

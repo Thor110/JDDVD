@@ -1989,6 +1989,17 @@ void testAmbience() {
     CHECK(near(game::ambientRange(r), std::sqrt(300.0f)));
 }
 
+void testIndexedTags() {
+    // Every chunk tag the engine reads through ResourceIndex::chunksIn must be
+    // indexed: without TTXT the HUD found no sprites and fell back to the
+    // debug HUD, without ATBL no animation table loaded in play.
+    for (const char* want : {"TTXT", "ATBL", "PCLT", "ENTI", "SMSG", "CUTS", "MLIN", "MTRL", "TEXT", "LITE"}) {
+        bool found = false;
+        for (const char* t : asura::ResourceIndex::kIndexedChunkTags) found |= std::string_view(t) == want;
+        CHECK(found);
+    }
+}
+
 void testParticles() {
     // A synthetic ENTI 0xA record, version 4: id, type, version, 64 words.
     std::vector<std::uint32_t> w(3 + 64, 0);
@@ -2453,6 +2464,7 @@ int main() {
         {"Ambience", testAmbience},
         {"LevelVisibility", testLevelVisibility},
         {"Particles", testParticles},
+        {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
         {"MusicCue", testMusicCue},
