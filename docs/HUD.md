@@ -8,9 +8,7 @@ weapon panel (ring, latch, symbols, clip and reserve numbers), health panel
 prompts, crosshair, weapon selector. Ours: the values the game does not track
 yet (law 50, one medi-pack, shield 0, no grenades), health and shield
 smoothing scaled to 60 fps, the shield segment size (5). If the atlases are
-missing, the old debug HUD (ours) is drawn instead. Until round 42 that was always the
-case in play: the resource index did not collect TTXT chunks, so the atlases had no sprites.
-The log now says which HUD is drawn ("hud: ...").
+missing, the old debug HUD (ours) is drawn instead.
 
 
 Sources: the Ghidra export (`008ab051-dreddexe`), `hud.c` (0x4DE900–0x4EA000), and the float table in
@@ -541,9 +539,7 @@ No direct caller was found. It is drawn while hud+0x164 > 0:
   pulse, and the red text (fixed colours with full alpha). It is also set by `FUN_004af490`
   [FPU value].
 * **hudcolour**: the tint of panels, bars, crosshair and text.
-* **hud+0x194 element flags**, set by script message 0x800B (section 2); applied in
-  `GameHud.cpp` since round 41 (SP_00 starts with 7, the crosshair only). The spinning reload
-  ring has no bit of its own in our notes; it follows the latch's (0x100). Scripts use it to hide
+* **hud+0x194 element flags**, set by script message 0x800B (section 2). Scripts use it to hide
   parts during scripted scenes. No cutscene test exists in the HUD code itself. The HUD draw is
   reached only through the player render (`FUN_004ac4b0`).
 * **Pass split**: bit 0 means 3D model only.

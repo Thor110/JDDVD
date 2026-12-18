@@ -20,13 +20,7 @@
 //         vertices x 32 bytes (as rigid); u16 indices. Parts are strips laid end
 //         to end with 2 joining indices between them. EXACT size match on both
 //         report samples. Whether part indices are relative to vertexStart is
-//         worked out per part (see Mesh::partIndicesRelative). A part with no
-//         indices and no vertices is empty (particle_bloke has only those).
-//         The original (0x483D80 loads, 0x4726D0 draws) draws part i at bone
-//         i of the model's skeleton: each part's vertices are about its bone.
-//         The part's material is an entry of the last MTRL chunk before
-//         the mesh in its file (each MTRL replaces the material table,
-//         0x404590; each TEXT the texture table, 0x4067C0).
+//         worked out per part (see Mesh::partIndicesRelative).
 // All mesh layouts are checked against every resource by `asura-tool validate`.
 
 #include <array>
@@ -61,9 +55,6 @@ struct Mesh {
 
     // Strip(s) -> triangle list, skipping degenerate (restart) triangles.
     [[nodiscard]] std::vector<std::array<std::uint32_t, 3>> triangles() const;
-    // One part's triangles (vertex numbers into `vertices`); none for an
-    // empty part or a part number out of range.
-    [[nodiscard]] std::vector<std::array<std::uint32_t, 3>> partTriangles(std::size_t part) const;
 };
 
 constexpr std::uint32_t kMeshIdSkinned = 1, kMeshIdRigid = 2, kResourceIdWav = 4, kMeshIdMulti = 5;

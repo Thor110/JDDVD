@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <format>
 #include <string>
-#include <thread>
 #include <utility>
 
 namespace jddvd {
@@ -45,12 +44,6 @@ bool Engine::init() {
     SDL_SetRenderLogicalPresentation(renderer_, static_cast<int>(kLogicalW), static_cast<int>(kLogicalH),
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
     log::info("renderer: {}", SDL_GetRendererName(renderer_));
-#ifdef NDEBUG
-    log::info("build: optimised, {} threads", std::thread::hardware_concurrency());
-#else
-    log::info("build: debug (unoptimised: the level view draws far slower; build the release preset to play), {} threads",
-              std::thread::hardware_concurrency());
-#endif
     if (viewImage_) {
         viewTexture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
                                          static_cast<int>(viewImage_->width), static_cast<int>(viewImage_->height));

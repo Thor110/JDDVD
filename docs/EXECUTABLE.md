@@ -217,43 +217,6 @@ of game time and command 4 when it is let go. A step that is too small
 cancel. That controller may belong to another object; this is not
 confirmed yet.
 
-## The level renderer
-
-The level pass is 0x474E00. Before it draws, it sets cull mode 1 through
-0x4799A0. That writes Direct3D's cull state (render state 0x16), choosing
-clockwise or counter-clockwise by a mirror flag (`DAT_006214d8`). So the
-level is drawn with back faces culled. It then walks the Env objects (the
-loader 0x4839A0 builds them: 12 bytes each, part count, first part, object
-index) and draws an object only when 0x419E50 says it is visible: a
-byte per object (`DAT_00621318`) tested against the viewport's bit.
-
-The visibility pass is 0x41A8F0 (always called with two nulls):
-
-1. With the PVS off (`DAT_00613cf0` = 0) every object is visible.
-2. Otherwise it clears the marks and asks the object tree for every object
-   whose box holds the camera (0x41BA50: min <= p <= max on each axis,
-   relative to the object's origin). The callback (`LAB_00419750`) is not
-   in the export; we infer that it marks the object and every object on
-   its MLIN list (docs/FORMATS.md, *Level visibility*).
-3. It then unmarks every object whose bounding sphere fails the view test
-   0x41D180. The centre is at +0x10 of the object's 0x28-byte record
-   (`DAT_006213cc`) and the radius at +0x1C of its shape.
-
-Ours (`src/game/LevelVisibility.cpp`, used by the Levels view and play):
-
-- Each Env object's box is the box of its vertices in engine space, and
-  the sphere is that box's centre and half diagonal (ours: the shape
-  record is not decoded).
-- When the camera is in no box, the original draws nothing of the level.
-  Ours keeps the last set (all objects before the first), so a free camera
-  outside the level still sees it.
-- The view test is the rasterizer's own view: near plane and four side
-  planes, each padded by the radius.
-- Which winding is the front is taken from the Env normals (the winding
-  most triangles agree with). Only Env triangles are culled; props and
-  characters keep both faces until their passes are traced.
-- F8 turns all of it off, for comparing (ours).
-
 ## Ghidra checklist
 
 For anyone with Ghidra or IDA and their own copy of the game: write down

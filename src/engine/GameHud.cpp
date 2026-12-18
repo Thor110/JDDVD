@@ -162,30 +162,28 @@ void GameHud::draw(SDL_Renderer* r, float screenW, float screenH, const HudState
 // FUN_004e42f0.
 void GameHud::weaponPanel(const HudState& s, float dt) {
     const int ha = hudAlpha;
-    const auto on = [&](std::uint32_t bit) { return (s.elements & bit) != 0; };
-    if (on(0x80)) whole(27, 25.5f, "weapons_body", kFromRight | kFromBottom | kRight | kBottom, colour, ha);
+    whole(27, 25.5f, "weapons_body", kFromRight | kFromBottom | kRight | kBottom, colour, ha);
     // The gun's symbol: an 8-cell strip.
     const int id = s.weaponId;
-    if (!on(0x100)) {
-    } else if (id >= 4 && id < 0xC) cell(114, 114, "weapon_symbols", id - 4, 8, kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
+    if (id >= 4 && id < 0xC) cell(114, 114, "weapon_symbols", id - 4, 8, kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
     else if (id >= 0xC) cell(114, 114, "weapon_symbols_2", id == 0x16 ? 6 : id - 0xC, 8, kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
     // The clip bar: the health bar's sprite mirrored, emptying from the top.
-    if (const auto* bar = sprite("health_bar"); bar && id != 3 && on(0x200) && on(0x10)) {
+    if (const auto* bar = sprite("health_bar"); bar && id != 3) {
         const float f = s.clipSize > 0 ? std::clamp(static_cast<float>(s.clip) / static_cast<float>(s.clipSize), 0.0f, 1.0f) : 1.0f;
         const float dv = bar->v1 - bar->v0;
         quad(40, 156.5f, bar->width(), bar->height() * f, *bar, bar->u0, bar->v0 + (1 - f) * dv, bar->u1 - bar->u0, dv * f,
              kFlipU | kFromRight | kFromBottom | kRight | kBottom, colour, ha);
     }
     // Spare clips: two digits, the tens 17 px further left.
-    if (id != 3 && s.clipSize > 0 && on(0x800)) {
+    if (id != 3 && s.clipSize > 0) {
         const int n = std::clamp(s.reserve / s.clipSize, 0, 99);
         cell(94.5f + 17, 246.5f, "numbers", n / 10, 10, kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
         cell(94.5f, 246.5f, "numbers", n % 10, 10, kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
     }
     // Grenades.
-    if (on(0x400) && s.grenades > 0) whole(119, 44, "grenade_01", kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
-    if (on(0x400) && s.grenades > 1) whole(84, 46, "grenade_02", kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
-    if (on(0x400) && s.grenades > 2) whole(56, 62, "grenade_03", kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
+    if (s.grenades > 0) whole(119, 44, "grenade_01", kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
+    if (s.grenades > 1) whole(84, 46, "grenade_02", kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
+    if (s.grenades > 2) whole(56, 62, "grenade_03", kFromRight | kFromBottom | kCentreX | kCentreY, kWhite, ha);
     // The reload latch slides out at 160 px/s; past 108.5 the ring spins
     // (2 pi rad/s) and finishes its turn before the latch goes back.
     if (s.reloading) latched_ = true;
@@ -203,17 +201,14 @@ void GameHud::weaponPanel(const HudState& s, float dt) {
     } else {
         ringAngle_ = 0;
     }
-    if (on(0x100)) {
-        whole(latchX_, 165.5f, "weapon_latch", kFromRight | kFromBottom | 0x12, colour, ha);
-        rotated(W_ - k_ * 115, H_ - k_ * 114, "weapon_ring", ringAngle_, colour, ha); // (its bit is taken to be the latch's)
-    }
+    whole(latchX_, 165.5f, "weapon_latch", kFromRight | kFromBottom | 0x12, colour, ha);
+    rotated(W_ - k_ * 115, H_ - k_ * 114, "weapon_ring", ringAngle_, colour, ha);
 }
 
 // FUN_004e4c90.
 void GameHud::healthPanel(const HudState& s, float dt) {
     const int ha = hudAlpha;
-    const auto on = [&](std::uint32_t bit) { return (s.elements & bit) != 0; };
-    if (on(0x8)) whole(25, 25.5f, "health_n_shield", kFromLeft | kFromBottom | kBottom | 0x2, colour, ha);
+    whole(25, 25.5f, "health_n_shield", kFromLeft | kFromBottom | kBottom | 0x2, colour, ha);
     // The bar follows the health by a fifth of the gap each frame (at the
     // original's frame rate; ours scales it to 60 per second).
     const float target = s.health * 0.01f;
@@ -223,7 +218,7 @@ void GameHud::healthPanel(const HudState& s, float dt) {
         over = std::min(target - 1, 1.0f);
         shown = 1;
     }
-    if (const auto* bar = sprite("health_bar"); bar && on(0x10)) {
+    if (const auto* bar = sprite("health_bar")) {
         const float dv = bar->v1 - bar->v0;
         auto crop = [&](float f, std::uint32_t rgb) {
             f = std::clamp(f, 0.0f, 1.0f);
@@ -244,16 +239,14 @@ void GameHud::healthPanel(const HudState& s, float dt) {
         }
         ringAlpha = static_cast<int>(pulseAlpha_);
     }
-    if (on(0x10)) {
-        whole(112.5f, 113.5f, "health_ring", kFromLeft | kFromBottom | kCentreX | kCentreY, colour, ringAlpha);
-        whole(112.5f, 113.5f, "health_middle", kFromLeft | kFromBottom | kCentreX | kCentreY, kWhite, ha);
-    }
+    whole(112.5f, 113.5f, "health_ring", kFromLeft | kFromBottom | kCentreX | kCentreY, colour, ringAlpha);
+    whole(112.5f, 113.5f, "health_middle", kFromLeft | kFromBottom | kCentreX | kCentreY, kWhite, ha);
     // Shield: five segments of 5 (ours: the segment size is a run-time
     // value, 25 / 5), each easing 10 % a frame toward full, part or empty.
     static const char* kShield[5] = {"shield_20", "shield_40", "shield_60", "shield_80", "shield_100"};
     const float per = 5.0f;
     const int full = static_cast<int>(s.shield / per);
-    for (int i = 0; i < 5 && on(0x20); ++i) {
+    for (int i = 0; i < 5; ++i) {
         const float want = i < full ? 255.0f : i == full ? std::fmod(s.shield, per) / per * 255.0f : 0.0f;
         shieldAlpha_[static_cast<std::size_t>(i)] += (want - shieldAlpha_[static_cast<std::size_t>(i)]) * std::min(1.0f, 0.1f * dt * 60);
         whole(131.5f, 193.5f, kShield[i], kFromLeft | kFromBottom | 0x12, colour,
@@ -262,7 +255,7 @@ void GameHud::healthPanel(const HudState& s, float dt) {
     // Medi-packs.
     static const std::array<std::pair<float, float>, 3> kMed{{{28.5f, 86.5f}, {57.5f, 70.5f}, {92.5f, 67.5f}}};
     static const char* kMedName[3] = {"med_pack_1", "med_pack_2", "med_pack_3"};
-    for (int i = 0; i < std::min(s.medpacks, 3) && on(0x40); ++i)
+    for (int i = 0; i < std::min(s.medpacks, 3); ++i)
         whole(kMed[static_cast<std::size_t>(i)].first, kMed[static_cast<std::size_t>(i)].second, kMedName[i], kFromLeft | kFromBottom | 0x12, kWhite,
               ha);
 }
@@ -277,20 +270,20 @@ void GameHud::lawMeter(const HudState& s, float dt) {
         if (lawBlink_ <= 0) { lawBlink_ = 0; lawBlinkRate_ = 3; }
     }
     const int a = static_cast<int>(std::lround(static_cast<float>(hudAlpha) * lawBlink_));
-    if (s.elements & 0x2000) whole(92.5f, 34.5f, "justice_body", kFromRight | kFromBottom | kRight | kBottom, colour, a);
+    whole(92.5f, 34.5f, "justice_body", kFromRight | kFromBottom | kRight | kBottom, colour, a);
     // The needle: law 0 at 298 degrees, 100 at 62 (+124), eased half the
     // way each frame, 82 px out from the pivot.
     const float target = (std::clamp(s.law, 0.0f, 100.0f) * 0.01f * 124 + 298) * kPi / 180;
     if (!needleSet_) { needle_ = target; needleSet_ = true; }
     needle_ += (target - needle_) * std::min(1.0f, 0.5f * dt * 60);
     const float px = W_ - k_ * 113.5f, py = H_ - k_ * 113.5f;
-    if (s.elements & 0x1000) rotated(px - std::cos(needle_) * 82 * k_, py - std::sin(needle_) * 82 * k_, "justice_meter_needle", needle_, kWhite, a);
+    rotated(px - std::cos(needle_) * 82 * k_, py - std::sin(needle_) * 82 * k_, "justice_meter_needle", needle_, kWhite, a);
 }
 
 // FUN_004e54f0.
 void GameHud::crosshair(const HudState& s, float dt) {
     const int id = s.weaponId;
-    if (id == 0xD || id == 3 || !(s.elements & 0x4)) return;
+    if (id == 0xD || id == 3) return;
     if (s.onTarget) {
         crossPulse_ = 255;
     } else {
@@ -332,19 +325,14 @@ void GameHud::damage(const HudState& s, float dt) {
 void GameHud::selector(const HudState& s) {
     const float bx = 165, by = 115;
     const int ha = hudAlpha;
-    const auto on = [&](std::uint32_t bit) { return (s.elements & bit) != 0; };
-    if (on(0x4000)) {
-        whole(bx, by + 2.825f, "weapons_carried_frame", kFromRight | kFromTop | kBottom | kCentreX, colour, ha);
-        whole(bx, by - 0.825f - 2, "weapons_carried_frame", kFlipV | kFromRight | kFromTop | 0x10 | kCentreX, colour, ha);
-    }
+    whole(bx, by + 2.825f, "weapons_carried_frame", kFromRight | kFromTop | kBottom | kCentreX, colour, ha);
+    whole(bx, by - 0.825f - 2, "weapons_carried_frame", kFlipV | kFromRight | kFromTop | 0x10 | kCentreX, colour, ha);
     const bool first = s.currentSlot == 0;
     const float hy = first ? by + 0.825f : by - 0.825f;
     const unsigned hf = first ? (kFromRight | kFromTop | kBottom | kCentreX) : (kFlipV | kFromRight | kFromTop | 0x10 | kCentreX);
-    if (on(0x10000)) {
-        whole(bx, hy, "weapons_carried_insides", hf, kWhite, ha);
-        whole(bx, hy, "weapons_carried_arrow", hf, kWhite, ha);
-    }
-    for (int i = 0; i < 2 && on(0x8000); ++i) {
+    whole(bx, hy, "weapons_carried_insides", hf, kWhite, ha);
+    whole(bx, hy, "weapons_carried_arrow", hf, kWhite, ha);
+    for (int i = 0; i < 2; ++i) {
         const int id = s.slotIds[static_cast<std::size_t>(i)];
         if (id == 0) continue;
         int c = 0;

@@ -30,14 +30,11 @@ std::vector<SoundEmitter> decodePHON(std::span<const std::byte> payload) {
         for (auto& f : e.position) f = r.f32();
         e.minDistance = r.f32();
         e.maxDistance = r.f32();
-        e.intervalMin = r.f32();
-        e.intervalMax = r.f32();
-        e.startDelay = r.f32();
+        for (auto& f : e.unknown) f = r.f32();
         for (auto& f : e.volume) f = r.f32();
         for (auto& f : e.pitch) f = r.f32();
-        e.flags = r.u32() & 0x1F;
-        for (auto& f : e.boxInner) f = r.f32();
-        for (auto& f : e.boxOuter) f = r.f32();
+        e.unknown2 = r.f32();
+        for (auto& f : e.delays) f = r.f32();
         e.uniqueId = r.u32();
     }
     return out;

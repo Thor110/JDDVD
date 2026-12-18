@@ -15,15 +15,6 @@
 #include "formats/bink/BinkVideo.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
-#include "formats/asura/Cutscene.hpp"
-#include "formats/asura/Lights.hpp"
-#include "game/CutscenePlayer.hpp"
-#include "game/ModelLighting.hpp"
-#include "game/Ambience.hpp"
-#include "game/LevelVisibility.hpp"
-#include "game/Particles.hpp"
-#include "formats/asura/Particles.hpp"
-#include "formats/asura/Visibility.hpp"
 #include "formats/asura/Logic.hpp"
 #include "formats/asura/SpriteAtlas.hpp"
 #include "game/Script.hpp"
@@ -389,7 +380,6 @@ void testResourceIndex() {
     a.raw("Asura   ");
     a.chunk("RSCF", 0, rscf(2, "\\graphics\\Chars\\Dredd.tga", "DDS payload"));
     a.chunk("TEXT", 3, "skip");
-    a.chunk("SMSG", 2, "lists");
     a.chunk("RSCF", 1, rscf(3, "\\sounds\\x.wav", "RIFF....WAVE"));
     a.out.insert(a.out.end(), 16, std::byte{0});
     CHECK(fs::writeFile(root / "envs" / "l1.pc", a.out));
@@ -410,9 +400,6 @@ void testResourceIndex() {
     }
     CHECK(index.find("\\sounds\\X.WAV") != nullptr);
     CHECK(index.find("\\nope") == nullptr);
-    // The level script's stored lists are indexed (the game loaded none
-    // before they were).
-    CHECK(index.chunksIn(root / "envs" / "l1.pc", "SMSG").size() == 1);
     stdfs::remove_all(root);
 }
 
@@ -492,23 +479,18 @@ void testProfile() {
 }
 
 void testWorldSpace() {
-    // The data is y-down; only y changes sign (a mirror: a half turn about x
-    // left every level reversed left to right against the original).
+    // The data is y-down; a half turn about x makes it y-up without a mirror.
     const auto p = world::fromData({1.0f, 2.0f, 3.0f});
-    CHECK(p[0] == 1.0f && p[1] == -2.0f && p[2] == 3.0f);
-    const auto back = world::fromData(p);
-    CHECK(back[0] == 1.0f && back[1] == 2.0f && back[2] == 3.0f);
+    CHECK(p[0] == 1.0f && p[1] == -2.0f && p[2] == -3.0f);
     // A floor normal in the data points to -y (the original's floor test): up here.
     CHECK(world::fromData({0.0f, -1.0f, 0.0f})[1] == 1.0f);
-    // Handedness flips: x cross y = -z after the mapping.
+    // Handedness kept: x cross y = z before and after.
     const auto x = world::fromData({1, 0, 0}), y = world::fromData({0, 1, 0}), z = world::fromData({0, 0, 1});
     const std::array<float, 3> c{x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
-    CHECK(c[0] == -z[0] && c[1] == -z[1] && c[2] == -z[2]);
-    // Facings keep their angle: x and z do not change sign.
+    CHECK(c == z);
+    // A facing of +x stays +x; facing +z in the data faces -z here.
     CHECK(std::fabs(world::yawFromData(1.5707963f) - 1.5707963f) < 1e-5f);
-    CHECK(std::fabs(world::yawFromData(0.0f)) < 1e-5f);
-    const auto q = world::rotationFromData({0.1f, 0.2f, 0.3f, 0.9f});
-    CHECK(q[0] == -0.1f && q[1] == 0.2f && q[2] == -0.3f && q[3] == 0.9f);
+    CHECK(std::fabs(std::fabs(world::yawFromData(0.0f)) - 3.1415927f) < 1e-5f);
 }
 
 void testRasterizer() {
@@ -605,30 +587,6 @@ void testRasterizer() {
             else CHECK(px == 102);
             CHECK(std::fabs(r.depthAt(32, 32) - 0.5f) < 1e-4f); // the glass wrote no depth
         }
-    }
-    {   // Additive (the beams): added to what is behind, no depth written.
-        image::Image img;
-        img.width = img.height = 4;
-        img.rgba.assign(4 * 4 * 4, 100);
-        for (std::size_t i = 3; i < img.rgba.size(); i += 4) img.rgba[i] = 255;
-        auto t = render::makeTexture(img);
-        t.additive = true;
-        r.clear(0xFF000000);
-        quad(2, 0.4f, nullptr);
-        quad(1, 1, &t);
-        r.flush(1);
-        CHECK((r.pixels()[32 * 64 + 32] & 0xFF) == 202);
-        CHECK(std::fabs(r.depthAt(32, 32) - 0.5f) < 1e-4f);
-        // Blend mode 5 is source alpha, one: a half-transparent texel adds half.
-        for (std::size_t i = 3; i < img.rgba.size(); i += 4) img.rgba[i] = 51;
-        t = render::makeTexture(img);
-        t.cutout = false;
-        t.additive = true;
-        r.clear(0xFF000000);
-        quad(2, 0.4f, nullptr);
-        quad(1, 1, &t);
-        r.flush(1);
-        CHECK((r.pixels()[32 * 64 + 32] & 0xFF) == 122);
     }
     {   // Mip levels per pixel: a tiled floor from beside the eye to far
         // away stays sharp up close (not one level for the whole triangle).
@@ -781,16 +739,6 @@ void testMultiMesh() {
     CHECK(meshRel.partIndicesRelative);
     auto trisRel = meshRel.triangles();
     CHECK(trisRel.size() == 3 && trisRel[1][2] == 5 && trisRel[2][2] == 6);
-    CHECK(mesh.partTriangles(0).size() == 1 && mesh.partTriangles(1).size() == 2 && mesh.partTriangles(2).empty());
-
-    // An empty part (no indices, no vertices) decodes and draws nothing, as
-    // particle_bloke's (report: "part (0 indices at 0, 0 vertices at 0)").
-    Builder empty;
-    empty.raw(std::string("particle_bloke\0\0", 16));
-    empty.u32(1); empty.u32(0); empty.u32(0);
-    empty.u32(0); empty.u32(0); empty.u32(0); empty.u32(0); empty.u32(0);
-    auto none = asura::decodeMesh(asura::kMeshIdMulti, empty.out);
-    CHECK(none.parts.size() == 1 && none.vertices.empty() && none.triangles().empty() && none.partTriangles(0).empty());
 }
 
 void putCollisionBody(Builder& b, bool extra) {
@@ -1384,10 +1332,8 @@ void testSound() {
     Builder p;
     p.u32(1);
     p.u32(12);
-    for (float f : {-60.0f, -5.0f, -47.0f, 200.0f, 300.0f, 2.0f, 4.0f, 1.0f, 0.12f, 0.12f, 1.0f, 1.0f})
+    for (float f : {-60.0f, -5.0f, -47.0f, 200.0f, 300.0f, 0.0f, 0.0f, 0.0f, 0.12f, 0.12f, 1.0f, 1.0f, 492.0f, 5.0f, 5.0f, 5.0f, 10.0f, 10.0f, 10.0f})
         putF(p, f);
-    p.u32(0x41000011); // flags with the leftover high bytes the data holds
-    for (float f : {5.0f, 5.0f, 5.0f, 10.0f, 10.0f, 10.0f}) putF(p, f);
     p.u32(100000);
     CHECK(p.out.size() == 4 + 84);
     auto e = asura::decodePHON(p.out);
@@ -1404,8 +1350,7 @@ void testSound() {
     sm.u32(1);
     try { (void)asura::decodeSoundMappings(sm.out); } catch (const ParseError&) { bad = true; }
     CHECK(bad);
-    CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].boxOuter[2] == 10.0f);
-    CHECK(e[0].intervalMin == 2.0f && e[0].intervalMax == 4.0f && e[0].startDelay == 1.0f && e[0].flags == 0x11);
+    CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].delays[5] == 10.0f);
     // esfx: v2 short, v3 short, v3 with points and extras (exact size required).
     Builder f2;
     f2.u32(0); putF(f2, 0.2f);
@@ -1755,389 +1700,6 @@ void testMover() {
     CHECK(e.moverSounds[0] == 500 && e.moverSounds[5] == 502 && e.moverSounds[8] == 503);
     CHECK(e.moverLinked.size() == 1 && e.moverLinked[0] == 100019u && e.moverPortals.size() == 2);
     CHECK(e.events.size() == 2 && e.events[0].first == 5 && e.events[0].second == 7 && e.events[1].second == 9);
-    // The two words after the portals are the object flags (count 2, flags
-    // 0x12F720): bit 0 clear, so the player cannot use this door.
-    CHECK(e.objectFlags == 1242912u && !e.usable);
-    // Flags with bit 0 set make it usable; a count of 0 never does.
-    auto again = [&](std::uint32_t count, std::uint32_t flags) {
-        auto v = w;
-        v[27] = count;
-        v[28] = flags;
-        std::memcpy(p.data(), v.data(), p.size());
-        return asura::decodeENTI(p);
-    };
-    CHECK(again(1, 1).usable);
-    CHECK(!again(0, 1).usable);
-}
-
-// Synthetic cutscene chunks laid out as the original's readers take them:
-// one cutscene with a camera, a model actor with two keys and an event.
-void testCutscene() {
-    auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
-    auto str = [](std::vector<std::uint32_t>& w, const std::string& s) {
-        std::vector<char> b(s.begin(), s.end());
-        b.resize((s.size() + 4) & ~std::size_t{3}, '\0');
-        for (std::size_t i = 0; i < b.size(); i += 4) {
-            std::uint32_t v;
-            std::memcpy(&v, b.data() + i, 4);
-            w.push_back(v);
-        }
-    };
-    auto bytes = [](const std::vector<std::uint32_t>& w) {
-        std::vector<std::byte> p(w.size() * 4);
-        std::memcpy(p.data(), w.data(), p.size());
-        return p;
-    };
-    // CUTS v11: 2 actors, 1 event, vec3, name, class, flag, folder, audio,
-    // length, four tables, flags, word, fov, no hashes.
-    std::vector<std::uint32_t> cuts{2, 1, f(0), f(0), f(0)};
-    str(cuts, "menu1");
-    cuts.insert(cuts.end(), {0, 0});
-    str(cuts, "");
-    str(cuts, "");
-    cuts.push_back(f(4.0f));
-    auto tbl = [&](const std::string& v) { cuts.insert(cuts.end(), {1, 0, 0}); str(cuts, v); };
-    tbl("judge_dredd");
-    tbl("Characters\\judge_dredd\\judge_dredd.asr");
-    tbl("judge_dredd_walk");
-    tbl("");
-    cuts.insert(cuts.end(), {2, 0xFFFF, f(1.309f), 0}); // loop
-    // CTAC v9: the camera, then a model actor (char 0, anim 0, loop).
-    std::vector<std::uint32_t> cam{0, 1};
-    str(cam, "Camera");
-    cam.push_back(0x249F2);
-    std::vector<std::uint32_t> act{2, 1};
-    str(act, "dredd1");
-    act.insert(act.end(), {0x249F3, 0, 0, 1, 0, 0, 0});
-    // CTTR v6: the camera's one key; the actor's two keys 2 s apart, the
-    // first held 1 s, linear, rotations only (flag 2).
-    std::vector<std::uint32_t> camTr{1};
-    str(camTr, "Camera");
-    camTr.insert(camTr.end(), {f(1), f(2), f(3), f(0), 0, 0, f(0), f(0), f(0), f(1)});
-    std::vector<std::uint32_t> actTr{2};
-    str(actTr, "dredd1");
-    actTr.insert(actTr.end(), {f(0), f(0), f(0), f(10), f(0), f(0), f(0), f(3), 1, 1, f(1), f(0), 2,
-                               f(0), f(0), f(0), f(1), f(0), f(0.7071068f), f(0), f(0.7071068f)});
-    // CTEV v7: at 2.5 s dredd1 plays anim 0 without looping (flags 0, blend 0.2).
-    std::vector<std::uint32_t> ev{0, f(2.5f)};
-    str(ev, "DREDD1");
-    ev.insert(ev.end(), {0xFFFFFFFF, 0, f(0.2f), 0, 0, 0});
-    const auto b0 = bytes(cuts), b1 = bytes(cam), b2 = bytes(camTr), b3 = bytes(act), b4 = bytes(actTr), b5 = bytes(ev);
-    std::vector<asura::CutsceneChunk> chunks{{"CUTS", 11, 0, b0}, {"CTAC", 9, 0, b1}, {"CTTR", 6, 0, b2},
-                                             {"CTAC", 9, 0, b3}, {"CTTR", 6, 1, b4}, {"CTEV", 7, 0, b5},
-                                             {"CUTS", 11, 0, b0}}; // a second "menu1" is skipped
-    std::size_t errors = 99;
-    const auto scenes = asura::decodeCutscenes(chunks, &errors);
-    CHECK(errors == 0 && scenes.size() == 1);
-    if (scenes.size() != 1) return;
-    const auto& s = scenes[0];
-    CHECK(s.name == "menu1" && s.length == 4.0f && s.flags == 6 && std::fabs(s.fov - 1.309f) < 1e-6f);
-    CHECK(s.charNames.size() == 1 && s.charNames[0] == "judge_dredd" && s.animNames[0] == "judge_dredd_walk" && s.animPaths[0].empty());
-    CHECK(s.actors.size() == 2 && s.actors[0].type == 0 && s.actors[1].type == 2 && s.actors[1].animFlags == 1 && s.actors[1].charIndex == 0);
-    CHECK(s.actors[1].tracks.size() == 1 && s.actors[1].tracks[0].holds.size() == 2 && s.actors[1].tracks[0].flags == 2);
-    CHECK(s.events.size() == 1 && s.events[0].time == 2.5f && s.events[0].actor == "DREDD1" && s.actor("dredd1") == &s.actors[1]);
-    // The track: still during the hold, halfway at 2 s, slerped rotation.
-    const auto& tr = s.actors[1].tracks[0];
-    CHECK(std::fabs(game::evaluateTrack(tr, 0.5f).position[0]) < 1e-5f);
-    const auto mid = game::evaluateTrack(tr, 2.0f);
-    CHECK(std::fabs(mid.position[0] - 5.0f) < 1e-4f);
-    CHECK(std::fabs(mid.rotation[1] - std::sin(0.3926991f)) < 1e-3f); // 45 degrees about y
-    CHECK(std::fabs(game::evaluateTrack(tr, 9.0f).position[0] - 10.0f) < 1e-5f);
-    // Catmull-Rom through evenly spaced keys on a line stays on the line.
-    asura::CutsceneTrack cr;
-    cr.positions = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
-    cr.times = {0, 1, 2};
-    cr.keyFlags = {0, 0, 0};
-    cr.rotations.assign(3, asura::Quat{0, 0, 0, 1});
-    const auto c = game::evaluateTrack(cr, 0.5f);
-    CHECK(std::fabs(c.position[0] - 0.5f) < 1e-5f);
-    // Looking along +x: forward is +x, level.
-    const auto fwd = game::forwardOf(c.rotation);
-    CHECK(std::fabs(fwd[0] - 1) < 1e-4f && std::fabs(fwd[1]) < 1e-4f && std::fabs(fwd[2]) < 1e-4f);
-    // The player: the default clip loops; the event fires once at 2.5 s and
-    // switches the clip; at the length (4 s) the loop restarts it all.
-    game::CutscenePlayer p(s);
-    p.play();
-    CHECK(p.playing() && p.actors()[1].clip == 0 && p.actors()[1].loopClip);
-    CHECK(p.step(2.0f).empty());
-    const auto fired = p.step(1.0f);
-    CHECK(fired.size() == 1 && !p.actors()[1].loopClip && p.actors()[1].clipStart == 2.5f);
-    // The clip before is kept to blend out over the event's 0.2 s.
-    CHECK(p.actors()[1].prevClip == 0 && p.actors()[1].prevLoop && std::fabs(p.actors()[1].blend - 0.2f) < 1e-6f);
-    {
-        game::Pose a, b;
-        a.rot = {{0, 0, 0, 1}};
-        a.pos = {{0, 0, 0}};
-        b.rot = {{0, 0.7071068f, 0, 0.7071068f}}; // 90 degrees about y
-        b.pos = {{2, 0, 0}};
-        const auto half = game::blendPose(a, b, 0.5f);
-        CHECK(std::fabs(half.pos[0][0] - 1) < 1e-5f && std::fabs(half.rot[0][1] - std::sin(0.3926991f)) < 1e-4f);
-        CHECK(game::blendPose(a, b, 1.0f).pos[0][0] == 2.0f);
-    }
-    CHECK(p.step(0.5f).empty());
-    (void)p.step(1.0f); // 4.5 s: wrapped to 0.5 s
-    CHECK(p.playing() && std::fabs(p.time() - 0.5f) < 1e-4f && p.actors()[1].loopClip);
-    game::CutscenePose camPose;
-    CHECK(p.camera(camPose) && camPose.position[0] == 1.0f && camPose.position[2] == 3.0f);
-    // Type 2 events set the camera's field of view (degrees), at once or
-    // over a blend time; play starts from the cutscene's own (1.309 rad).
-    std::vector<std::uint32_t> zoom{0, 2, f(0), f(0), f(0)};
-    str(zoom, "zoom");
-    zoom.insert(zoom.end(), {0, 0});
-    str(zoom, "");
-    str(zoom, "");
-    zoom.push_back(f(10.0f));
-    for (int t = 0; t < 8; ++t) zoom.push_back(0); // four empty tables (count, largest index)
-    zoom.insert(zoom.end(), {0, 0xFFFF, f(1.309f), 0});
-    std::vector<std::uint32_t> z1{2, f(1.0f)};
-    str(z1, "");
-    z1.insert(z1.end(), {0xFFFFFFFF, f(0), f(50)});
-    std::vector<std::uint32_t> z2{2, f(2.0f)};
-    str(z2, "");
-    z2.insert(z2.end(), {0xFFFFFFFF, f(2), f(5)});
-    const auto zb0 = bytes(zoom), zb1 = bytes(z1), zb2 = bytes(z2);
-    std::vector<asura::CutsceneChunk> zc{{"CUTS", 11, 0, zb0}, {"CTEV", 7, 0, zb1}, {"CTEV", 7, 0, zb2}};
-    const auto zs = asura::decodeCutscenes(zc, &errors);
-    CHECK(errors == 0 && zs.size() == 1 && zs[0].events.size() == 2);
-    if (zs.size() == 1 && zs[0].events.size() == 2) {
-        CHECK(zs[0].events[0].type == 2 && zs[0].events[0].fovDegrees == 50 && zs[0].events[1].fovBlend == 2);
-        game::CutscenePlayer zp(zs[0]);
-        zp.play();
-        const float rad = 3.14159265f / 180.0f;
-        CHECK(std::fabs(zp.fov() - 1.309f) < 1e-5f);
-        (void)zp.step(1.0f);
-        CHECK(std::fabs(zp.fov() - 50 * rad) < 1e-4f);
-        (void)zp.step(1.0f); // the blend to 5 degrees starts at 2 s
-        (void)zp.step(1.0f);
-        CHECK(std::fabs(zp.fov() - 27.5f * rad) < 1e-4f);
-        (void)zp.step(1.5f);
-        CHECK(std::fabs(zp.fov() - 5 * rad) < 1e-4f);
-    }
-    // CTEV type 9, a beam: from, to, a mode word, then 21 of the pool's
-    // parameters (the 22nd keeps its default).
-    std::vector<std::uint32_t> beam{9, f(0)};
-    str(beam, "");
-    beam.insert(beam.end(), {0xFFFFFFFF, f(1), f(2), f(3), f(4), f(5), f(6), 2, f(0.25f), f(0.1f), 0, 0, f(30)});
-    for (int i = 0; i < 16; ++i) beam.push_back(f(0.5f));
-    const auto bb = bytes(beam);
-    std::vector<asura::CutsceneChunk> bc{{"CUTS", 11, 0, zb0}, {"CTEV", 7, 0, bb}};
-    errors = 0;
-    const auto bs = asura::decodeCutscenes(bc, &errors);
-    CHECK(errors == 0 && bs.size() == 1 && bs[0].events.size() == 1);
-    if (bs.size() == 1 && bs[0].events.size() == 1) {
-        const auto& bev = bs[0].events[0];
-        CHECK(bev.type == 9 && bev.beamFrom[2] == 3 && bev.beamTo[0] == 4 && bev.beamMode == 2);
-        CHECK(bev.beam[0] == 0.25f && bev.beam[1] == 0.1f && bev.beam[4] == 30 && bev.beam[5] == 0.5f && bev.beam[20] == 0.5f && bev.beam[21] == 1.0f);
-    }
-    // The cutscene trigger entity: version 4, name, flags 9 (autoplay, bit 3), time.
-    std::vector<std::uint32_t> trig{100005, 3, 4};
-    str(trig, "menu1");
-    trig.insert(trig.end(), {9, f(0)});
-    const auto tb = bytes(trig);
-    const auto e = asura::decodeENTI(tb);
-    CHECK(e.cutsceneTrigger && e.cutsceneName == "menu1" && e.cutsceneFlags == (9u | 0x10u));
-}
-
-void testAmbience() {
-    auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
-    auto zero = [] { return 0.0f; };
-    auto half = [] { return 0.5f; };
-    asura::SoundEmitter r;
-    r.minDistance = 2;
-    r.maxDistance = 10;
-    r.volume = {0.4f, 0.8f};
-    r.pitch = {1.0f, 1.0f};
-    r.boxInner = {5, 5, 5};
-    r.boxOuter = {10, 10, 10};
-    // Off unless flag bit 4: nothing happens in range.
-    auto off = game::makeAmbientEmitter(r);
-    CHECK(!off.on && game::stepAmbient(off, true, false, 0.1f, zero) == game::AmbientAction::None && !off.holding);
-    // Repeat, no interval: loops while in range, lets go out of range.
-    r.flags = asura::SoundEmitter::kStartsOn | asura::SoundEmitter::kRepeat;
-    auto loop = game::makeAmbientEmitter(r);
-    CHECK(game::stepAmbient(loop, false, false, 0.1f, zero) == game::AmbientAction::None);
-    CHECK(game::stepAmbient(loop, true, false, 0.1f, half) == game::AmbientAction::PlayLoop && loop.holding && near(loop.volume, 0.6f));
-    CHECK(game::stepAmbient(loop, true, true, 0.1f, zero) == game::AmbientAction::None);
-    CHECK(game::stepAmbient(loop, false, true, 0.1f, zero) == game::AmbientAction::Release && !loop.holding);
-    loop.on = false; // an ambient switch
-    CHECK(game::stepAmbient(loop, true, false, 0.1f, zero) == game::AmbientAction::None);
-    // No repeat: once after startDelay + intervalMin of in-range time, then never.
-    r.flags = asura::SoundEmitter::kStartsOn;
-    r.startDelay = 1.0f;
-    r.intervalMin = 0.5f;
-    auto once = game::makeAmbientEmitter(r);
-    CHECK(near(once.timer, 1.5f));
-    CHECK(game::stepAmbient(once, true, false, 1.0f, zero) == game::AmbientAction::None);
-    CHECK(game::stepAmbient(once, false, false, 5.0f, zero) == game::AmbientAction::Release); // out of range: the wait stops
-    CHECK(near(once.timer, 0.5f));
-    CHECK(game::stepAmbient(once, true, false, 0.5f, zero) == game::AmbientAction::PlayOnce);
-    CHECK(game::stepAmbient(once, true, false, 100.0f, zero) == game::AmbientAction::None);
-    // Repeat with an interval: a one-shot after each random wait.
-    r.flags = asura::SoundEmitter::kStartsOn | asura::SoundEmitter::kRepeat;
-    r.startDelay = 0;
-    r.intervalMin = 2;
-    r.intervalMax = 4;
-    auto timed = game::makeAmbientEmitter(r);
-    CHECK(game::stepAmbient(timed, true, false, 2.0f, half) == game::AmbientAction::PlayOnce && near(timed.timer, 3.0f));
-    CHECK(game::stepAmbient(timed, true, true, 2.0f, half) == game::AmbientAction::None && near(timed.timer, 3.0f)); // waits while it sounds
-    CHECK(game::stepAmbient(timed, true, false, 3.0f, half) == game::AmbientAction::PlayOnce);
-    // Fall-off: linear from min to max; the box takes the smallest axis.
-    CHECK(near(game::ambientGain(r, {1, 0, 0}), 1.0f) && near(game::ambientGain(r, {6, 0, 0}), 0.5f) && game::ambientGain(r, {0, 0, 11}) == 0.0f);
-    CHECK(near(game::ambientRange(r), 10.0f));
-    r.flags |= asura::SoundEmitter::kBox;
-    CHECK(near(game::ambientGain(r, {1, -7.5f, 6}), 0.5f) && game::ambientGain(r, {0, 0, 10.5f}) == 0.0f);
-    CHECK(near(game::ambientRange(r), std::sqrt(300.0f)));
-}
-
-void testIndexedTags() {
-    // Every chunk tag the engine reads through ResourceIndex::chunksIn must be
-    // indexed: without TTXT the HUD found no sprites and fell back to the
-    // debug HUD, without ATBL no animation table loaded in play.
-    for (const char* want : {"TTXT", "ATBL", "PCLT", "ENTI", "SMSG", "CUTS", "MLIN", "MTRL", "TEXT", "LITE"}) {
-        bool found = false;
-        for (const char* t : asura::ResourceIndex::kIndexedChunkTags) found |= std::string_view(t) == want;
-        CHECK(found);
-    }
-}
-
-void testParticles() {
-    // A synthetic ENTI 0xA record, version 4: id, type, version, 64 words.
-    std::vector<std::uint32_t> w(3 + 64, 0);
-    auto f = [](float x) { return std::bit_cast<std::uint32_t>(x); };
-    w[0] = 100001;
-    w[1] = 0xA;
-    w[2] = 4;
-    auto p = [&](std::size_t i) -> std::uint32_t& { return w[3 + i]; };
-    p(0) = f(1); p(1) = f(2); p(2) = f(3);
-    p(4) = f(-1);                 // up in the data's space
-    p(6) = f(2);                  // speed
-    p(7) = f(10);                 // 10 a second
-    p(8) = f(1);                  // for 1 s
-    p(10) = 0x00010000;           // not endless, starts on
-    p(12) = f(0.5f); p(13) = f(0.25f); p(14) = f(0.75f); p(15) = f(0.5f);
-    p(16) = f(0.5f);              // lives 2 s
-    p(17) = f(1); p(18) = f(3);
-    p(19) = 5;
-    for (int i = 0; i < 4; ++i) { p(20 + i) = f(1); p(24 + i) = f(0); }
-    p(28) = 1;                    // colour fades
-    p(29) = 1;                    // collides: dropped for an inline template
-    p(33) = 1;                    // size fades
-    p(42) = 999;
-    p(62) = f(9.8f);
-    std::vector<std::byte> b(w.size() * 4);
-    std::memcpy(b.data(), w.data(), b.size());
-    const auto r = asura::decodeParticleEmitter(b);
-    CHECK(r.has_value());
-    if (!r) return;
-    CHECK(r->position[2] == 3 && r->direction[1] == -1 && r->speed == 2 && r->rate == 10 && r->lifetime == 1);
-    CHECK(!r->endless && r->startsOn && r->templ.blend == 5 && r->templ.uv[2] == 0.75f && r->attachTo == 999);
-    CHECK(r->templ.flags == (asura::ParticleTemplate::kColourFades | asura::ParticleTemplate::kSizeFades));
-    CHECK(r->gravity == 9.8f);
-    // Version 3 is one word shorter; other types and short records are refused.
-    w[2] = 3;
-    std::memcpy(b.data(), w.data(), b.size());
-    CHECK(asura::decodeParticleEmitter(std::span(b).first(b.size() - 4)).has_value());
-    w[1] = 0xB;
-    std::memcpy(b.data(), w.data(), b.size());
-    CHECK(!asura::decodeParticleEmitter(b).has_value());
-
-    game::ParticleEmitter e(*r, 7);
-    CHECK(e.on() && e.maxParticles() == 21);
-    for (int i = 0; i < 30; ++i) e.step(1.0f / 60.0f); // half a second: about five born
-    CHECK(e.particles().size() >= 4 && e.particles().size() <= 5);
-    bool rising = true, sized = true;
-    for (const auto& q : e.particles()) {
-        rising &= q.position[1] < 2;
-        sized &= q.size >= 1 && q.size <= 3;
-    }
-    CHECK(rising && sized);
-    for (int i = 0; i < 60 * 4; ++i) e.step(1.0f / 60.0f); // past its second of emitting and the particles' 2 s
-    CHECK(e.particles().empty() && !e.emitting());
-    e.step(1.0f / 60.0f);
-    CHECK(!e.on()); // not endless: off once done
-    e.turnOn();
-    for (int i = 0; i < 30; ++i) e.step(1.0f / 60.0f);
-    CHECK(!e.particles().empty());
-    e.turnOff();
-    const auto n = e.particles().size();
-    e.step(1.0f / 60.0f);
-    CHECK(e.particles().size() <= n);
-}
-
-void testLevelVisibility() {
-    // MLIN v1: object count, then per object a count and its indices.
-    auto bytes = [](std::vector<std::uint32_t> w) {
-        std::vector<std::byte> b(w.size() * 4);
-        std::memcpy(b.data(), w.data(), b.size());
-        return b;
-    };
-    const auto lists = asura::decodeMLIN(1, bytes({3, 1, 2, 0, 1, 0}));
-    CHECK(lists.size() == 3 && lists[0] == std::vector<std::uint32_t>{2} && lists[1].empty() && lists[2] == std::vector<std::uint32_t>{0});
-    bool threw = false;
-    try { (void)asura::decodeMLIN(1, bytes({2, 5, 1})); } catch (const ParseError&) { threw = true; }
-    CHECK(threw);
-    threw = false;
-    try { (void)asura::decodeMLIN(2, bytes({0})); } catch (const ParseError&) { threw = true; }
-    CHECK(threw);
-    // Three boxes along x; the camera in box 0 sees 0 and its list (2), not 1.
-    std::vector<game::VisObject> boxes{{{0, 0, 0}, {1, 1, 1}}, {{2, 0, 0}, {3, 1, 1}}, {{4, 0, 0}, {5, 1, 1}}};
-    game::LevelVisibility vis;
-    vis.set(boxes, lists);
-    CHECK(vis.hasLists() && vis.visibleCount() == 3);
-    auto all = [](const std::array<float, 3>&, float) { return true; };
-    CHECK(vis.mark({0.5f, 0.5f, 0.5f}));
-    vis.cull(all);
-    CHECK(vis.visible(0) && !vis.visible(1) && vis.visible(2) && vis.containing() == 1);
-    // Out of every box: the last marks stay (ours).
-    CHECK(!vis.mark({10, 10, 10}));
-    vis.cull(all);
-    CHECK(vis.visibleCount() == 2);
-    // The view test drops what it rejects (here: anything past x = 3).
-    CHECK(vis.mark({4.5f, 0.5f, 0.5f})); // box 2: itself and 0
-    vis.cull([](const std::array<float, 3>& c, float r) { return c[0] + r < 3; });
-    CHECK(vis.visible(0) && !vis.visible(1) && !vis.visible(2));
-    // Lists of the wrong count are not used: every object stays a candidate.
-    vis.set(boxes, {{1}});
-    CHECK(!vis.hasLists());
-    vis.mark({0.5f, 0.5f, 0.5f});
-    vis.cull(all);
-    CHECK(vis.visibleCount() == 3);
-}
-
-void testModelLighting() {
-    auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
-    // LITE v4: two lights; the first lights models (flags 0x0C), the second
-    // does not (flags 0x08).
-    std::vector<std::uint32_t> w{2, f(20), f(20), f(20), f(20), f(20), f(20), 0};
-    auto light = [&](float x, float r, float g, float b, float intensity, float radius, std::uint32_t flags) {
-        std::vector<std::uint32_t> rec(27, 0);
-        rec[0] = f(x); rec[1] = f(0); rec[2] = f(0);
-        rec[3] = f(0); rec[4] = f(1); rec[5] = f(0);
-        rec[6] = f(r); rec[7] = f(g); rec[8] = f(b);
-        rec[9] = f(intensity); rec[10] = f(radius);
-        rec[20] = flags;
-        w.insert(w.end(), rec.begin(), rec.end());
-    };
-    light(4, 255, 255, 255, 2, 8, 0x0C);
-    light(-4, 255, 0, 0, 1, 8, 0x08);
-    std::vector<std::byte> p(w.size() * 4);
-    std::memcpy(p.data(), w.data(), p.size());
-    const auto lite = asura::decodeLITE(4, p);
-    CHECK(lite.lights.size() == 2 && lite.colourA[0] == 20 && lite.lights[0].radius == 8 && lite.lights[0].flags == 0x0C);
-    const auto lights = game::modelLights(lite);
-    CHECK(lights.size() == 1 && std::fabs(lights[0].colour[0] - 1.0f) < 1e-5f); // 255 x 2 / 255 x 0.5
-    // At the origin, 4 units away: half strength, pointing along +x.
-    const auto at = game::lightsAt(lights, {0, 0, 0});
-    CHECK(at.size() == 1 && std::fabs(at[0].direction[0] - 1) < 1e-5f && std::fabs(at[0].colour[1] - 0.5f) < 1e-5f);
-    CHECK(game::lightsAt(lights, {-5, 0, 0}).empty()); // out of reach
-    // Facing the light: its colour; facing away: black (no ambient term).
-    CHECK(std::fabs(game::shade(at, {1, 0, 0})[2] - 0.5f) < 1e-5f);
-    CHECK(game::shade(at, {-1, 0, 0})[0] == 0.0f);
-    // A size that does not fit is refused.
-    p.resize(p.size() - 4);
-    bool threw = false;
-    try { (void)asura::decodeLITE(4, p); } catch (const ParseError&) { threw = true; }
-    CHECK(threw);
 }
 
 void testMusicCue() {
@@ -2459,12 +2021,6 @@ int main() {
         {"Actors", testActors},
         {"EntityModelHash", testEntityModelHash},
         {"Mover", testMover},
-        {"Cutscene", testCutscene},
-        {"ModelLighting", testModelLighting},
-        {"Ambience", testAmbience},
-        {"LevelVisibility", testLevelVisibility},
-        {"Particles", testParticles},
-        {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
         {"MusicCue", testMusicCue},

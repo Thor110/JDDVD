@@ -30,11 +30,6 @@ struct Texture {
     // what is behind, without writing depth. Drawn after every opaque
     // triangle, in the order queued: queue them back to front.
     bool alphaBlend = false;
-    // Added to what is behind, scaled by the texel's alpha (no depth
-    // write), drawn with the blended triangles: the original's blend mode 5
-    // (source alpha, one), used by beams (docs/CUTSCENES.md, event 9) and
-    // particles (docs/EFFECTS.md).
-    bool additive = false;
     // Clamp at the edges instead of tiling (sky box faces: wrapping
     // bilinear filtering bleeds the opposite edge into every seam).
     bool clampEdges = false;

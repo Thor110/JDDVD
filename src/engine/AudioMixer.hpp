@@ -29,12 +29,9 @@ public:
     // Decodes a WAV file held in memory; nullptr (with SDL_GetError set) on failure.
     static std::shared_ptr<const AudioClip> loadWav(std::span<const std::byte> data);
 
-    // Returns a voice handle, or -1. A handle is never reused, so one that
-    // has finished stays finished.
+    // Returns a voice handle, or -1.
     int play(std::shared_ptr<const AudioClip> clip, bool loop, float gain = 1.0f);
     void setGain(int voice, float gain);
-    void setPitch(int voice, float ratio); // playback speed, 1 = as recorded
-    [[nodiscard]] bool playing(int voice) const;
     void stop(int voice);
     void stopAll();
     void update(); // tops up looping voices; call once per frame
@@ -44,12 +41,8 @@ private:
         SDL_AudioStream* stream = nullptr;
         std::shared_ptr<const AudioClip> clip;
         bool loop = false;
-        int id = -1;
     };
-    Voice* find(int voice);
-    [[nodiscard]] const Voice* find(int voice) const;
     SDL_AudioDeviceID device_ = 0;
-    int nextId_ = 0;
     std::vector<Voice> voices_;
 };
 

@@ -1,6 +1,5 @@
 #include "engine/AudioMixer.hpp"
 
-#include <algorithm>
 #include <utility>
 
 namespace jddvd {
@@ -38,52 +37,30 @@ int AudioMixer::play(std::shared_ptr<const AudioClip> clip, bool loop, float gai
     SDL_SetAudioStreamGain(s, gain);
     SDL_PutAudioStreamData(s, clip->pcm.data(), static_cast<int>(clip->pcm.size()));
     if (!loop) SDL_FlushAudioStream(s);
-    const int id = nextId_;
-    nextId_ = nextId_ == 0x7FFFFFFF ? 0 : nextId_ + 1;
-    for (auto& v : voices_) {
-        if (!v.stream) {
-            v = {s, std::move(clip), loop, id};
-            return id;
+    for (std::size_t i = 0; i < voices_.size(); ++i) {
+        if (!voices_[i].stream) {
+            voices_[i] = {s, std::move(clip), loop};
+            return static_cast<int>(i);
         }
     }
-    voices_.push_back({s, std::move(clip), loop, id});
-    return id;
-}
-
-AudioMixer::Voice* AudioMixer::find(int voice) {
-    if (voice < 0) return nullptr;
-    for (auto& v : voices_)
-        if (v.stream && v.id == voice) return &v;
-    return nullptr;
-}
-
-const AudioMixer::Voice* AudioMixer::find(int voice) const {
-    if (voice < 0) return nullptr;
-    for (const auto& v : voices_)
-        if (v.stream && v.id == voice) return &v;
-    return nullptr;
+    voices_.push_back({s, std::move(clip), loop});
+    return static_cast<int>(voices_.size() - 1);
 }
 
 void AudioMixer::setGain(int voice, float gain) {
-    if (auto* v = find(voice)) SDL_SetAudioStreamGain(v->stream, gain);
+    if (voice >= 0 && static_cast<std::size_t>(voice) < voices_.size() && voices_[static_cast<std::size_t>(voice)].stream)
+        SDL_SetAudioStreamGain(voices_[static_cast<std::size_t>(voice)].stream, gain);
 }
-
-void AudioMixer::setPitch(int voice, float ratio) {
-    if (auto* v = find(voice)) SDL_SetAudioStreamFrequencyRatio(v->stream, std::clamp(ratio, 0.01f, 100.0f));
-}
-
-bool AudioMixer::playing(int voice) const { return find(voice) != nullptr; }
 
 void AudioMixer::stop(int voice) {
-    if (auto* v = find(voice)) {
-        SDL_DestroyAudioStream(v->stream);
-        *v = {};
-    }
+    if (voice < 0 || static_cast<std::size_t>(voice) >= voices_.size()) return;
+    auto& v = voices_[static_cast<std::size_t>(voice)];
+    if (v.stream) SDL_DestroyAudioStream(v.stream);
+    v = {};
 }
 
 void AudioMixer::stopAll() {
-    for (auto& v : voices_)
-        if (v.stream) SDL_DestroyAudioStream(v.stream);
+    for (std::size_t i = 0; i < voices_.size(); ++i) stop(static_cast<int>(i));
     voices_.clear();
 }
 
@@ -97,8 +74,7 @@ void AudioMixer::update() {
             if (queued >= 0 && static_cast<std::size_t>(queued) < v.clip->pcm.size())
                 SDL_PutAudioStreamData(v.stream, v.clip->pcm.data(), static_cast<int>(v.clip->pcm.size()));
         } else if (queued == 0 && SDL_GetAudioStreamAvailable(v.stream) == 0) {
-            SDL_DestroyAudioStream(v.stream);
-            v = {};
+            stop(static_cast<int>(i));
         }
     }
 }

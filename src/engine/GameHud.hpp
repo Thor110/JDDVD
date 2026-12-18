@@ -54,10 +54,6 @@ struct HudState {
     int currentSlot = 0;
     unsigned damageBits = 0; // new hits this frame: bit 0 left?, 1 right?, 2 front, 3 back
     std::string prompt;      // centre prompt (queue B)
-    // Which parts show (hud+0x194, docs/HUD.md section 2): set by the level
-    // script with message 0x800B to player 1, all on (-1) after a HUD reset.
-    // SP_00 starts with 7 (crosshair only) and adds the panels as it goes.
-    std::uint32_t elements = 0xFFFFFFFFu;
 };
 
 class GameHud {
@@ -66,7 +62,6 @@ public:
     bool load(SDL_Renderer* r, const asura::ResourceIndex& index);
     void unload();
     [[nodiscard]] bool loaded() const { return !sprites_.empty(); }
-    [[nodiscard]] std::size_t spriteCount() const { return sprites_.size(); }
     void setFont(const ui::UiFont* f) { font_ = f; }
     [[nodiscard]] const ui::UiFont* font() const { return font_; }
     // hudcolour (RGB) and hudalpha (0..255): the console variables.

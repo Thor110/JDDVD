@@ -249,9 +249,6 @@ public:
     // The entities' per-frame updates.
     void step(float dt);
     std::function<void(const ScriptMessage&)> other;
-    // Sees every list sent and every message delivered (a play log).
-    std::function<void(std::uint16_t list, std::uint32_t sender)> traceList;
-    std::function<void(const ScriptMessage&)> trace;
     // Is a volume's subject inside its box (data space)?
     std::function<bool(const asura::LogicRecord&)> volumeTest;
     // A PHON emitter switched on or off.
