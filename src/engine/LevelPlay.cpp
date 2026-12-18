@@ -3,6 +3,8 @@
 // themselves live in game/Actors (no SDL there, so they are unit tested).
 
 #include "engine/AssetBrowser.hpp"
+
+#include "core/Log.hpp"
 #include "frontend/UiFont.hpp"
 
 #include "core/FileSystem.hpp"
@@ -248,6 +250,62 @@ void AssetBrowser::moverMessage(std::uint32_t id, std::uint16_t type, bool relay
         break;
     default: break;
     }
+}
+
+// Movers are solid. The original moves the door's own collision with it
+// (scene node flag 0x400); ours pushes a body out of the mover's box, as it
+// stands now, along the shallower of x and z.
+void AssetBrowser::pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const {
+    for (const auto& d : movers_) {
+        if (!d.mover) continue;
+        std::array<float, 3> lo, hi;
+        for (std::size_t i = 0; i < 3; ++i) { lo[i] = d.lo[i] + d.path[i] * d.open; hi[i] = d.hi[i] + d.path[i] * d.open; }
+        if (feet[1] + height <= lo[1] || feet[1] >= hi[1] - 0.3f) continue; // above it (standing on a lift) or below
+        const float px = std::min(feet[0] + radius - lo[0], hi[0] - (feet[0] - radius));
+        const float pz = std::min(feet[2] + radius - lo[2], hi[2] - (feet[2] - radius));
+        if (px <= 0 || pz <= 0) continue;
+        if (px < pz) feet[0] += (feet[0] - (lo[0] + hi[0]) * 0.5f) < 0 ? -px : px;
+        else feet[2] += (feet[2] - (lo[2] + hi[2]) * 0.5f) < 0 ? -pz : pz;
+    }
+}
+
+AssetBrowser::UseHit AssetBrowser::useRay() const {
+    constexpr float kReach = 2.0f; // 0x5EFE50
+    const auto eye = player_.eye();
+    const game::Vec3 dir{std::sin(camYaw_) * std::cos(camPitch_), std::sin(camPitch_), std::cos(camYaw_) * std::cos(camPitch_)};
+    UseHit best;
+    const auto h = game::hitscan(actors_, walkWorld_, eye, dir, kReach);
+    float bestD = h.actor || h.level ? h.distance : kReach;
+    if (h.actor) best = {UseHit::Kind::Actor, h.index};
+    for (std::size_t m = 0; m < movers_.size(); ++m) {
+        const auto& d = movers_[m];
+        if (!d.mover) continue;
+        float t0 = 0, t1 = bestD;
+        bool ok = true;
+        for (std::size_t i = 0; i < 3 && ok; ++i) {
+            const float lo = d.lo[i] + d.path[i] * d.open, hi = d.hi[i] + d.path[i] * d.open;
+            if (std::fabs(dir[i]) < 1e-6f) { ok = eye[i] >= lo && eye[i] <= hi; continue; }
+            float a = (lo - eye[i]) / dir[i], b = (hi - eye[i]) / dir[i];
+            if (a > b) std::swap(a, b);
+            t0 = std::max(t0, a);
+            t1 = std::min(t1, b);
+            ok = t0 <= t1;
+        }
+        if (ok && t0 < bestD) { bestD = t0; best = {UseHit::Kind::Mover, m}; }
+    }
+    return best;
+}
+
+// The prompt index an object shows (its "use kind"). The getters are not in
+// the export: doors 5 open / 6 close / 12 "Door Locked" and 7 arrest for a
+// perp who gave up are our reading of the table and the strings.
+int AssetBrowser::useKind(const UseHit& h) const {
+    if (h.kind == UseHit::Kind::Mover) {
+        const auto& d = movers_[h.index];
+        return (d.flags & 1) ? 12 : (d.flags & 2) ? 6 : 5;
+    }
+    if (h.kind == UseHit::Kind::Actor) return actors_[h.index].state == game::Actor::State::Surrender ? 7 : 0;
+    return 0;
 }
 
 void AssetBrowser::updateMovers(float dt) {
@@ -678,8 +736,8 @@ void AssetBrowser::respawnPlayer() {
     walk_ = false;
     toggleWalk();
     gamePlayer_ = {}; // back to fists: what you carried is lost
-    gameMessage_ = "Back on duty";
-    gameMessageTime_ = 2;
+    gameMessage_.clear();
+    gameMessageTime_ = 0;
 }
 
 void AssetBrowser::gameAction(frontend::Bind slot) {
@@ -691,28 +749,23 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
     }
     game::Events ev;
     if (slot == Bind::Challenge) {
-        rules_.challenge(actors_, walkWorld_, player_.eye(), ev);
-        gameMessage_ = ev.surrendered.empty() ? "Freeze! Judge!" : std::format("Freeze! Judge! ({} gave up)", ev.surrendered.size());
-        gameMessageTime_ = 2;
+        rules_.challenge(actors_, walkWorld_, player_.eye(), ev); // the original speaks it: no text
     } else if (slot == Bind::Action) {
-        const auto had = gamePlayer_.weapon;
-        const auto what = rules_.collect(pickups_, gamePlayer_, player_.position);
-        if (what != game::Rules::Offer::Nothing) {
-            gameMessage_ = what == game::Rules::Offer::Ammo ? std::format("{} ammo", game::weaponName(gamePlayer_.weapon))
-                                                            : std::string(game::weaponName(gamePlayer_.weapon));
-            if (what == game::Rules::Offer::Swap) gameMessage_ += std::format(" (left the {})", game::weaponName(had));
-            gameMessageTime_ = 2;
-        } else if (rules_.arrest(actors_, gamePlayer_, player_.position, ev)) {
-            gameMessage_ = std::format("Arrested: {}", actors_[ev.arrested.front()].templateName);
-            gameMessageTime_ = 2;
+        if (rules_.collect(pickups_, gamePlayer_, player_.position) != game::Rules::Offer::Nothing) {
+        } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Mover) {
+            // The door's use (0x4B51F0): close if open, else open; a locked
+            // one only records the try and plays its "denied" sound.
+            const auto& d = movers_[hit.index];
+            log::info("use: mover {} ({})", d.id, (d.flags & 2) ? "close" : "open");
+            moverMessage(d.id, (d.flags & 2) ? 4 : 3, false);
+        } else if (hit.kind == UseHit::Kind::Actor) {
+            (void)rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
         }
     } else if (slot == Bind::Reload) {
         rules_.reload(gamePlayer_);
     } else if (slot == Bind::Weapon1 || slot == Bind::Weapon2) {
         gamePlayer_.switchTo(slot == Bind::Weapon1 ? 0 : 1);
         gamePlayer_.reloadTimer = 0;
-        gameMessage_ = std::format("Weapon slot {}: {}", slot == Bind::Weapon1 ? 'A' : 'B', game::weaponName(gamePlayer_.weapon));
-        gameMessageTime_ = 1.5f;
     } else if (slot == Bind::DropWeapon && gamePlayer_.weapon != game::Weapon::None) {
         gamePlayer_.store();
         auto& s = gamePlayer_.slots[static_cast<std::size_t>(gamePlayer_.current)];
@@ -741,6 +794,8 @@ void AssetBrowser::stepGame(float dt) {
         }
     }
     const auto stepEv = rules_.step(actors_, gamePlayer_, walkWorld_, player_.position, player_.eye(), dt);
+    for (auto& a : actors_)
+        if (a.alive()) pushOutOfMovers(a.position, a.radius, a.height);
     // Our "Punch!", "Perp down" and "Civilian casualty!" texts are gone:
     // nothing in the original was found to show them.
     (void)stepEv;
@@ -752,6 +807,13 @@ void AssetBrowser::stepGame(float dt) {
             actorDropped_[i] = true;
             rules_.dropWeapon(actors_[i], pickups_);
         }
+    // The use prompt, every 0.1 s (0x4AE100); the table at 0x5F10E4 (report
+    // dc715c23) gives each index its string.
+    useTimer_ -= dt;
+    if (useTimer_ <= 0) {
+        useTimer_ = 0.1f;
+        usePrompt_ = gamePlayer_.dead() ? 0 : useKind(useRay());
+    }
     // The game's own prompts (string table 0x26A and 0x360).
     gamePrompt_.clear();
     if (!gamePlayer_.dead()) switch (rules_.offer(pickups_, gamePlayer_, player_.position)) {
@@ -759,6 +821,20 @@ void AssetBrowser::stepGame(float dt) {
         case game::Rules::Offer::Take:
         case game::Rules::Offer::Swap: gamePrompt_ = "Press action to swap weapon"; break;
         case game::Rules::Offer::Nothing: break;
+    }
+    // The ray's prompt wins over the pickup's, as the original's ray pass runs
+    // after its pickup pass. Strings 0x222.. as the table names them.
+    switch (usePrompt_) {
+    case 1: gamePrompt_ = "Press action to use"; break;
+    case 2: gamePrompt_ = "Press action to speak"; break;
+    case 3: gamePrompt_ = "Press action to follow"; break;
+    case 4: gamePrompt_ = "Press action to stay"; break;
+    case 5: gamePrompt_ = "Press action to open"; break;
+    case 6: gamePrompt_ = "Press action to close"; break;
+    case 7: gamePrompt_ = "Press action to arrest"; break;
+    case 8: gamePrompt_ = "Press action to get medical attention"; break;
+    case 12: gamePrompt_ = "Door Locked"; break;
+    default: break;
     }
     if (!wasDead && gamePlayer_.dead()) {
         gameMessage_ = "You are dead. Jump or Fire to return to duty.";

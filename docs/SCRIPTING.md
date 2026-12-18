@@ -410,9 +410,12 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   fills when closed: our reading).
 * Sounds: 0-2 open start, loop, stop; 3-5 close start, loop, stop; 6 lock,
   7 unlock, 8 denied; 3D, range 30. The loops are not played yet.
-* Not yet: the door as moving collision; portals (a closed door hiding the
-  rooms behind it); the "use" toggle 0x4B51F0 (4 if open, else 3), whose
-  caller is not in the export.
+* Solid: the original moves the door's own collision; ours pushes bodies out
+  of the door's box as it stands.
+* The player opens and closes doors with Action (section 8).
+* Not yet: portals (a closed door hiding the rooms behind it); whether every
+  door is usable (the use method acts only when bit 0 of a wrapper word is
+  set; the object-flags block may clear it for some doors: unverified).
 
 ## 6. Characters (ENTI 0x8001), handler 0x4D0830
 
@@ -437,3 +440,23 @@ objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
 0x3D7, "Objectives Updated" 0x252, then the objective's text). 0x800B
 (HUD parts), 0x8011 (HUD text {type, string, table}), 0x8014 (push) and
 0x803D go on to the controller. None is acted on yet.
+
+## 8. Use / Action (0x4AE100, 0x4AB6F0, 0x4E1360)
+
+* Every 0.1 s the controller casts a ray 2.0 units long (0x5EFE50) from the
+  eye along the view; the first entity it meets gives the prompt: its "use
+  kind", an index into the string-id table at 0x5F10E4 (report dc715c23):
+  1 0x222 use, 2 speak, 3 follow, 4 stay, 5 open, 6 close, 7 arrest,
+  8 medical attention, 9 0x22A press and hold, 10 0x237 swap secondary
+  weapon, 11 0x26A swap weapon, 12 0x28C "Door Locked", 13 and 14 0x229.
+* Filters: 8 hidden at full health, 7 hidden when arrests are off for the
+  game type; the prompt clears when the ray meets nothing.
+* Action (press, or held for 9-11) sends 0x803A to what the same ray meets,
+  prompt or not; the object's use method runs. Doors: 0x4B51F0, close if
+  open, else open (locked: the denied sound).
+* Ours until the getters (vtable slot 7) are read from the next report:
+  doors give 5 / 6 / 12 by state, a perp who gave up gives 7; nothing else
+  gives a prompt. NPC "speak", "follow"/"stay" (order 0xE, Dredd's voice
+  events 6 and 7 via 0x805E) and medics (order 0x11) are not done.
+* Our pickup prompt still comes from nearness (the original's needs both
+  slots full and the radius at 0x61572C, which the next report reads).

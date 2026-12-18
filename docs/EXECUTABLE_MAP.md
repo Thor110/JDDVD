@@ -128,7 +128,8 @@ Piercing", 0x36E..0x369). It also has the rules the player sees:
   have Weapon 1, Weapon 2, Prev/Next ammo type, Melee and Drop weapon.
 - "Press action to swap weapon" (0x26A) and "Press action to get ammo"
   (0x360): guns are picked up with the action key, not by walking over them.
-  0x26A is shown by `FUN_00535ce0` in single player (game type 0).
+  The 0x26A in `FUN_00535ce0` is an NPC speech id, not this string; the
+  prompt comes through index 11 of the use-prompt table (docs/SCRIPTING.md section 8).
 - "Grab the Lawgiver in front of the range" (training, 0x260): the Lawgiver
   is a pickup placed in the level, so the player starts without it.
 - Medi-paks: "allow you to automatically recharge your health bar to full

@@ -308,6 +308,12 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
         return false;
     };
     script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}); };
+    script_.traceList = [this](std::uint16_t list, std::uint32_t sender) { log::info("script {:.2f}s: list {} sent by {}", static_cast<double>(walkTicks_) / 60.0, list, sender); };
+    script_.trace = [this](const game::ScriptMessage& m) {
+        std::string hex;
+        for (const auto b : m.payload) hex += std::format(" {:02X}", static_cast<unsigned>(b));
+        log::info("script {:.2f}s:   msg 0x{:X} -> {}{}", static_cast<double>(walkTicks_) / 60.0, m.type, m.target, hex);
+    };
     for (const auto& e : entities_)
         if (e.placed && std::find(entityTypes_.begin(), entityTypes_.end(), e.type) == entityTypes_.end()) entityTypes_.push_back(e.type);
     std::sort(entityTypes_.begin(), entityTypes_.end());
@@ -839,6 +845,7 @@ void AssetBrowser::updateFlyCamera() {
         walkAccum_ += dt;
         for (int n = 0; walkAccum_ >= kStep && n < 8; ++n) {
             player_.step(walkWorld_, walkInput_, static_cast<float>(kStep));
+            pushOutOfMovers(player_.position, player_.params.radius, player_.height());
             stepGame(static_cast<float>(kStep));
             updateMovers(static_cast<float>(kStep));
             walkAccum_ -= kStep;

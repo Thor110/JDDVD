@@ -2072,6 +2072,34 @@ void executableReport(const stdfs::path& root) {
     }
     print("\n");
 
+    // The use system (docs/SCRIPTING.md section 8): the pickup prompt radius,
+    // the use and use-kind methods (slots 6 and 7) of the mover, NPC and
+    // placed-object vtables with their first code bytes, and the NPC reply
+    // functions whose pushed speech ids the decompiler dropped.
+    {
+        const auto off = fileOffset(0x61572C);
+        if (off != std::size_t(-1) && off + 4 <= b.size()) {
+            const auto v = pe::u32(b, off);
+            float fv; std::memcpy(&fv, &v, 4);
+            print(std::format("pickup prompt radius 0x61572C = {:g}f (0x{:08X})\n", fv, v));
+        }
+        auto code = [&](std::uint32_t va, std::size_t n) {
+            const auto o = fileOffset(va);
+            std::string hex;
+            for (std::size_t i = 0; o != std::size_t(-1) && i < n && o + i < b.size(); ++i) hex += std::format("{}{:02X}", i % 32 ? " " : "\n      ", static_cast<unsigned>(b[o + i]));
+            return hex;
+        };
+        for (std::uint32_t vt : {0x5EF380u, 0x5F0398u, 0x5EF5BCu, 0x5EF240u, 0x5EF400u, 0x5EF524u, 0x5EF640u, 0x5F08D4u}) {
+            const auto o = fileOffset(vt);
+            if (o == std::size_t(-1) || o + 40 > b.size()) continue;
+            std::string row = std::format("vtable 0x{:08X}:", vt);
+            for (std::size_t k = 0; k < 10; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+            print(row + "\n");
+            for (std::size_t k : {6u, 7u}) print(std::format("    slot {} code:{}\n", k, code(pe::u32(b, o + k * 4), 128)));
+        }
+        print(std::format("NPC reply functions 0x535930..0x535F40:{}\n", code(0x535930, 0x535F40 - 0x535930)));
+    }
+
     // The music track table: pointers to "action\\*.wav" / "tension\\*.wav"
     // names. The level code plays a track by number (FUN_004271e0), so the
     // number is the index in this table. Every run of such pointers is shown.
@@ -2911,6 +2939,69 @@ void levelScriptReport(const stdfs::path& root) {
 // and name. Then, for the first two story levels, every stored list with
 // its messages and their targets' types: what the doors, characters and
 // player are told.
+// SP_00 and SP_01 in full: every logic record with its lists, who sends
+// each stored list (logic records, relays, placed objects' event tables),
+// and which volumes a body standing at each door and each character would
+// be inside.
+void levelScriptDump(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        const auto lower = fs::toLower(file);
+        if (lower != "sp_00.pc" && lower != "sp_01.pc") return;
+        std::vector<asura::LogicRecord> logic;
+        std::vector<asura::Entity> placed;
+        std::map<std::uint16_t, std::vector<std::string>> senders;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI") continue;
+            try {
+                auto e = asura::decodeENTI(c.payload);
+                for (const auto& [ev, list] : e.events) senders[list].push_back(std::format("0x{:X} {} event {}", e.type, e.id, ev));
+                if (auto L = asura::decodeLogic(c.payload)) logic.push_back(*L);
+                else if (e.placed) placed.push_back(std::move(e));
+            } catch (const std::exception&) {}
+        }
+        static const char* kSlot[5] = {"A enable", "B disable", "C trigger", "D reset", "E trigger2"};
+        print(std::format("  {}: {} logic records\n", file, logic.size()));
+        for (const auto& L : logic) {
+            std::string row = std::format("    0x{:X} {} {}", L.type, L.id, L.enabled ? "on " : "off");
+            if (L.type == 1) row += std::format(" timer {:g}s", L.duration);
+            if (L.type == 0xD) row += std::format(" counter {}", L.initial);
+            if (L.type == 0x14)
+                row += std::format(" box x {:.2f}..{:.2f} y {:.2f}..{:.2f} z {:.2f}..{:.2f} who 0x{:X} flags 0x{:X} entity {}", L.box[0], L.box[1], L.box[2],
+                                   L.box[3], L.box[4], L.box[5], L.who, L.volumeFlags, L.volumeEntity);
+            if (L.type == 0x1C) row += std::format(" value {} text \"{}\"", L.value, L.text);
+            for (std::size_t i = 0; i < 5; ++i)
+                if (L.lists[i] != 0xFFFF) {
+                    row += std::format(" {}={}", kSlot[i], L.lists[i]);
+                    senders[L.lists[i]].push_back(std::format("0x{:X} {} {}", L.type, L.id, kSlot[i]));
+                }
+            for (const auto& r : L.relay) {
+                row += std::format(" relay {}{}", r.list, r.enabled ? "" : "(off)");
+                senders[r.list].push_back(std::format("0x{:X} {} relay", L.type, L.id));
+            }
+            print(row + "\n");
+        }
+        print("    who sends each list:\n");
+        for (const auto& [list, who] : senders) {
+            std::string row = std::format("      list {}:", list);
+            for (const auto& w : who) row += " [" + w + "]";
+            print(row + "\n");
+        }
+        print("    volumes around doors and characters (data space, 1.5 units of slack):\n");
+        for (const auto& e : placed) {
+            if (e.type != 0x13 && e.type != 0x8001) continue;
+            std::string row = std::format("      0x{:X} {} {} at ({:.2f} {:.2f} {:.2f}):", e.type, e.id, e.name, e.position[0], e.position[1], e.position[2]);
+            for (const auto& L : logic) {
+                if (L.type != 0x14) continue;
+                bool in = true;
+                for (std::size_t i = 0; i < 3; ++i) in &= e.position[i] >= L.box[i * 2] - 1.5f && e.position[i] <= L.box[i * 2 + 1] + 1.5f;
+                if (in) row += std::format(" {}{}", L.id, L.enabled ? "" : "(off)");
+            }
+            print(row + "\n");
+        }
+    });
+}
+
 void scriptRunReport(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
@@ -3374,6 +3465,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
     guarded("hud files: chunks and sprite atlases of graphics/HUD", [&] { hudFileReport(root); });
     guarded("level script: logic records decoded, what starts each level", [&] { levelScriptReport(root); });
+    guarded("level script dump: SP_00 and SP_01 records, list senders, volumes at doors and characters", [&] { levelScriptDump(root); });
     guarded("script run: our level script for 5 s per story level; SP_00 and SP_01 lists with targets", [&] { scriptRunReport(root); });
     guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });

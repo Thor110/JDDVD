@@ -13,8 +13,8 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data turned to y-up | Lighting (LITE) and lightmaps |
-| Level collision | done | Static triangles | Doors and lifts added as moving collision |
-| Doors and lifts (ENTI 0x13) | partial | The original's record (nine sounds, linked movers, portals), messages 3/4/0xB/0xC, linked movers, linear travel time, held open by characters, events 5-8 (docs/SCRIPTING.md section 5); no more opening on approach (that was ours) | Make them solid; portals; loop sounds; the use toggle; why the user saw no doors: report 66baf205 shows the records, rotations and meshes are right; suspect the texture's alpha (an unused, all-clear channel made the whole door a cut-out: now treated as solid), the report's "placed meshes" section checks it |
+| Level collision | done | Static triangles; doors and lifts push bodies out of their boxes (ours) | Lifts carrying the player |
+| Doors and lifts (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
 | Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | missing | They are cutscene data (camera, actors, events), not level triggers | Decode; play cutscenes in the engine |
 | Stored messages (SMSG) | partial | Two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene triggers (type 3) and events (CTEV 1001) |

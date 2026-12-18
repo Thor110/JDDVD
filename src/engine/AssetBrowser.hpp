@@ -290,6 +290,17 @@ private:
     };
     std::unordered_map<std::uint32_t, std::size_t> moverById_;
     void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
+    void pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const;
+    // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye
+    // along the view; the first entity it meets.
+    struct UseHit {
+        enum class Kind { Nothing, Mover, Actor } kind = Kind::Nothing;
+        std::size_t index = 0;
+    };
+    [[nodiscard]] UseHit useRay() const;
+    [[nodiscard]] int useKind(const UseHit& h) const;
+    int usePrompt_ = 0;      // the prompt index (0x5F10E4 table), 0 = none
+    float useTimer_ = 0;     // the ray runs every 0.1 s
     void moverEvent(const MoverDraw& d, std::uint16_t event);
     void actorMessage(std::uint32_t id, const asura::StoredMessage& m);
     void playerMessage(const asura::StoredMessage& m);

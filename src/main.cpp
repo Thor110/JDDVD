@@ -5,6 +5,7 @@
 #include "formats/image/Image.hpp"
 #include "install/Installer.hpp"
 
+#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_main.h>
 
 #include <cstdio>
@@ -88,6 +89,12 @@ int main(int argc, char* argv[]) {
         else if (arg == "--verbose") jddvd::log::setMinLevel(jddvd::log::Level::Debug);
         else if (arg == "--help" || arg == "-h") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown argument: %s\n", arg.c_str()); usage(); return 2; }
+    }
+
+    // A play log beside the profiles: what the level scripts did, for reports.
+    if (char* pref = SDL_GetPrefPath("jddvd", "JDDVD")) {
+        jddvd::log::setFile(std::filesystem::path(reinterpret_cast<const char8_t*>(pref)) / "jddvd.log");
+        SDL_free(pref);
     }
 
     if (installPath) return runInstall(*installPath);
