@@ -15,6 +15,7 @@
 // (the same direction).
 
 #include "formats/asura/Cutscene.hpp"
+#include "game/Skinning.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -31,6 +32,9 @@ struct CutscenePose {
 // Rotation whose forward (+z) is `forward`, with +y as up.
 [[nodiscard]] asura::Quat lookRotation(const asura::Vec3& forward);
 [[nodiscard]] asura::Quat slerp(const asura::Quat& a, asura::Quat b, float u);
+// Pose a blended toward pose b by w (0..1): positions lerped, rotations
+// slerped, bone by bone (for clip switches with a blend time).
+[[nodiscard]] Pose blendPose(const Pose& a, const Pose& b, float w);
 [[nodiscard]] asura::Vec3 forwardOf(const asura::Quat& q);
 
 class CutscenePlayer {
@@ -42,6 +46,11 @@ public:
         std::int32_t clip = -1;   // index into the cutscene's animation tables
         bool loopClip = false;
         float clipStart = 0;      // cutscene time the clip started
+        // The clip before the last switch, blended out over `blend` seconds
+        // from clipStart (the event's blend time; -1 clip: none).
+        std::int32_t prevClip = -1;
+        bool prevLoop = false;
+        float prevStart = 0, blend = 0;
         std::size_t track = 0;    // current track
         bool posed = false;       // has tracks
     };

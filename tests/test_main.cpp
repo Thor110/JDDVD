@@ -1830,6 +1830,18 @@ void testCutscene() {
     CHECK(p.step(2.0f).empty());
     const auto fired = p.step(1.0f);
     CHECK(fired.size() == 1 && !p.actors()[1].loopClip && p.actors()[1].clipStart == 2.5f);
+    // The clip before is kept to blend out over the event's 0.2 s.
+    CHECK(p.actors()[1].prevClip == 0 && p.actors()[1].prevLoop && std::fabs(p.actors()[1].blend - 0.2f) < 1e-6f);
+    {
+        game::Pose a, b;
+        a.rot = {{0, 0, 0, 1}};
+        a.pos = {{0, 0, 0}};
+        b.rot = {{0, 0.7071068f, 0, 0.7071068f}}; // 90 degrees about y
+        b.pos = {{2, 0, 0}};
+        const auto half = game::blendPose(a, b, 0.5f);
+        CHECK(std::fabs(half.pos[0][0] - 1) < 1e-5f && std::fabs(half.rot[0][1] - std::sin(0.3926991f)) < 1e-4f);
+        CHECK(game::blendPose(a, b, 1.0f).pos[0][0] == 2.0f);
+    }
     CHECK(p.step(0.5f).empty());
     (void)p.step(1.0f); // 4.5 s: wrapped to 0.5 s
     CHECK(p.playing() && std::fabs(p.time() - 0.5f) < 1e-4f && p.actors()[1].loopClip);

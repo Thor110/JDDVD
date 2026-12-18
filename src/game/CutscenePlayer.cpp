@@ -173,6 +173,15 @@ void CutscenePlayer::poseActors() {
     }
 }
 
+Pose blendPose(const Pose& a, const Pose& b, float w) {
+    Pose out = b;
+    w = std::clamp(w, 0.0f, 1.0f);
+    for (std::size_t i = 0; i < out.rot.size() && i < a.rot.size(); ++i) out.rot[i] = slerp(a.rot[i], b.rot[i], w);
+    for (std::size_t i = 0; i < out.pos.size() && i < a.pos.size(); ++i)
+        for (std::size_t k = 0; k < 3; ++k) out.pos[i][k] = a.pos[i][k] + (b.pos[i][k] - a.pos[i][k]) * w;
+    return out;
+}
+
 std::vector<const asura::CutsceneEvent*> CutscenePlayer::step(float dt) {
     std::vector<const asura::CutsceneEvent*> out;
     if (!playing_) return out;
@@ -211,6 +220,10 @@ std::vector<const asura::CutsceneEvent*> CutscenePlayer::step(float dt) {
         if (ev.type == 0 || ev.type == 3) {
             for (std::size_t i = 0; i < actors_.size(); ++i)
                 if (&s_->actors[i] == s_->actor(ev.actor)) {
+                    actors_[i].prevClip = actors_[i].clip;
+                    actors_[i].prevLoop = actors_[i].loopClip;
+                    actors_[i].prevStart = actors_[i].clipStart;
+                    actors_[i].blend = std::max(0.0f, ev.blend);
                     actors_[i].clip = ev.animIndex;
                     actors_[i].loopClip = (ev.animFlags & 1) != 0;
                     actors_[i].clipStart = ev.time;

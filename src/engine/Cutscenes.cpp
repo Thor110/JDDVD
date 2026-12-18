@@ -235,13 +235,27 @@ void AssetBrowser::updateCutsceneGeometry() {
         }
         const auto& st = p.actors()[m.actor];
         const auto& s = cutscenes_[m.scene];
-        int clip = -1;
-        if (st.clip >= 0 && static_cast<std::size_t>(st.clip) < s.animNames.size()) clip = cutsceneClip(mesh, s.animNames[static_cast<std::size_t>(st.clip)]);
+        auto clipOf = [&](std::int32_t index) {
+            return index >= 0 && static_cast<std::size_t>(index) < s.animNames.size() ? cutsceneClip(mesh, s.animNames[static_cast<std::size_t>(index)]) : -1;
+        };
+        const int clip = clipOf(st.clip);
+        // The clip's pose; just after a switch, blended from the clip before
+        // over the event's blend time (0.2 s for the menu's judges).
+        auto posed = [&]() -> game::Pose {
+            auto pose = game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip);
+            const float into = p.time() - st.clipStart;
+            if (st.blend > 0 && into < st.blend) {
+                if (const int prev = clipOf(st.prevClip); prev >= 0) {
+                    const auto from = game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(prev)], p.time() - st.prevStart, st.prevLoop);
+                    pose = game::blendPose(from, pose, into / st.blend);
+                }
+            }
+            return pose;
+        };
         if (mesh.multiPart) {
             // Part i at bone i (0x4726D0): each part's vertices are about its
             // bone, so they take the bone's model-space rotation and position.
-            const auto pose = clip >= 0 ? game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip)
-                                        : mesh.bind;
+            const auto pose = clip >= 0 ? posed() : mesh.bind;
             skinned.resize(mesh.verts.size());
             normals.resize(mesh.verts.size());
             for (std::size_t k = 0; k < mesh.verts.size(); ++k) {
@@ -257,8 +271,7 @@ void AssetBrowser::updateCutsceneGeometry() {
             }
         } else {
             if (clip >= 0) {
-                const auto pose = game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip);
-                game::skin(mesh.verts, mesh.bind, pose, skinned);
+                game::skin(mesh.verts, mesh.bind, posed(), skinned);
             } else {
                 skinned.resize(mesh.verts.size());
                 for (std::size_t k = 0; k < mesh.verts.size(); ++k) skinned[k] = mesh.verts[k].pos;

@@ -309,7 +309,9 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
 * Tracks, holds, Catmull-Rom and linear segments, key slerp, look along the
   path, track-to-track blends, the clock, the length (flag bit 0), looping
   (bit 1) and events firing once are as sections 4, 6 and 7. Event types 0
-  and 3 switch the actor's clip; type 2 sets the camera's field of view;
+  and 3 switch the actor's clip, blending from the clip before over the
+  event's blend time (bone by bone: positions lerped, rotations slerped;
+  the blend's shape is ours); type 2 sets the camera's field of view;
   type 4 sends that stored list (sender 999, **inferred**). The others are
   not acted on.
 * Model actors use the character model named in the cutscene (else the stem
