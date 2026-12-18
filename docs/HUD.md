@@ -539,7 +539,9 @@ No direct caller was found. It is drawn while hud+0x164 > 0:
   pulse, and the red text (fixed colours with full alpha). It is also set by `FUN_004af490`
   [FPU value].
 * **hudcolour**: the tint of panels, bars, crosshair and text.
-* **hud+0x194 element flags**, set by script message 0x800B (section 2). Scripts use it to hide
+* **hud+0x194 element flags**, set by script message 0x800B (section 2); applied in
+  `GameHud.cpp` since round 41 (SP_00 starts with 7, the crosshair only). The spinning reload
+  ring has no bit of its own in our notes; it follows the latch's (0x100). Scripts use it to hide
   parts during scripted scenes. No cutscene test exists in the HUD code itself. The HUD draw is
   reached only through the player render (`FUN_004ac4b0`).
 * **Pass split**: bit 0 means 3D model only.

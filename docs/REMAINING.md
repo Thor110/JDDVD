@@ -66,7 +66,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
-| HUD | partial | The original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
+| HUD | partial | Parts shown or hidden by the level script (message 0x800B, hud+0x194); the original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
 | Cutscenes (CUTS) | partial | See "Cutscene tracks" above | Camera takeover in levels, speech, skipping |

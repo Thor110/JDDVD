@@ -1028,6 +1028,35 @@ void beamReport(const stdfs::path& root) {
     index.build(root);
     const auto* tex = index.find("specialfx\\beams.bmp");
     print(std::format("specialfx\\beams.bmp: {}\n", tex ? std::format("{} in {}", tex->name, tex->container.filename().string()) : std::string("not found")));
+    // The average colour of each quarter (the pool's texture modes 0..3), to
+    // tell which one the menu's blue-white column uses.
+    auto quarters = [&](const asura::ResourceEntry* e, const char* what) {
+        if (!e) return;
+        auto data = asura::ResourceIndex::readData(*e);
+        if (!data) return;
+        try {
+            const auto img = image::decodeAuto(*data);
+            const int w = static_cast<int>(img.width), h = static_cast<int>(img.height);
+            static const char* kName[4] = {"top left (mode 0 / other)", "top right (mode 1)", "bottom left (mode 2)", "bottom right (mode 3)"};
+            print(std::format("{} {}x{}:\n", what, w, h));
+            for (int q = 0; q < 4; ++q) {
+                const int x0 = (q & 1) ? w / 2 : 0, y0 = (q & 2) ? h / 2 : 0;
+                double sum[4] = {0, 0, 0, 0}, weighted[3] = {0, 0, 0};
+                for (int y = y0; y < y0 + h / 2; ++y)
+                    for (int x = x0; x < x0 + w / 2; ++x) {
+                        const auto* px = &img.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4];
+                        for (int c = 0; c < 4; ++c) sum[c] += px[c];
+                        for (int c = 0; c < 3; ++c) weighted[c] += px[c] * px[3] / 255.0;
+                    }
+                const double n = std::max(1.0, static_cast<double>(w / 2) * (h / 2));
+                print(std::format("  {}: average r {:.0f} g {:.0f} b {:.0f} a {:.0f}; times alpha r {:.0f} g {:.0f} b {:.0f}\n", kName[q], sum[0] / n, sum[1] / n,
+                                  sum[2] / n, sum[3] / n, weighted[0] / n, weighted[1] / n, weighted[2] / n));
+            }
+        } catch (const std::exception& ex) {
+            print(std::format("{}: {}\n", what, ex.what()));
+        }
+    };
+    quarters(tex, "beams.bmp");
     std::set<stdfs::path> levels;
     for (const auto& c : index.chunks())
         if (c.chunkTag == "CUTS") levels.insert(c.container);

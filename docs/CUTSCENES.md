@@ -363,7 +363,10 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
   and a block of parameters: width at full life and at the end, a speed
   for each end along the beam, a fade rate, a texture quarter (1 top
   right, 2 bottom left, 3 bottom right, else top left of
-  specialfx\beams.bmp), and two colours (the start's and the end's), each
+  specialfx\beams.bmp; the event stores it as a float, 1.0 by default in
+  its constructor 0x4679D0, so we take its whole part: inferred, after the
+  raw bits drew SP_Menu's column red where the original's is blue or white;
+  the report lists each quarter's average colour), and two colours (the start's and the end's), each
   at full life and at the end. Each frame (0x41DE10) life falls by rate x
   frame time from 1, the widths and colours are blended by life, the ends
   move, and a beam at life 0 is removed. Drawing (0x480720, set up by

@@ -218,6 +218,7 @@ private:
     std::vector<asura::Entity> entities_;
     GameHud hud_;            // the original's HUD (docs/HUD.md)
     Uint64 hudTicks_ = 0;
+    std::uint32_t hudElements_ = 0xFFFFFFFFu; // hud+0x194, set by message 0x800B to player 1
     game::Script script_; // the level's stored lists and scripted entities
     std::vector<asura::LogicRecord> logic_; // the level's logic records (timers, volumes, relays, ...)
     std::vector<std::uint32_t> entityTypes_; // distinct placed types, sorted

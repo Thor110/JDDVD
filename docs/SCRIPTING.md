@@ -450,7 +450,8 @@ export). The level data sends 4, 5, 0x8001, 0x8002 and 0x800A to 1000:
 objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
 0x3D7, "Objectives Updated" 0x252, then the objective's text). 0x800B
 (HUD parts), 0x8011 (HUD text {type, string, table}), 0x8014 (push) and
-0x803D go on to the controller. None is acted on yet.
+0x803D go on to the controller. 0x800B sets the HUD's part flags (0x4E0C50,
+docs/HUD.md); the rest are not acted on yet.
 
 ## 8. Use / Action (0x4AE100, 0x4AB6F0, 0x4E1360)
 

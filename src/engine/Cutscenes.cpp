@@ -284,8 +284,15 @@ void AssetBrowser::queueBeams(const std::function<std::array<float, 3>(const std
             return std::array<float, 3>{o[0] + v[0] * k, o[1] + v[1] * k, o[2] + v[2] * k};
         };
         // The texture quarter (0x41D6B0): 1 top right, 2 bottom left,
-        // 3 bottom right, anything else top left.
-        const auto mode = std::bit_cast<std::uint32_t>(p[5]);
+        // 3 bottom right, anything else top left. The pool takes it as a
+        // whole number, but the event stores a float (its constructor,
+        // 0x4679D0, defaults it to 1.0 like the colours), so the number is
+        // taken as the float's whole part (ours: inferred; the event's play
+        // method is not in the export). Read as raw bits, SP_Menu's 1.0
+        // picked the top left quarter, and the menu's column came out red
+        // where the original's is blue or white (user report, round 41).
+        const auto raw = std::bit_cast<std::uint32_t>(p[5]);
+        const auto mode = raw <= 3 ? raw : std::isfinite(p[5]) && p[5] >= 0 && p[5] < 4 ? static_cast<std::uint32_t>(p[5]) : 0u;
         const float du = mode == 1 || mode == 3 ? 0.5f : 0.0f, dv = mode == 2 || mode == 3 ? 0.5f : 0.0f;
         struct Corner { std::array<float, 3> pos; float u, v; bool end; };
         const Corner c[6] = {

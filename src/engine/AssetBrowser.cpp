@@ -113,6 +113,7 @@ void AssetBrowser::clearLoaded() {
     logic_.clear();
     cutscenePlayers_.clear();
     beams_.clear();
+    hudElements_ = 0xFFFFFFFFu; // a HUD reset (0x4E9550 with 1) sets every part on
     particles_.clear();
     particleById_.clear();
     cutscenes_.clear();
@@ -581,8 +582,14 @@ void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m)
 // object, whose handler the export does not hold; the level data sends 4, 5,
 // 0x8001, 0x8002 and 0x800A this way (objectives, inferred). 0x8011 is a line
 // of HUD text {type, string, table} whose table numbering is not traced.
-// None is acted on yet.
-void AssetBrowser::playerMessage(const asura::StoredMessage& m) { (void)m; }
+// 0x800B goes on to the controller (0x4AC8B0), which stores its first word
+// as the HUD's part flags (0x4E0C50, docs/HUD.md section 2).
+void AssetBrowser::playerMessage(const asura::StoredMessage& m) {
+    if (m.id == 0x800B && m.payload.size() >= 4) {
+        std::memcpy(&hudElements_, m.payload.data(), 4);
+        log::info("player 1: HUD parts 0x{:X}", hudElements_);
+    }
+}
 
 void AssetBrowser::stopAmbience() {
     if (mixer_) mixer_->stopAll();

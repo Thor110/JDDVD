@@ -890,6 +890,7 @@ void AssetBrowser::drawGameHud(float w, float h) {
         // The original's HUD. Values the game does not model yet are ours:
         // law meter at its start (50), one medi-pack, no shield, no grenades.
         HudState s;
+        s.elements = hudElements_;
         s.health = gamePlayer_.maxHealth > 0 ? gamePlayer_.health / gamePlayer_.maxHealth * 100 : 0;
         auto hudId = [](game::Weapon wpn) {
             if (wpn == game::Weapon::None) return 3;
