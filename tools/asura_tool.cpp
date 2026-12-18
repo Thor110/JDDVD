@@ -3076,6 +3076,83 @@ void moverReport(const stdfs::path& root) {
                       inLevel, noMesh));
 }
 
+// What the game view draws for door, lift and prop meshes: the mesh copy it
+// picks, the TEXT list before it, the texture that list names, and that
+// texture's alpha (a texture judged a cut-out has its clear pixels dropped).
+void placedMeshTextureReport(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::map<std::uint32_t, std::vector<const asura::ResourceEntry*>> byHash;
+    for (const auto& e : index.chunks()) {
+        if (e.chunkTag != "RIGD" || e.dataSize < 4) continue;
+        if (auto d = asura::ResourceIndex::readData(e); d && d->size() >= 4) {
+            std::uint32_t h = 0;
+            std::memcpy(&h, d->data(), 4);
+            byHash[h].push_back(&e);
+        }
+    }
+    for (const char* level : {"SP_00.pc", "SP_01.pc"}) {
+        std::set<std::uint32_t> done;
+        int props = 0;
+        forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+            if (fs::toLower(path.filename().string()) != fs::toLower(level)) return;
+            for (const auto& c : a.chunks) {
+                if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
+                asura::Entity e;
+                try { e = asura::decodeENTI(c.payload); } catch (const std::exception&) { continue; }
+                if (!e.placed || e.modelHash == 0 || e.type == 0x8001) continue;
+                if (e.type == 7 && ++props > 6) continue;
+                if (!done.insert(e.modelHash).second) continue;
+                std::string line = std::format("  {} type 0x{:X} id {} mesh 0x{:08X}:", level, e.type, e.id, e.modelHash);
+                const auto it = byHash.find(e.modelHash);
+                if (it == byHash.end()) { print(line + " no mesh\n"); continue; }
+                const asura::ResourceEntry* m = it->second.front();
+                for (const auto* x : it->second)
+                    if (fs::toLower(x->container.filename().string()) == fs::toLower(level)) m = x;
+                line += std::format(" from {} ({} copies)", m->container.filename().string(), it->second.size());
+                try {
+                    auto d = asura::ResourceIndex::readData(*m);
+                    const auto mesh = asura::decodeMesh(2, *d);
+                    const auto tris = mesh.triangles();
+                    std::size_t bad = 0;
+                    for (const auto& t : tris) bad += (t[0] >= mesh.vertices.size() || t[1] >= mesh.vertices.size() || t[2] >= mesh.vertices.size()) ? 1 : 0;
+                    line += std::format(" {} verts {} tris ({} out of range)", mesh.vertices.size(), tris.size(), bad);
+                } catch (const std::exception& ex) { line += std::format(" DECODE FAILED {}", ex.what()); }
+                const asura::ResourceEntry* text = nullptr;
+                for (const auto* t : index.chunksIn(m->container, "TEXT"))
+                    if (t->dataOffset < m->dataOffset && (!text || t->dataOffset > text->dataOffset)) text = t;
+                if (!text) { print(line + " no TEXT before it\n"); continue; }
+                std::vector<std::string> names;
+                try {
+                    asura::Chunk tc;
+                    tc.tag = {'T', 'E', 'X', 'T'};
+                    tc.version = text->chunkVersion;
+                    tc.payload = *asura::ResourceIndex::readData(*text);
+                    names = asura::decodeTEXT(tc).names;
+                } catch (const std::exception&) {}
+                line += std::format(" TEXT of {} names", names.size());
+                for (std::size_t i = 0; i < names.size() && i < 4; ++i) line += " " + names[i];
+                if (names.empty() || names.size() > 4) { print(line + " (the game view uses no texture)\n"); continue; }
+                const auto* te = index.find(names.front());
+                if (!te) { print(line + " texture not found\n"); continue; }
+                try {
+                    const auto img = image::decodeAuto(*asura::ResourceIndex::readData(*te));
+                    std::size_t n = std::size_t{img.width} * img.height, clear = 0, between = 0;
+                    for (std::size_t i = 0; i < n && i * 4 + 3 < img.rgba.size(); ++i) {
+                        const auto al = img.rgba[i * 4 + 3];
+                        if (al < 32) ++clear;
+                        else if (al < 224) ++between;
+                    }
+                    const bool cutout = n > 0 && clear * 50 >= n && between * 10 < clear;
+                    line += std::format(" | {}x{} alpha: {} clear {} between {} opaque -> {}", img.width, img.height, clear, between,
+                                        n - clear - between, cutout ? (clear * 20 >= n * 19 ? "cut-out, ALL CLEAR" : "cut-out") : "solid");
+                } catch (const std::exception& ex) { line += std::format(" | texture decode failed: {}", ex.what()); }
+                print(line + "\n");
+            }
+        });
+    }
+}
+
 void frontendReport(const stdfs::path& root) {
     asura::StringTable text;
     if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr")) {
@@ -3302,6 +3379,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
+    guarded("placed meshes: the copy, TEXT and texture alpha the game view uses (SP_00, SP_01)", [&] { placedMeshTextureReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });
     guarded("level materials: TEXT, TXFL and MTRL of each level", [&] { levelMaterialReport(root); });
     guarded("survey", [&] { cmdSurvey(root); });

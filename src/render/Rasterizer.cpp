@@ -22,8 +22,10 @@ Texture makeTexture(const image::Image& img) {
         else if (a < 224) ++between;
     }
     // Holes, but hardly any soft alpha: a cut-out. Smooth alpha everywhere
-    // is a mask for lighting effects, not transparency.
-    t.cutout = n > 0 && clear * 50 >= n && between * 10 < clear;
+    // is a mask for lighting effects, not transparency, and so is an alpha
+    // channel that is clear almost everywhere (an unused channel, such as
+    // X8R8G8B8's: ours, until the materials' own flags are traced).
+    t.cutout = n > 0 && clear * 50 >= n && between * 10 < clear && clear * 20 < n * 19;
     // mip levels: each pixel the average of a 2x2 block of the level above
     t.levels.push_back({t.width, t.height, 0});
     while (n > 0 && (t.levels.back().width > 1 || t.levels.back().height > 1)) {
