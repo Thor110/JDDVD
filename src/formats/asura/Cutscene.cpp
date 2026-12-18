@@ -183,6 +183,9 @@ CutsceneEvent readCTEV(const CutsceneChunk& c) {
             e.speed = r.f32();
             e.duration = r.f32();
         }
+    } else if (e.type == 2) {
+        e.fovBlend = r.f32();
+        e.fovDegrees = r.f32();
     } else if (e.type == 4) {
         e.value = r.u32() & 0xFFFF;
     } else if (e.type == 6 || e.type == 7) {

@@ -2966,7 +2966,7 @@ void levelScriptDump(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
         const auto lower = fs::toLower(file);
-        if (lower != "sp_00.pc" && lower != "sp_01.pc") return;
+        if (lower != "sp_00.pc" && lower != "sp_01.pc" && lower != "sp_menu.pc") return;
         std::vector<asura::LogicRecord> logic;
         std::vector<asura::Entity> placed;
         std::map<std::uint16_t, std::vector<std::string>> senders;
@@ -3060,7 +3060,7 @@ void scriptRunReport(const stdfs::path& root) {
         for (int i = 0; i < 300; ++i, t += 1.0f / 60) sc.step(1.0f / 60);
         print(std::format("  {}: {} messages delivered in 5 s; to non-script targets:\n", file, sc.delivered()));
         for (const auto& l : lines) print("      " + l + "\n");
-        if (lower.rfind("sp_00", 0) != 0 && lower.rfind("sp_01", 0) != 0) return;
+        if (lower.rfind("sp_00", 0) != 0 && lower.rfind("sp_01", 0) != 0 && lower != "sp_menu.pc") return;
         for (const auto& sm : stores) {
             print(std::format("    store {} ({} lists):\n", sm.flag, sm.lists.size()));
             for (std::size_t li = 0; li < sm.lists.size(); ++li) {
@@ -3082,6 +3082,31 @@ void cutsceneDump(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
         if (file != "SP_Menu.pc" && file != "SP_02End.pc") return;
+        // The multi-part models (props drawn part i at bone i) and the
+        // skeletons in the file, to check parts against bones.
+        std::vector<asura::Skeleton> skeletons;
+        for (const auto& c : a.chunks)
+            if (c.tagString() == "HSKN") try { skeletons.push_back(asura::decodeHSKN(c.version, c.payload)); } catch (const std::exception&) {}
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "RSCF") continue;
+            const auto res = asura::parseResource(c);
+            if (!res.resource || res.resource->type != 0 || res.resource->unknown != asura::kMeshIdMulti) continue;
+            try {
+                const auto m = asura::decodeMesh(asura::kMeshIdMulti, res.resource->data);
+                std::string line = std::format("{} multi-part model '{}' ({}): {} parts, {} vertices, {} triangles;", file, res.resource->name, m.name, m.parts.size(),
+                                               m.vertices.size(), m.triangles().size());
+                for (std::size_t i = 0; i < m.parts.size(); ++i)
+                    line += std::format(" [{}: material {} vertices {}+{} tris {}]", i, m.parts[i].material, m.parts[i].vertexStart, m.parts[i].vertexCount,
+                                        m.partTriangles(i).size());
+                std::string sk = " skeleton: none named so";
+                for (const auto& k : skeletons)
+                    if (fs::toLower(k.name) == fs::toLower(m.name)) sk = std::format(" skeleton '{}' {} bones", k.name, k.bones.size());
+                print(line + sk + "\n");
+            } catch (const std::exception& ex) {
+                print(std::format("{} multi-part model '{}': {}\n", file, res.resource->name, ex.what()));
+            }
+        }
+        for (const auto& k : skeletons) print(std::format("{} skeleton '{}': {} bones\n", file, k.name, k.bones.size()));
         // Decoded as the engine does (asura/Cutscene), then the raw words.
         std::vector<asura::CutsceneChunk> cs;
         for (const auto& c : a.chunks) {
@@ -3562,11 +3587,11 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
-    guarded("cutscenes: SP_Menu and SP_02End CUTS/CTAC/CTAT/CTEV/CTTR/CRNA chunks and type 3/0xA entities, word for word", [&] { cutsceneDump(root); });
+    guarded("cutscenes: SP_Menu and SP_02End multi-part models, skeletons, CUTS/CTAC/CTAT/CTEV/CTTR/CRNA chunks and type 3/0xA entities, word for word", [&] { cutsceneDump(root); });
     guarded("hud files: chunks and sprite atlases of graphics/HUD", [&] { hudFileReport(root); });
     guarded("level script: logic records decoded, what starts each level", [&] { levelScriptReport(root); });
-    guarded("level script dump: SP_00 and SP_01 records, list senders, volumes at doors and characters", [&] { levelScriptDump(root); });
-    guarded("script run: our level script for 5 s per story level; SP_00 and SP_01 lists with targets", [&] { scriptRunReport(root); });
+    guarded("level script dump: SP_00, SP_01 and SP_Menu records, list senders, volumes at doors and characters", [&] { levelScriptDump(root); });
+    guarded("script run: our level script for 5 s per story level; SP_00, SP_01 and SP_Menu lists with targets", [&] { scriptRunReport(root); });
     guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });

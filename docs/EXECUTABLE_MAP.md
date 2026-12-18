@@ -27,7 +27,7 @@ Where an area's job is not known yet, it says "unknown". The names are ours.
 | 47D300–47E100 | DirectInput | 26 |
 | 47E100–480200 | Network | 48 |
 | 480200–480600 | File input (memory-mapped) | — |
-| 480600–484400 | Render resources: the Env level mesh loader (0x4839A0), meshes (0x483800, 0x483BF0) | 56 |
+| 480600–484400 | Render resources: the Env level mesh loader (0x4839A0), meshes (skinned 0x483800, rigid 0x483BF0, multi-part 0x483D80); a multi-part model drawn bone by bone (0x483570: part i at bone i, 0x4726D0) | 56 |
 | 484400–489600 | Saves, checkpoints, network and sentence statistics | 86 |
 | 489600–4A0000 | Front end | 265 |
 | 4A0000–4DE900 | Game objects: weapons, pickups, character types, the player (0x4AD5A0, 0x4AE5E0, 0x4C4C90, 0x4C7440) | 898 |

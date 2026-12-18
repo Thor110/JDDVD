@@ -136,6 +136,8 @@ void CutscenePlayer::resetActors() {
 void CutscenePlayer::play(float at) {
     playing_ = true;
     time_ = at;
+    fov_ = fovFrom_ = fovTo_ = s_->fov;
+    fovBlend_ = fovElapsed_ = 0;
     fired_.assign(s_->events.size(), false);
     length_ = s_->length;
     if (s_->flags & 1) {
@@ -190,11 +192,22 @@ std::vector<const asura::CutsceneEvent*> CutscenePlayer::step(float dt) {
         }
     }
     poseActors();
+    if (fovBlend_ > 0) {
+        fovElapsed_ = std::min(fovBlend_, fovElapsed_ + dt);
+        fov_ = fovFrom_ + (fovTo_ - fovFrom_) * (fovElapsed_ / fovBlend_);
+    }
     for (std::size_t e = 0; e < s_->events.size(); ++e) {
         const auto& ev = s_->events[e];
         if (fired_[e] || time_ < ev.time) continue;
         fired_[e] = true;
         out.push_back(&ev);
+        if (ev.type == 2 && ev.fovDegrees > 0) {
+            fovFrom_ = fov_;
+            fovTo_ = ev.fovDegrees * 3.14159265f / 180.0f;
+            fovBlend_ = std::max(0.0f, ev.fovBlend);
+            fovElapsed_ = 0;
+            if (fovBlend_ <= 0) fov_ = fovTo_;
+        }
         if (ev.type == 0 || ev.type == 3) {
             for (std::size_t i = 0; i < actors_.size(); ++i)
                 if (&s_->actors[i] == s_->actor(ev.actor)) {

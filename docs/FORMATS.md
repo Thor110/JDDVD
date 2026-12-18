@@ -156,6 +156,14 @@ vertex[vertexCount]         // 32 bytes, as rigid
 u16 indices[indexCount]     // the parts' strips end to end
 ```
 
+Part i belongs to bone i of the model's skeleton (the HSKN of the same name
+in the same file): the original draws the model bone by bone, part i with
+bone i's world matrix (0x483570 calls 0x4726D0 for each bone), so a part's
+vertices are about its bone. A part with no indices and no vertices is empty
+and skipped (particle_bloke has one such part, a placeholder for particles).
+A part's material goes through the file's material table (0x4045C0), as the
+Env level mesh's do.
+
 A part's count is its **triangle count** (Direct3D's primitive count), so its
 strip has count + 2 indices: each part's indexStart = the previous start +
 count + 2, and the total is the last start + count + 2 (HUD_Grenade_Launcher:

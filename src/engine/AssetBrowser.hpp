@@ -251,6 +251,12 @@ private:
         ClipSet unarmed, armed;                           // HANDS EMPTY; ONE HANDED WEAPON NEUTRAL
         std::string clipSource;                           // the ATBL table the clips came from, if any
         std::unordered_map<std::string, int> clipByName;  // cutscene clips loaded by name (-1: not usable)
+        // Multi-part models (props): the part, and so the bone, of every
+        // vertex, whose vertices are about that bone (the original draws
+        // part i at bone i, 0x4726D0), and each triangle's material slot.
+        bool multiPart = false;
+        std::vector<std::uint32_t> partOf;
+        std::vector<std::uint32_t> triMaterial;
     };
     struct ActorDraw {
         const ActorMesh* mesh = nullptr;
@@ -314,6 +320,16 @@ private:
     void updateCutsceneGeometry();
     bool cutsceneCamera();
     int cutsceneClip(ActorMesh& mesh, const std::string& anim);
+    // A multi-part model (mesh id 5) by name, with the skeleton named after
+    // it in the same file; null when there is none.
+    const ActorMesh* multiPartMesh(const std::string& model);
+    // The raster texture slot for a material of the level's material table
+    // (beyond the Env mesh's own, made on first use).
+    std::uint32_t levelMaterialSlot(std::uint32_t material);
+    float cutsceneFov_ = 0; // the menu view's field of view from a playing cutscene camera (0: none)
+    std::vector<std::string> levelTextureNames_;
+    std::vector<asura::Material> levelMaterials_;
+    std::unordered_map<std::uint32_t, std::uint32_t> levelExtraSlots_;
     void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
     void pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const;
     // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye

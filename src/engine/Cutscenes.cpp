@@ -6,8 +6,11 @@
 // destroys them on stop. A cutscene with a camera actor takes over the
 // menu backdrop's view.
 //
-// Ours, not the original's: the camera keeps the view's own field of view
-// and draws no letterbox bars; in a level the camera is not taken over yet
+// Props (crystal_containment and the like) are multi-part models posed bone
+// by bone, part i at bone i, as the original draws them (0x4726D0).
+//
+// Ours, not the original's: no letterbox bars; the field of view blends
+// linearly; in a level the camera is not taken over yet
 // (the player keeps control); cutscene speech is not played, so the clock
 // runs from play rather than from the speech stream's start.
 
@@ -15,6 +18,8 @@
 
 #include "core/FileSystem.hpp"
 #include "core/Log.hpp"
+#include "formats/image/Image.hpp"
+#include "game/ActorClips.hpp"
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
@@ -99,6 +104,10 @@ void AssetBrowser::spawnCutsceneModels() {
             std::string name = ci < s.charNames.size() ? s.charNames[ci] : std::string();
             const ActorMesh* mesh = name.empty() ? nullptr : actorMesh(name);
             if (!mesh && ci < s.charPaths.size() && !s.charPaths[ci].empty()) mesh = actorMesh(lowerStemOf(s.charPaths[ci]));
+            // Props (the menu's crystal containment, button, flaps) are
+            // multi-part models posed by their skeleton.
+            if (!mesh && !name.empty()) mesh = multiPartMesh(name);
+            if (!mesh && ci < s.charPaths.size() && !s.charPaths[ci].empty()) mesh = multiPartMesh(lowerStemOf(s.charPaths[ci]));
             if (!mesh) {
                 ++missing;
                 log::info("  cutscene '{}' actor '{}': no model for '{}'", s.name, a.name, name);
@@ -114,9 +123,10 @@ void AssetBrowser::spawnCutsceneModels() {
                 uvs_.push_back(mesh->uv[k]);
                 if (!vertexColours_.empty()) vertexColours_.push_back(SDL_FColor{0.6f, 0.6f, 0.6f, 1});
             }
-            for (const auto& tri : mesh->tris) {
+            for (std::size_t t = 0; t < mesh->tris.size(); ++t) {
+                const auto& tri = mesh->tris[t];
                 triangles_.push_back({tri[0] + m.firstVertex, tri[1] + m.firstVertex, tri[2] + m.firstVertex});
-                triangleMaterials_.push_back(mesh->material);
+                triangleMaterials_.push_back(t < mesh->triMaterial.size() ? mesh->triMaterial[t] : mesh->material);
             }
             cutsceneModels_.push_back(m);
             ++drawn;
@@ -186,7 +196,22 @@ void AssetBrowser::updateCutsceneGeometry() {
         const auto& s = cutscenes_[m.scene];
         int clip = -1;
         if (st.clip >= 0 && static_cast<std::size_t>(st.clip) < s.animNames.size()) clip = cutsceneClip(mesh, s.animNames[static_cast<std::size_t>(st.clip)]);
-        if (clip >= 0) {
+        if (mesh.multiPart) {
+            // Part i at bone i (0x4726D0): each part's vertices are about its
+            // bone, so they take the bone's model-space rotation and position.
+            const auto pose = clip >= 0 ? game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip)
+                                        : mesh.bind;
+            skinned.resize(mesh.verts.size());
+            for (std::size_t k = 0; k < mesh.verts.size(); ++k) {
+                const auto b = k < mesh.partOf.size() ? mesh.partOf[k] : 0u;
+                if (b < pose.pos.size() && b < pose.rot.size()) {
+                    const auto r = game::quatRotate(pose.rot[b], mesh.verts[k].pos);
+                    skinned[k] = {pose.pos[b][0] + r[0], pose.pos[b][1] + r[1], pose.pos[b][2] + r[2]};
+                } else {
+                    skinned[k] = mesh.verts[k].pos;
+                }
+            }
+        } else if (clip >= 0) {
             const auto pose = game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip);
             game::skin(mesh.verts, mesh.bind, pose, skinned);
         } else {
@@ -201,8 +226,88 @@ void AssetBrowser::updateCutsceneGeometry() {
     }
 }
 
+const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& model) {
+    const auto key = fs::toLower(model);
+    const auto cacheKey = "multi|" + key;
+    if (auto it = actorMeshes_.find(cacheKey); it != actorMeshes_.end()) return it->second ? &*it->second : nullptr;
+    auto& slot = actorMeshes_[cacheKey];
+    // The level's own copy first (the menu's props are stored in SP_Menu),
+    // else any.
+    const std::string level = textLists_.empty() ? std::string() : lowerStemOf(textLists_.front()->container.string());
+    const asura::ResourceEntry* entry = nullptr;
+    for (const auto& e : index_.entries()) {
+        if (e.type != 0 || e.id != asura::kMeshIdMulti || fs::toLower(e.name) != key) continue;
+        if (!entry || lowerStemOf(e.container.string()) == level) entry = &e;
+    }
+    if (!entry) return nullptr;
+    auto data = asura::ResourceIndex::readData(*entry);
+    if (!data) return nullptr;
+    asura::Mesh mesh;
+    try { mesh = asura::decodeMesh(entry->id, *data); } catch (const std::exception&) { return nullptr; }
+    if (mesh.parts.empty() || mesh.vertices.empty()) return nullptr; // nothing to draw (particle_bloke)
+    ActorMesh m;
+    m.multiPart = true;
+    m.verts = mesh.vertices;
+    m.partOf.assign(mesh.vertices.size(), 0);
+    for (const auto& v : mesh.vertices) {
+        m.local.push_back(world::fromData(v.pos));
+        m.uv.push_back(v.uv);
+    }
+    for (std::size_t i = 0; i < mesh.parts.size(); ++i) {
+        const auto& part = mesh.parts[i];
+        for (std::uint32_t k = 0; k < part.vertexCount && part.vertexStart + k < m.partOf.size(); ++k)
+            m.partOf[part.vertexStart + k] = static_cast<std::uint32_t>(i);
+        const auto materialSlot = levelMaterialSlot(part.material);
+        for (const auto& t : mesh.partTriangles(i)) {
+            m.tris.push_back(t);
+            m.triMaterial.push_back(materialSlot);
+        }
+    }
+    m.material = m.triMaterial.empty() ? 0 : m.triMaterial.front();
+    // Its skeleton: the one in the same file named after it, with a bone for
+    // every part.
+    const auto& skeletons = skeletonsIn(entry->container);
+    if (const int k = game::pickSkeleton(skeletons, mesh.parts.size() - 1, key); k >= 0) {
+        m.skeleton = skeletons[static_cast<std::size_t>(k)];
+        m.bind = game::bindPose(*m.skeleton);
+    }
+    log::info("  multi-part model '{}' ({}): {} parts, {} triangles, skeleton {}", entry->name, entry->container.filename().string(), mesh.parts.size(),
+              m.tris.size(), m.skeleton ? std::format("'{}' ({} bones)", m.skeleton->name, m.skeleton->bones.size()) : std::string("none"));
+    slot = std::move(m);
+    return &*slot;
+}
+
+std::uint32_t AssetBrowser::levelMaterialSlot(std::uint32_t material) {
+    if (material < materialTextures_.size() && material < rasterTextures_.size() && rasterTextures_[material].width > 0) return material;
+    if (auto it = levelExtraSlots_.find(material); it != levelExtraSlots_.end()) return it->second;
+    const auto slot = static_cast<std::uint32_t>(rasterTextures_.size());
+    rasterTextures_.emplace_back();
+    materialTextures_.push_back(nullptr);
+    levelExtraSlots_[material] = slot;
+    std::uint32_t texIndex = material, flags = 0;
+    if (!levelMaterials_.empty()) {
+        if (material >= levelMaterials_.size()) return slot;
+        texIndex = levelMaterials_[material].slot;
+        flags = levelMaterials_[material].flags;
+    }
+    if (texIndex >= levelTextureNames_.size()) return slot;
+    if (const auto* e = index_.find(levelTextureNames_[texIndex]))
+        if (auto td = asura::ResourceIndex::readData(*e)) {
+            try {
+                auto& rt = rasterTextures_[slot];
+                rt = render::makeTexture(image::decodeAuto(*td));
+                if (!levelMaterials_.empty()) {
+                    rt.cutout = false;
+                    rt.alphaBlend = (flags & 2) != 0;
+                }
+            } catch (const std::exception&) {}
+        }
+    return slot;
+}
+
 // The view from a playing cutscene's camera, on the menu backdrop.
 bool AssetBrowser::cutsceneCamera() {
+    cutsceneFov_ = 0;
     for (const auto& p : cutscenePlayers_) {
         game::CutscenePose pose;
         if (!p.playing() || !p.camera(pose)) continue;
@@ -210,6 +315,7 @@ bool AssetBrowser::cutsceneCamera() {
         const auto f = world::fromData(game::forwardOf(pose.rotation));
         camYaw_ = std::atan2(f[0], f[2]);
         camPitch_ = std::asin(std::clamp(f[1], -1.0f, 1.0f));
+        cutsceneFov_ = p.fov();
         return true;
     }
     return false;

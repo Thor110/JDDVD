@@ -759,6 +759,9 @@ void AssetBrowser::loadMaterialTextures() {
             break;
         }
     }
+    levelTextureNames_ = names;
+    levelMaterials_ = materials;
+    levelExtraSlots_.clear();
     std::size_t found = 0, blended = 0;
     materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
     rasterTextures_.assign(materialTextures_.size(), render::Texture{});
@@ -1244,7 +1247,11 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     // Perspective: drop triangles that reach behind the near plane (no
     // clipping yet) and project the rest. Orthographic otherwise.
     // Walking puts the eye ~0.35 units from walls: keep the near plane closer than that.
-    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f, focal = std::min(w, areaH) * 0.9f;
+    // A cutscene camera on the menu backdrop sets the field of view as the
+    // original does (0x41D000): the full horizontal angle, so the focal
+    // length is half the width over tan(fov / 2). Ours otherwise.
+    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f;
+    const float focal = backdrop_ && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH) * 0.9f;
     auto project = [&](const std::array<float, 3>& v) -> SDL_FPoint {
         if (perspective) return {ox + v[0] / v[2] * focal, oy - v[1] / v[2] * focal};
         return {ox + v[0] * scale, oy - v[1] * scale};

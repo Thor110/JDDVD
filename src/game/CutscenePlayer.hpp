@@ -58,6 +58,10 @@ public:
     [[nodiscard]] const std::vector<ActorState>& actors() const { return actors_; }
     // The camera's pose when the cutscene has a camera actor.
     [[nodiscard]] bool camera(CutscenePose& out) const;
+    // The camera's field of view now (full horizontal angle, radians): the
+    // cutscene's own from play, changed by type 2 events over their blend
+    // time (the blend's shape is ours: linear).
+    [[nodiscard]] float fov() const { return fov_; }
 
 private:
     void resetActors();
@@ -66,6 +70,7 @@ private:
     std::vector<ActorState> actors_;
     std::vector<bool> fired_;
     float time_ = 0, length_ = 0;
+    float fov_ = 0, fovFrom_ = 0, fovTo_ = 0, fovBlend_ = 0, fovElapsed_ = 0;
     bool playing_ = false;
 };
 

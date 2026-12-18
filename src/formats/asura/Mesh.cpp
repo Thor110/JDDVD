@@ -29,11 +29,21 @@ std::vector<std::array<std::uint32_t, 3>> Mesh::triangles() const {
         stripToTriangles(*this, 0, indices.size(), 0, out);
         return out;
     }
-    for (const auto& p : parts) {
-        // indexCount is the part's triangle count: its strip has indexCount + 2 indices
-        const std::size_t begin = p.indexStart, end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount + 2);
-        if (begin < end) stripToTriangles(*this, begin, end, partIndicesRelative ? p.vertexStart : 0, out);
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        auto t = partTriangles(i);
+        out.insert(out.end(), t.begin(), t.end());
     }
+    return out;
+}
+
+std::vector<std::array<std::uint32_t, 3>> Mesh::partTriangles(std::size_t part) const {
+    std::vector<std::array<std::uint32_t, 3>> out;
+    if (part >= parts.size()) return out;
+    const auto& p = parts[part];
+    if (p.indexCount == 0) return out;
+    // indexCount is the part's triangle count: its strip has indexCount + 2 indices
+    const std::size_t begin = p.indexStart, end = std::min<std::size_t>(indices.size(), std::size_t{p.indexStart} + p.indexCount + 2);
+    if (begin < end) stripToTriangles(*this, begin, end, partIndicesRelative ? p.vertexStart : 0, out);
     return out;
 }
 
@@ -54,6 +64,9 @@ Mesh decodeMultiMesh(BinaryReader& r) {
         p.material = r.u32();
         p.vertexStart = r.u32();
         p.vertexCount = r.u32();
+        // An empty part (no indices, no vertices) is allowed: the original's
+        // draw skips it (0x4726D0). particle_bloke is all empty parts.
+        if (p.indexCount == 0 && p.vertexCount == 0) continue;
         if (std::uint64_t{p.indexStart} + p.indexCount + 2 > indexCount || std::uint64_t{p.vertexStart} + p.vertexCount > vertexCount)
             throw ParseError(std::format("part ({} indices at {}, {} vertices at {}) outside {} indices / {} vertices",
                                          p.indexCount, p.indexStart, p.vertexCount, p.vertexStart, indexCount, vertexCount));
@@ -75,6 +88,7 @@ Mesh decodeMultiMesh(BinaryReader& r) {
     // part's own vertex range; relative ones stay below its vertex count.
     bool allAbsolute = true, allRelative = true;
     for (const auto& p : m.parts) {
+        if (p.indexCount == 0) continue;
         for (std::uint32_t k = 0; k < p.indexCount; ++k) {
             const std::uint32_t i = m.indices[p.indexStart + k];
             if (i < p.vertexStart || i >= p.vertexStart + p.vertexCount) allAbsolute = false;

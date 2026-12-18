@@ -750,6 +750,16 @@ void testMultiMesh() {
     CHECK(meshRel.partIndicesRelative);
     auto trisRel = meshRel.triangles();
     CHECK(trisRel.size() == 3 && trisRel[1][2] == 5 && trisRel[2][2] == 6);
+    CHECK(mesh.partTriangles(0).size() == 1 && mesh.partTriangles(1).size() == 2 && mesh.partTriangles(2).empty());
+
+    // An empty part (no indices, no vertices) decodes and draws nothing, as
+    // particle_bloke's (report: "part (0 indices at 0, 0 vertices at 0)").
+    Builder empty;
+    empty.raw(std::string("particle_bloke\0\0", 16));
+    empty.u32(1); empty.u32(0); empty.u32(0);
+    empty.u32(0); empty.u32(0); empty.u32(0); empty.u32(0); empty.u32(0);
+    auto none = asura::decodeMesh(asura::kMeshIdMulti, empty.out);
+    CHECK(none.parts.size() == 1 && none.vertices.empty() && none.triangles().empty() && none.partTriangles(0).empty());
 }
 
 void putCollisionBody(Builder& b, bool extra) {
@@ -1823,6 +1833,40 @@ void testCutscene() {
     CHECK(p.playing() && std::fabs(p.time() - 0.5f) < 1e-4f && p.actors()[1].loopClip);
     game::CutscenePose camPose;
     CHECK(p.camera(camPose) && camPose.position[0] == 1.0f && camPose.position[2] == 3.0f);
+    // Type 2 events set the camera's field of view (degrees), at once or
+    // over a blend time; play starts from the cutscene's own (1.309 rad).
+    std::vector<std::uint32_t> zoom{0, 2, f(0), f(0), f(0)};
+    str(zoom, "zoom");
+    zoom.insert(zoom.end(), {0, 0});
+    str(zoom, "");
+    str(zoom, "");
+    zoom.push_back(f(10.0f));
+    for (int t = 0; t < 8; ++t) zoom.push_back(0); // four empty tables (count, largest index)
+    zoom.insert(zoom.end(), {0, 0xFFFF, f(1.309f), 0});
+    std::vector<std::uint32_t> z1{2, f(1.0f)};
+    str(z1, "");
+    z1.insert(z1.end(), {0xFFFFFFFF, f(0), f(50)});
+    std::vector<std::uint32_t> z2{2, f(2.0f)};
+    str(z2, "");
+    z2.insert(z2.end(), {0xFFFFFFFF, f(2), f(5)});
+    const auto zb0 = bytes(zoom), zb1 = bytes(z1), zb2 = bytes(z2);
+    std::vector<asura::CutsceneChunk> zc{{"CUTS", 11, 0, zb0}, {"CTEV", 7, 0, zb1}, {"CTEV", 7, 0, zb2}};
+    const auto zs = asura::decodeCutscenes(zc, &errors);
+    CHECK(errors == 0 && zs.size() == 1 && zs[0].events.size() == 2);
+    if (zs.size() == 1 && zs[0].events.size() == 2) {
+        CHECK(zs[0].events[0].type == 2 && zs[0].events[0].fovDegrees == 50 && zs[0].events[1].fovBlend == 2);
+        game::CutscenePlayer zp(zs[0]);
+        zp.play();
+        const float rad = 3.14159265f / 180.0f;
+        CHECK(std::fabs(zp.fov() - 1.309f) < 1e-5f);
+        (void)zp.step(1.0f);
+        CHECK(std::fabs(zp.fov() - 50 * rad) < 1e-4f);
+        (void)zp.step(1.0f); // the blend to 5 degrees starts at 2 s
+        (void)zp.step(1.0f);
+        CHECK(std::fabs(zp.fov() - 27.5f * rad) < 1e-4f);
+        (void)zp.step(1.5f);
+        CHECK(std::fabs(zp.fov() - 5 * rad) < 1e-4f);
+    }
     // The cutscene trigger entity: version 4, name, flags 9 (autoplay, bit 3), time.
     std::vector<std::uint32_t> trig{100005, 3, 4};
     str(trig, "menu1");

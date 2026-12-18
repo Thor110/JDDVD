@@ -64,7 +64,7 @@ struct CutsceneActor {
 
 // A timed event (CTEV).
 struct CutsceneEvent {
-    std::uint32_t type = 0;          // 0 play a clip, 3 layered clip, 4 logic signal, 6/7 attachment on/off
+    std::uint32_t type = 0;          // 0 play a clip, 2 camera field of view, 3 layered clip, 4 logic signal, 6/7 attachment on/off
     float time = 0;
     std::string actor;
     std::uint32_t animFlags = 0;     // types 0 and 3
@@ -72,6 +72,7 @@ struct CutsceneEvent {
     std::int32_t animIndex = -1;
     float speed = 1, duration = 0;   // type 3
     std::uint32_t value = 0;         // type 4 signal id, types 6/7 attachment id
+    float fovBlend = 0, fovDegrees = 0; // type 2: the camera's field of view (full horizontal angle) over fovBlend seconds
 };
 
 struct Cutscene {

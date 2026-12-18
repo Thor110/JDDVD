@@ -218,7 +218,7 @@ fired flags are cleared on every (re)play. **[R]**
 |---|---|---|
 | 0 | u32 animFlags, f32 blend, u32 animIndex, u32, u32 (last two v>6) **[C]** | **Play animation** animIndex on the actor (sample: flags 3, blend 0.2 s, anim 1) |
 | 1 | u32/f32 (default 1.0) **[I]** | **[?]** |
-| 2 | 2×u32 (default 0, 75.0) **[I]** | probably camera FOV change **[?]** |
+| 2 | f32 blend seconds, f32 FOV degrees (default 0, 75.0) **[C]** (SP_Menu cam 1: (0, 50), (0, 25), (0, 15), (0, 8), (2, 5), (0, 15), (0, 40), (2, 75)) | **Camera field of view**: the full horizontal angle, as the cutscene's own +0x48 (1.309 rad = 75°) **[R]**; blended over the time **[I]** |
 | 3 | type-0 fields + f32 speed (+0x40, def 1) + f32 duration (+0x44) **[I]** | Play a layered anim with speed; stop it after duration (0 = never) **[R]** |
 | 4 | u16 id, u16 pad **[I]** | Send logic signal `id` (value 999) to the level script; also fired when a cutscene is skipped/finished early **[R]** |
 | 5 | 2×u32 **[I]** | **[?]** |
@@ -309,15 +309,37 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
 * Tracks, holds, Catmull-Rom and linear segments, key slerp, look along the
   path, track-to-track blends, the clock, the length (flag bit 0), looping
   (bit 1) and events firing once are as sections 4, 6 and 7. Event types 0
-  and 3 switch the actor's clip; type 4 sends that stored list (sender 999,
-  **inferred**). The others are not acted on.
+  and 3 switch the actor's clip; type 2 sets the camera's field of view;
+  type 4 sends that stored list (sender 999, **inferred**). The others are
+  not acted on.
 * Model actors use the character model named in the cutscene (else the stem
   of its model path) with clips found by name that fit its skeleton; they
   are drawn only while their cutscene plays, at the track's full pose.
+* Props such as the menu's crystal_containment, console_button and
+  Chamber_flaps are **multi-part models** (mesh id 5), not skinned ones. The
+  original draws one of them bone by bone (0x483570 → 0x4726D0): part i with
+  bone i's world matrix, skipping empty parts, so each part's vertices are
+  about its bone. The engine does the same with the skeleton of the same
+  name in the model's file and the clip the cutscene names
+  (crystal_containment: 6 tracks). Part materials go through the level's
+  material table, as the loader's (0x483D80) call to 0x4045C0 does for every
+  mesh kind. particle_bloke (the chamber steam actors) is all empty parts:
+  the steam is particles, from SP_Menu's four ENTI 0xA emitters (not drawn
+  yet).
 * On the menu backdrop a playing cutscene's camera (looking at its camera
-  target) gives the view.
-* **Ours / not yet:** the camera keeps the view's field of view and draws no
-  letterbox bars; in a level the camera is not taken over; speech is not
-  played (the clock starts at play); layered clips (event 3) replace the
-  clip instead of layering; attachments, props and roll from the keys
-  (track flag 4) are not applied.
+  target) gives the view, with the cutscene's field of view: the original
+  (0x41D000) halves the angle, takes its tangent and divides by the aspect
+  for the other axis, so the angle is horizontal and the focal length is
+  half the width over tan(fov / 2).
+* **Menu cameras "cam 1".."cam 5":** the names are in the executable's
+  front-end data (next to the loading screen names), and the front end has
+  a function (0x490DE0) that finds a level's type 3 trigger by exact name.
+  The code that calls it with those names is not in the export (no
+  decompiled caller), so which menu step starts which camera is not known
+  yet. Only SP_Menu's script start (list 4: message 3 to cam 1's trigger)
+  plays one now.
+* **Ours / not yet:** no letterbox bars (the menu's cameras have flag bit
+  2); the field of view blends linearly; in a level the camera is not
+  taken over; speech is not played (the clock starts at play); layered
+  clips (event 3) replace the clip instead of layering; attachments and
+  roll from the keys (track flag 4) are not applied; particles.

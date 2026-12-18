@@ -16,11 +16,11 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Level collision | done | Static triangles; doors and lifts push bodies out of their boxes (ours) | Lifts carrying the player |
 | Doors and lifts (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
-| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/3/4), model actors drawn while playing, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Check against the report's SP_Menu dump; camera in levels with FOV and letterbox; speech; attachments; props |
+| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/2/3/4), model actors (skinned, and multi-part props bone by bone) drawn while playing, camera field of view, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Which menu step starts cam 2..5 (front end 0x490DE0 finds a trigger by name; its caller is not in the export); letterbox; camera in levels; speech; attachments; layered clips |
 | Stored messages (SMSG) | partial | Loaded in game since report 622456b4's log showed none were (the resource index skipped SMSG); two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene events 1000-1002 (CTEV) |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
-| Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play |
+| Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play (SP_Menu's four ENTI 0xA emitters are the containment chamber's steam) |
 | Weather (WTHR) | missing | | Decode and draw rain/fog |
 | Navigation (NAV1, MLIN) | missing | Dumped by the report | Decode; AI paths on it |
 
