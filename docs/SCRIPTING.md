@@ -2,11 +2,11 @@
 
 Implemented in `src/game/Script.hpp` (stores, delivery, entities) and
 `src/formats/asura/Logic.hpp` (records). What runs: timers (1), relays (11),
-counters (13), ambient switches (14, matched to PHON emitters by their unique id), trigger volumes (0x14), type 0x1C, music cues (0x18). Not yet:
-cutscene triggers (3, no cutscene player), effect emitters (10), messages to
-game objects other than music (doors, characters, the player controller
-1000). Store ranges are ours until the report reads 0x5E577C: every list id
-is taken as store 0, which the data supports (ar_01).
+counters (13), ambient switches (14, matched to PHON emitters by their unique id), trigger volumes (0x14), type 0x1C, music cues (0x18); doors and
+lifts (section 5), character activation and spoken-line orders (section 6).
+Not yet: cutscene triggers (3, no cutscene player), effect emitters (10),
+player 1's messages (section 7), the spoken lines' sounds and subtitles. Store ranges come from the executable at 0x5E577C (report 38): store
+0 holds ids 0..29999, store 1 holds 30000..59999.
 
 
 Address notes: the export has **no vtable data**. It also leaves out most methods that are
@@ -379,3 +379,61 @@ event kinds.
 Because the sender is 999, the lists cannot be traced back to an entity, and messages that
 reply to the sender go nowhere. In a reimplementation: when the cutscene timeline reaches a
 1001 event, call `sendList(id, 999)`.
+
+
+## 5. Movers: doors and lifts (ENTI 0x13)
+
+Engine component 0x44F3B0 (class 0x13) inside the game wrapper 0x4B5110.
+Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
+
+* Record (reader 0x44F790, version 4 in the data): closed position, open
+  position, travel **time** in seconds, flags, nine sounds (version 1+), a
+  counted list of linked mover ids (2+), a counted list of portal ids (3 is
+  read and dropped, 4 kept). Version 0 clears flag 8; below 3 forces flag
+  0x10 on and 0x20 off. Then the placement block and the 40-byte model block,
+  whose last word we take as the count of (u16 event, u16 list) pairs that
+  follow (ours: inferred from the layout; the report prints the counts).
+* Flags: only bits 0-5 count (the data's high bits are uninitialised):
+  1 locked, 2 open, 4 moving, 8 tried while locked, 0x10 portals follow the
+  door, 0x20 portals open.
+* Messages (0x44FF70). A first copy of 3, 4, 0xB or 0xC is re-sent to every
+  linked mover and to itself; the copy does the work:
+  * 3 open: locked → "denied" (sound 8); else, if not open, open and move,
+    event 5.
+  * 4 close: if open, move, event 7; open cleared.
+  * 0xB lock: locked; an open door starts closing (event 7).
+  * 0xC unlock.
+  * Nothing opens a door on approach and nothing closes it by itself.
+* Motion (0x44FB20): linear, a full trip in `time` seconds. Arriving open
+  fires event 6, closed event 8. A closing door that overlaps a living
+  character goes back to open and keeps trying (test against the box it
+  fills when closed: our reading).
+* Sounds: 0-2 open start, loop, stop; 3-5 close start, loop, stop; 6 lock,
+  7 unlock, 8 denied; 3D, range 30. The loops are not played yet.
+* Not yet: the door as moving collision; portals (a closed door hiding the
+  rooms behind it); the "use" toggle 0x4B51F0 (4 if open, else 3), whose
+  caller is not in the export.
+
+## 6. Characters (ENTI 0x8001), handler 0x4D0830
+
+* 3 activate: until then an NPC has no AI, does not speak and does not move.
+  Also sends the NPC's own "activated" list (not read yet). 4 deactivates.
+* 0x8008 {u32 speech, f32 time} and 0x8009 {u32 speech, f32, f32, f32 time}
+  queue order 5, "say a line": stand, face the target (the player, 1000),
+  say the line once, finish after the time (default 5). We stand and face
+  the player; the line's sound and subtitle are not traced
+  (speech id → sound and string goes through methods the export lacks).
+* 0x8007 kill. 0x8003 queues an order by type, 0x8004 changes faction
+  attitudes (hostile or friendly), 0x8005 drops the current order, 0x8021
+  damage: not implemented.
+* NPCs never greet the player by themselves; they make random remarks
+  (female lines 0xC3-0xC9, male 0xCA-0xD0): not implemented.
+
+## 7. Player 1 (1000), handler 0x4C7910
+
+Every message goes first to the objectives object (handler not in the
+export). The level data sends 4, 5, 0x8001, 0x8002 and 0x800A to 1000:
+objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
+0x3D7, "Objectives Updated" 0x252, then the objective's text). 0x800B
+(HUD parts), 0x8011 (HUD text {type, string, table}), 0x8014 (push) and
+0x803D go on to the controller. None is acted on yet.

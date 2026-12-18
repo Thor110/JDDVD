@@ -32,6 +32,7 @@
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/Logic.hpp"
+#include "game/Script.hpp"
 #include "formats/asura/Npc.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
@@ -45,6 +46,7 @@
 #include "install/Installer.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -2903,6 +2905,64 @@ void levelScriptReport(const stdfs::path& root) {
     });
 }
 
+// Runs our level script (game/Script) on each story level for 5 s with the
+// player nowhere (no volume entered) and prints every message it delivers
+// to something that is not a script entity, with the target's ENTI type
+// and name. Then, for the first two story levels, every stored list with
+// its messages and their targets' types: what the doors, characters and
+// player are told.
+void scriptRunReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        const auto lower = fs::toLower(file);
+        if (lower.rfind("sp_", 0) != 0 && lower.rfind("ar_01", 0) != 0) return;
+        if (lower.find(".dsg") != std::string::npos) return;
+        game::Script sc;
+        sc.setRanges({0, 29999}, {30000, 59999});
+        std::map<std::uint32_t, std::pair<std::uint16_t, std::string>> types;
+        std::vector<asura::StoredMessages> stores;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() == "SMSG") {
+                try { stores.push_back(asura::decodeSMSG(c)); sc.setStore(stores.back()); } catch (const std::exception&) {}
+            }
+            if (c.tagString() != "ENTI") continue;
+            try {
+                const auto e = asura::decodeENTI(c.payload);
+                types[e.id] = {e.type, e.name};
+                if (e.musicCue) sc.add(std::make_unique<game::MusicCue>(e.id, e.musicEnabled, e.musicTrack, e.musicFade, e.musicLoop));
+                if (auto L = asura::decodeLogic(c.payload))
+                    if (auto le = game::makeLogicEntity(*L)) sc.add(std::move(le));
+            } catch (const std::exception&) {}
+        }
+        auto describe = [&](const game::ScriptMessage& m) {
+            std::string hex;
+            for (const auto b : m.payload) hex += std::format(" {:02X}", static_cast<unsigned>(b));
+            const auto it = types.find(m.target);
+            const auto what = it == types.end() ? std::string(m.target < 12 ? "(routing mode)" : m.target == 1000 ? "(player 1)" : "(no entity)")
+                                                : std::format("(type 0x{:X}{})", it->second.first, it->second.second.empty() ? "" : " " + it->second.second);
+            return std::format("msg 0x{:X} -> {} {} from {}{}", m.type, m.target, what, m.sender, hex);
+        };
+        std::vector<std::string> lines;
+        float t = 0;
+        sc.other = [&](const game::ScriptMessage& m) {
+            if (lines.size() < 40) lines.push_back(std::format("{:5.2f}s {}", t, describe(m)));
+        };
+        for (int i = 0; i < 300; ++i, t += 1.0f / 60) sc.step(1.0f / 60);
+        print(std::format("  {}: {} messages delivered in 5 s; to non-script targets:\n", file, sc.delivered()));
+        for (const auto& l : lines) print("      " + l + "\n");
+        if (lower.rfind("sp_00", 0) != 0 && lower.rfind("sp_01", 0) != 0) return;
+        for (const auto& sm : stores) {
+            print(std::format("    store {} ({} lists):\n", sm.flag, sm.lists.size()));
+            for (std::size_t li = 0; li < sm.lists.size(); ++li) {
+                if (sm.lists[li].empty()) continue;
+                std::string row;
+                for (const auto& m : sm.lists[li]) row += " | " + describe({m.id, m.target, 0, m.payload});
+                print(std::format("      list {}:{}\n", li + (sm.flag ? 30000 : 0), row));
+            }
+        }
+    });
+}
+
 void storedMessageReport(const stdfs::path& root) {
     struct Seen {
         std::size_t count = 0;
@@ -2983,12 +3043,15 @@ void moverReport(const stdfs::path& root) {
     int decoded = 0, local = 0, inLevel = 0, noMesh = 0;
     for (const auto& [file, e] : movers) {
         decoded += e.mover ? 1 : 0;
-        std::string line = std::format("  {:<12} id {:6} at ({:.2f} {:.2f} {:.2f})", file, e.id, e.position[0], e.position[1], e.position[2]);
+        std::string line = std::format("  {:<12} id {:6} at ({:.2f} {:.2f} {:.2f}) rot ({:.3f} {:.3f} {:.3f} {:.3f}) placement +{}", file, e.id,
+                                       e.position[0], e.position[1], e.position[2], e.rotation[0], e.rotation[1], e.rotation[2],
+                                       e.rotation[3], e.placementOffset);
         if (e.mover)
-            line += std::format(" path ({:.2f} {:.2f} {:.2f}) -> ({:.2f} {:.2f} {:.2f}) speed {:g} flags 0x{:X} sounds {} {} {} {} {} {}",
-                                e.moverStart[0], e.moverStart[1], e.moverStart[2], e.moverEnd[0], e.moverEnd[1], e.moverEnd[2], e.moverSpeed,
+            line += std::format(" path ({:.2f} {:.2f} {:.2f}) -> ({:.2f} {:.2f} {:.2f}) time {:g} flags 0x{:X} sounds {} {} {} {} {} {} {} {} {} linked {} portals {} events {} value 0x{:08X}",
+                                e.moverStart[0], e.moverStart[1], e.moverStart[2], e.moverEnd[0], e.moverEnd[1], e.moverEnd[2], e.moverTime,
                                 e.moverFlags, e.moverSounds[0], e.moverSounds[1], e.moverSounds[2], e.moverSounds[3], e.moverSounds[4],
-                                e.moverSounds[5]);
+                                e.moverSounds[5], e.moverSounds[6], e.moverSounds[7], e.moverSounds[8], e.moverLinked.size(),
+                                e.moverPortals.size(), e.events.size(), std::bit_cast<std::uint32_t>(e.placementValue));
         else
             line += " (no mover header)";
         if (auto it = bounds.find(e.modelHash); it != bounds.end()) {
@@ -3234,6 +3297,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
     guarded("hud files: chunks and sprite atlases of graphics/HUD", [&] { hudFileReport(root); });
     guarded("level script: logic records decoded, what starts each level", [&] { levelScriptReport(root); });
+    guarded("script run: our level script for 5 s per story level; SP_00 and SP_01 lists with targets", [&] { scriptRunReport(root); });
     guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });

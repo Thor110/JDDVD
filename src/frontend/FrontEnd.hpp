@@ -35,6 +35,8 @@ constexpr int kMain = 0x00, kLevelSelect = 0x01, kStory = 0x02, kBattle = 0x07, 
 
 class FrontEnd {
 public:
+    // Dredd1_24_Outline, the font the HUD's messages use too.
+    [[nodiscard]] const ui::UiFont& titleFont() const { return titleFont_; }
     struct Hooks {
         std::function<void(const std::string& levelFile)> startLevel; // e.g. "sp_01."
         std::function<void()> resume;                                 // leave the pause menu

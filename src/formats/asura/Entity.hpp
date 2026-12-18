@@ -29,6 +29,8 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace jddvd::asura {
 
@@ -48,17 +50,27 @@ struct Entity {
     std::uint32_t modelHash = 0;
     std::string name;                  // the first embedded name, if any (e.g. "Hostage_CasualFemale")
 
-    // Movers (type 0x13: doors, lifts). After the id and type: u32 1, u32 ?
-    // (0 or 1), u32 4, the start position, the end position, f32 speed
-    // (units per second, it seems), u32 flags, then six sound ids (500, 501,
-    // 502, 500, 501, 502 in the arcade levels: start, loop and stop of the
-    // way out, then of the way back, it seems). The start is the placement
-    // position. Data space, as stored.
+    // Movers (type 0x13: doors, lifts), as the original reads them (0x44F790,
+    // docs/SCRIPTING.md "Movers"). After the id and type: u32 1 and u32 0 or 1
+    // (the base entity), u32 version (4 in the shipped data), the closed
+    // position, the open position, f32 travel time in seconds, u32 flags
+    // (only bits 0-5 mean anything: the rest is uninitialised in the data),
+    // then nine sound ids (version 1 and up: open start, loop, stop; close
+    // start, loop, stop; lock, unlock, denied), a counted list of linked
+    // mover ids (version 2 and up) and a counted list of portal ids
+    // (versions 3 and 4). Data space, as stored.
     bool mover = false;
     std::array<float, 3> moverStart{}, moverEnd{};
-    float moverSpeed = 0;
-    std::uint32_t moverFlags = 0;
-    std::array<std::uint32_t, 6> moverSounds{};
+    float moverTime = 0;
+    std::uint32_t moverFlags = 0; // masked with 0x3F: 1 locked, 2 open, 4 moving, 8 denied, 0x10/0x20 portals
+    std::array<std::uint32_t, 9> moverSounds{};
+    std::vector<std::uint32_t> moverLinked, moverPortals;
+
+    // A placed object's event table: (event, stored-message list) pairs.
+    // Read after the 40-byte block that holds the model hash: its last word
+    // is the count (ours: inferred from the layout, see docs/SCRIPTING.md).
+    // Movers fire 5 open started, 6 opened, 7 close started, 8 closed.
+    std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
 
     // Music cues (type 0x18, 32 bytes, 106 in 37 files; built by 0x447930
     // from the loader 0x435C70). After the id and type the original reads

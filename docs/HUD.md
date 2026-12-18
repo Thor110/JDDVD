@@ -1,10 +1,14 @@
 # In-game HUD (the original's, from the executable)
 
-Status: traced, not drawn yet. Positions (marked [D:address]) and sprite slot
-names are in data the Ghidra export does not hold; the report reads them
-(executable section: "HUD sprite slots", "words 0x615B64..0x615D00", "ints
-0x5F10E0..", and the "hud files" section for the atlases). Until then the
-game draws our provisional HUD (`AssetBrowser::drawGameHud`).
+Status: drawn (`src/engine/GameHud.cpp`) from the user's hud.asr / hud2.asr
+atlases (TTXT, `src/formats/asura/SpriteAtlas.hpp`), with the positions and
+slot names report 38 read from 0x615B64..0x615D00 and 0x6158D0.. . Drawn:
+weapon panel (ring, latch, symbols, clip and reserve numbers), health panel
+(bar, ring, shield segments, medi-packs), law meter needle, damage arrows,
+prompts, crosshair, weapon selector. Ours: the values the game does not track
+yet (law 50, one medi-pack, shield 0, no grenades), health and shield
+smoothing scaled to 60 fps, the shield segment size (5). If the atlases are
+missing, the old debug HUD (ours) is drawn instead.
 
 
 Sources: the Ghidra export (`008ab051-dreddexe`), `hud.c` (0x4DE900–0x4EA000), and the float table in

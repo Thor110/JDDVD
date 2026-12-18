@@ -16,6 +16,7 @@
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/Logic.hpp"
+#include "formats/asura/SpriteAtlas.hpp"
 #include "game/Script.hpp"
 #include "frontend/Profile.hpp"
 #include "render/Rasterizer.hpp"
@@ -1681,20 +1682,24 @@ void testSkinning() {
 }
 
 void testMover() {
-    // id, type 0x13, 1, 0, 4, start, end, speed, flags, six sounds, then the
-    // placement block (6, position = start, rotation, value) and the tail.
+    // id, type 0x13, 1, 0, version 4, closed and open positions, time,
+    // flags (high bits uninitialised), nine sounds, linked ids, portal ids,
+    // two header words, the placement block, the model block with two events.
     std::vector<std::uint32_t> w{100018, 0x13, 1, 0, 4};
     auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
     for (float v : {-36.84f, -5.139f, 8.999f, -36.83f, -5.322f, 9.01f, 0.3f}) w.push_back(f(v));
-    for (std::uint32_t v : {851968u, 500u, 501u, 502u, 500u, 501u, 502u, 0u, 2u, 1242912u, 6u}) w.push_back(v);
+    for (std::uint32_t v : {0xCDCDCDD0u, 500u, 501u, 502u, 500u, 501u, 502u, 0u, 0u, 503u}) w.push_back(v);
+    for (std::uint32_t v : {1u, 100019u, 2u, 393531u, 459174u, 2u, 1242912u, 6u}) w.push_back(v);
     for (float v : {-36.84f, -5.139f, 8.999f, 0.0f, 0.0f, 0.0f, 1.0f, 100.0f}) w.push_back(f(v));
-    for (std::uint32_t v : {0x3A41B973u, 0u, 0u, 0u, 1u, 0xFFFFFFFFu, 0u, 0u, 0u, 0u}) w.push_back(v);
+    for (std::uint32_t v : {0x3A41B973u, 0u, 0u, 0u, 1u, 0xFFFFFFFFu, 64u, 2u, 0u, 2u, 0x00070005u, 0x00090006u}) w.push_back(v);
     std::vector<std::byte> p(w.size() * 4);
     std::memcpy(p.data(), w.data(), p.size());
     const auto e = asura::decodeENTI(p);
     CHECK(e.placed && e.mover && e.modelHash == 0x3A41B973u);
-    CHECK(e.moverStart[1] == -5.139f && e.moverEnd[1] == -5.322f && e.moverSpeed == 0.3f && e.moverFlags == 851968u);
-    CHECK(e.moverSounds[0] == 500 && e.moverSounds[5] == 502);
+    CHECK(e.moverStart[1] == -5.139f && e.moverEnd[1] == -5.322f && e.moverTime == 0.3f && e.moverFlags == 0x10u);
+    CHECK(e.moverSounds[0] == 500 && e.moverSounds[5] == 502 && e.moverSounds[8] == 503);
+    CHECK(e.moverLinked.size() == 1 && e.moverLinked[0] == 100019u && e.moverPortals.size() == 2);
+    CHECK(e.events.size() == 2 && e.events[0].first == 5 && e.events[0].second == 7 && e.events[1].second == 9);
 }
 
 void testMusicCue() {
@@ -1767,6 +1772,28 @@ void testLogicRecords() {
     t = asura::decodeLogic(words({100903, 14, 2, 0, 0, 100075}));
     CHECK(t && !t->enabled && t->ambientId == 100075);
     CHECK(!asura::decodeLogic(words({1, 7, 2, 1})));
+}
+
+void testSpriteAtlas() {
+    // 2 sprites on "hud.dds" (8 bytes padded), like the report's hud.asr.
+    std::vector<std::byte> p;
+    auto put = [&](const void* d, std::size_t n) { const auto* b = static_cast<const std::byte*>(d); p.insert(p.end(), b, b + n); };
+    auto putStr = [&](const std::string& s) { put(s.c_str(), s.size() + 1); while (p.size() % 4) p.push_back(std::byte{0}); };
+    const std::uint32_t n = 2;
+    put(&n, 4);
+    putStr("hud.dds");
+    const float a[6] = {0.3062f, 0.394f, 0.356f, 0.5991f, 1024, 1024};
+    put(a, 24);
+    putStr("health_bar.tga");
+    const float b[6] = {0, 0.395f, 0.2739f, 0.4224f, 1024, 1024};
+    put(b, 24);
+    putStr("numbers.tga");
+    const auto atlas = asura::decodeTTXT(p);
+    CHECK(atlas.texture == "hud.dds" && atlas.sprites.size() == 2 && atlas.sprites[0].name == "health_bar.tga" &&
+          atlas.sprites[1].name == "numbers.tga" && atlas.sprites[1].width == 1024);
+    bool threw = false;
+    try { (void)asura::decodeTTXT(std::span<const std::byte>(p).first(30)); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
 }
 
 void testLevelScript() {
@@ -1858,8 +1885,15 @@ void testActors() {
     CHECK(hit.level && !hit.actor);
     CHECK(game::lineOfSight(world, eye, actors[0].eye()) && !game::lineOfSight(world, eye, actors[1].eye()));
 
-    // The perp in sight notices, turns round and shoots; the hidden one does not.
+    // Not yet activated (message 3), nobody does anything.
     game::Rules rules;
+    {
+        game::Player idle;
+        for (int i = 0; i < 60; ++i) (void)rules.step(actors, idle, world, feet, eye, 1.0f / 60);
+        CHECK(actors[0].state == game::Actor::State::Idle && actors[0].yaw == 0 && idle.health == 100);
+    }
+    actors[0].active = actors[1].active = true;
+    // The perp in sight notices, turns round and shoots; the hidden one does not.
     rules.tuning.perpAccuracy = 10; // every shot hits, for the test
     game::Player player;
     int shots = 0;
@@ -1993,6 +2027,7 @@ int main() {
         {"Script", testScript},
         {"LogicRecords", testLogicRecords},
         {"LevelScript", testLevelScript},
+        {"SpriteAtlas", testSpriteAtlas},
     };
     for (const auto& [name, fn] : tests) {
         int before = g_failures;

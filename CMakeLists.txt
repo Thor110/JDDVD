@@ -50,6 +50,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Sound.cpp
     src/formats/asura/Entity.cpp
     src/formats/asura/Logic.cpp
+    src/formats/asura/SpriteAtlas.cpp
     src/formats/asura/Npc.cpp
     src/formats/asura/SoundBank.cpp
     src/game/Character.cpp
@@ -83,6 +84,7 @@ if(JDDVD_BUILD_GAME)
         src/engine/LevelPlay.cpp
         src/engine/AudioMixer.cpp
         src/engine/MusicPlayer.cpp
+    src/engine/GameHud.cpp
         src/engine/Engine.cpp
         src/engine/GameData.cpp
         src/engine/Input.cpp

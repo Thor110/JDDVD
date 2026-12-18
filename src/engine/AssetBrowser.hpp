@@ -14,6 +14,7 @@
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
+#include "engine/GameHud.hpp"
 #include "engine/MusicPlayer.hpp"
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
@@ -81,6 +82,7 @@ public:
     // In the game view, walk mode reads the keys, mouse sensitivity and
     // invert from this profile (owned by the front end); null = browser keys.
     void setControls(const frontend::Profile* profile) { controls_ = profile; }
+    void setHudFont(const ui::UiFont* f) { hud_.setFont(f); }
     // Game input while playing: mouse look and bound button presses.
     void handleGameEvent(const SDL_Event& e);
 
@@ -199,6 +201,8 @@ private:
     void gotoNextEntity();
     [[nodiscard]] bool entityShown(const asura::Entity& e) const;
     std::vector<asura::Entity> entities_;
+    GameHud hud_;            // the original's HUD (docs/HUD.md)
+    Uint64 hudTicks_ = 0;
     game::Script script_; // the level's stored lists and scripted entities
     std::vector<asura::LogicRecord> logic_; // the level's logic records (timers, volumes, relays, ...)
     std::vector<std::uint32_t> entityTypes_; // distinct placed types, sorted
@@ -264,19 +268,31 @@ private:
         std::vector<std::array<std::uint32_t, 3>> tris;
         std::uint32_t material = 0;
     };
+    // A placed object with a model other than a solid prop. Movers (ENTI
+    // 0x13: doors, lifts) move between their closed and open positions when
+    // sent messages 3 open, 4 close, 0xB lock, 0xC unlock, as the original
+    // (docs/SCRIPTING.md "Movers"); nothing else moves.
     struct MoverDraw {
         std::uint32_t firstVertex = 0;
-        std::vector<std::array<float, 3>> base; // engine space, closed
-        std::array<float, 3> centre{};
-        float height = 0, open = 0;
+        std::vector<std::array<float, 3>> base; // engine space, at the placement
+        std::array<float, 3> centre{}, lo{}, hi{}; // bounds at the placement
+        float height = 0;
         std::uint16_t type = 0;
-        // A mover's own path (ENTI 0x13): the offset from start to end in
-        // engine space and its speed; zero offset means "lift out of the way".
-        std::array<float, 3> path{};
-        float speed = 0;
-        std::array<std::uint32_t, 6> sounds{}; // out: start, loop, stop; back: the same
-        int moving = 0;                        // +1 opening, -1 closing, 0 still
+        std::uint32_t id = 0;
+        bool mover = false;
+        std::array<float, 3> path{}; // closed to open, engine space
+        float time = 0;              // seconds for a full trip
+        float open = 0;              // 0 closed .. 1 open
+        std::uint32_t flags = 0;     // 1 locked, 2 open, 4 moving, 8 denied
+        std::array<std::uint32_t, 9> sounds{};
+        std::vector<std::uint32_t> linked;
+        std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
     };
+    std::unordered_map<std::uint32_t, std::size_t> moverById_;
+    void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
+    void moverEvent(const MoverDraw& d, std::uint16_t event);
+    void actorMessage(std::uint32_t id, const asura::StoredMessage& m);
+    void playerMessage(const asura::StoredMessage& m);
     std::size_t worldSpaceMeshes_ = 0;
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> oneShotClips_;
     void playSoundAt(std::uint32_t id, const std::array<float, 3>& at);

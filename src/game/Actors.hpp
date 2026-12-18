@@ -51,6 +51,13 @@ struct Actor {
     float timer = 0;                 // seconds in the current state
     float fireCooldown = 0;
     float radius = 0.4f, height = 1.8f;
+    // The original's NPCs do nothing (no AI, no speech, no moving) until a
+    // level script sends them message 3, and stop again on 4 (0x4D0830).
+    bool active = false;
+    // Order 5, "say a line to a target" (messages 0x8008 / 0x8009): stand,
+    // face the player and talk for sayTime seconds.
+    std::uint32_t speech = 0;
+    float sayTime = 0;
 
     [[nodiscard]] bool alive() const { return state != State::Dead && state != State::Arrested; }
     [[nodiscard]] bool hostile() const { return faction == Faction::Perp || faction == Faction::Undead; }
@@ -123,8 +130,12 @@ struct Tuning {
     float perpDamage = 6;           // per hit on the player
     float perpInterval = 1.2f;      // seconds between a perp's shots
     float perpAccuracy = 0.45f;     // chance a shot hits at 10 units, less further away
-    float meleeDamage = 10, meleeRange = 1.6f, meleeInterval = 1.0f;
-    float punchDamage = 15, punchRange = 1.5f, punchInterval = 0.5f; // the player's fists
+    // Reach from the original's weapon managers: 1.75 for NPCs (0x4EFC70),
+    // 2.5 for the player (0x4EFD30), a ray straight ahead (0x4F58D0).
+    // Damage and timing are ours: they come from data and methods the
+    // export does not hold.
+    float meleeDamage = 10, meleeRange = 1.75f, meleeInterval = 1.0f;
+    float punchDamage = 15, punchRange = 2.5f, punchInterval = 0.5f; // the player's fists
     int magazineSize = Player::kMagazine;
     int dropAmmo = 12;              // rounds in a dropped gun
     float pickupRange = 1.2f;

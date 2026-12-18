@@ -47,16 +47,33 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.placementValue = f32(p, at + 32);
         break;
     }
-    if (e.type == kMoverEntity && p.size() >= 76 && u32(p, 8) == 1 && u32(p, 16) == 4) {
+    if (e.type == kMoverEntity && p.size() >= 52 && u32(p, 8) == 1) {
+        const auto version = u32(p, 16);
         for (std::size_t i = 0; i < 3; ++i) {
             e.moverStart[i] = f32(p, 20 + i * 4);
             e.moverEnd[i] = f32(p, 32 + i * 4);
         }
-        e.moverSpeed = f32(p, 44);
-        e.moverFlags = u32(p, 48);
-        for (std::size_t i = 0; i < 6; ++i) e.moverSounds[i] = u32(p, 52 + i * 4);
-        bool ok = std::isfinite(e.moverSpeed);
+        e.moverTime = f32(p, 44);
+        e.moverFlags = u32(p, 48) & 0x3F;
+        std::size_t at = 52;
+        bool ok = version <= 4 && std::isfinite(e.moverTime);
         for (std::size_t i = 0; i < 3; ++i) ok &= std::isfinite(e.moverStart[i]) && std::isfinite(e.moverEnd[i]);
+        auto list = [&](std::vector<std::uint32_t>& out) {
+            if (!ok || at + 4 > p.size()) { ok = false; return; }
+            const auto n = u32(p, at);
+            at += 4;
+            if (n > 64 || at + n * 4 > p.size()) { ok = false; return; }
+            for (std::uint32_t i = 0; i < n; ++i, at += 4) out.push_back(u32(p, at));
+        };
+        if (version == 0) e.moverFlags &= ~0x8u;
+        else if (at + 36 <= p.size()) {
+            for (std::size_t i = 0; i < 9; ++i) e.moverSounds[i] = u32(p, at + i * 4);
+            at += 36;
+        } else ok = false;
+        if (version >= 2) list(e.moverLinked);
+        if (version >= 3) list(e.moverPortals);
+        if (version < 3) e.moverFlags = (e.moverFlags | 0x10) & ~0x20u;
+        if (version == 3) e.moverPortals.clear(); // read and dropped, as the original
         e.mover = ok;
     }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
@@ -67,12 +84,22 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.musicLoop = (version > 0 && p.size() >= 32) ? (u32(p, 28) & 0xFF) != 0 : true;
         e.musicCue = std::isfinite(e.musicFade) && e.musicTrack < 256;
     }
-    // Every placed object ends in a 40-byte tail that opens with its model
-    // hash: hash, 0, 0, 0, 1, -1, 64 or 65, 2, 0, 0 (the round 29 report, across
-    // types 7, 8, 0x13, 0x15, 0x17, 0x8004 and 0x8009).
-    if (e.placed && p.size() >= e.placementOffset + 36 + 40) {
-        const std::size_t tail = p.size() - 40;
-        if (u32(p, tail + 16) == 1 && u32(p, tail + 20) == 0xFFFFFFFFu) e.modelHash = u32(p, tail);
+    // Every placed object carries a 40-byte block after its placement that
+    // opens with its model hash: hash, 0, 0, 0, 1, -1, 64 or 65, 2, 0, count
+    // (the round 29 report, across types 7, 8, 0x13, 0x15, 0x17, 0x8004 and
+    // 0x8009). Searched for, since what comes before it varies in length.
+    if (e.placed) {
+        for (std::size_t t = e.placementOffset + 36; t + 40 <= p.size(); t += 4) {
+            if (u32(p, t + 4) != 0 || u32(p, t + 8) != 0 || u32(p, t + 12) != 0 || u32(p, t + 16) != 1 || u32(p, t + 20) != 0xFFFFFFFFu) continue;
+            e.modelHash = u32(p, t);
+            const auto n = u32(p, t + 36);
+            if (n > 0 && n <= 64 && t + 40 + n * 4 == p.size())
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    const auto w = u32(p, t + 40 + i * 4);
+                    e.events.emplace_back(static_cast<std::uint16_t>(w & 0xFFFF), static_cast<std::uint16_t>(w >> 16));
+                }
+            break;
+        }
     }
     // First run of 6+ name characters.
     std::string cur;

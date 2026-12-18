@@ -14,10 +14,10 @@ Status: **done**, **partial** (works, not yet matched to the original),
 |---|---|---|---|
 | Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data turned to y-up | Lighting (LITE) and lightmaps |
 | Level collision | done | Static triangles | Doors and lifts added as moving collision |
-| Doors and lifts (ENTI 0x13) | partial | Path, speed and start/stop sounds decoded; all door meshes local; they move when the player is within 3 units (ours) | Find what opens them (trigger volumes 0x14, stored messages); locked doors; make them solid |
+| Doors and lifts (ENTI 0x13) | partial | The original's record (nine sounds, linked movers, portals), messages 3/4/0xB/0xC, linked movers, linear travel time, held open by characters, events 5-8 (docs/SCRIPTING.md section 5); no more opening on approach (that was ours) | Make them solid; portals; loop sounds; the use toggle; why the user saw no doors (the report prints rotation and placement now) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
 | Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | missing | They are cutscene data (camera, actors, events), not level triggers | Decode; play cutscenes in the engine |
-| Stored messages (SMSG) | partial | Two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | The stores' id ranges from the report (ours: all store 0); messages to doors, characters and the player controller (1000); cutscene triggers (type 3) and events (CTEV 1001) |
+| Stored messages (SMSG) | partial | Two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene triggers (type 3) and events (CTEV 1001) |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
 | Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play |
@@ -29,7 +29,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Movement, jump, crouch | done | Constants from the exe | Ladders, ledges, swimming if any |
-| Punching | partial | Melee hit | Original damage, reach and timing |
+| Punching | partial | The original's reach (2.5, a ray ahead), no on-screen text | Damage (from data at run time), timing, animation event 0x1C |
 | Weapons and slots | partial | Two slots, pick up and swap with action, HUD names from the string table | Weapon stats (damage, rate, clip, spread) from the exe; reload |
 | Lawgiver ammo types (4..9) | missing | Names known (0x369..0x36E) | Switching, effects of each ammo type |
 | Grenades | missing | | Throw, bounce, explode |
@@ -46,7 +46,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Skinned animation | partial | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours), in game/ActorClips. Report 34 found why characters did not move: mesh bone values are stored x 3 (shader register offsets, confirmed by the game's skinning shader); the decoder now divides by 3 | Confirm in play and in the report's "character animation" section (skeleton and clips per model, values not a multiple of 3). Then: which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
 | Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
-| AI | partial | Idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
+| AI | partial | NPCs wait for message 3 (activate) as the original; spoken-line orders stand and face the player; idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
 | Voices and barks | missing | Speech ids resolve | Play the right lines at the right events |
 
 ## Sound and music
@@ -54,7 +54,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
-| Door sounds | done | Start and stop ids from the mover record | |
+| Door sounds | partial | Start, stop, lock, unlock and denied from the mover's nine sounds | The loops |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
 | Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, menu music (track 24 on the title and menus, fade-out over 1 s when a game starts), level music from music cues (ENTI 0x18) fired by the level script | Check story levels in play (some start their music from cutscene events, not played yet). Results screen: track 41, no loop, fade 0.5, once it exists; Battle's level table once Battle exists |
 | Reverb (MRVB) | missing | | Decode and apply |
@@ -64,7 +64,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
-| HUD | partial | Ours: health bar, ammo, messages (debug text) | The original's, traced in docs/HUD.md (panels, health and ammo bars, law meter, crosshair, damage arrows, messages, rap sheet, markers); positions and sprite names come from the next report |
+| HUD | partial | The original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
 | Cutscenes (CUTS) | missing | | Play in-engine cutscenes |

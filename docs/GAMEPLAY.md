@@ -79,8 +79,10 @@ As in the original (EXECUTABLE_MAP.md, "Weapons"):
 - The guns and their HUD models are the original's (game/Weapons.hpp), and
   the HUD names them as the game does ("LAW GIVER", "JUDGE PUMP").
 
-Still ours until traced: punches (15 damage, 1.5 units, twice a second,
-from Melee, or from Fire with no gun), every gun firing like the Lawgiver,
+Punches reach 2.5 units straight ahead, as the original's player (NPCs
+1.75, bots 2.0; 0x4EFD30, 0x4F58D0), and show no text: the original has
+none. Still ours until traced: the punch's damage (15) and rate (twice a
+second, from Melee, or from Fire with no gun), every gun firing like the Lawgiver,
 a 25-round magazine, perps dropping their gun with 12 rounds when stopped,
 and dropped guns drawn as a small turning gold box. The level's own pickups
 (probably ENTI 0x8016) are not placed yet: the next report lists them.

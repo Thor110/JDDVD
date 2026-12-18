@@ -8,6 +8,7 @@
 #include "game/WorldSpace.hpp"
 
 #include <utility>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <cstdint>
@@ -117,6 +118,7 @@ void AssetBrowser::clearLoaded() {
     pickups_.clear();
     actorDropped_.clear();
     movers_.clear();
+    moverById_.clear();
     propMeshes_.clear();
     propInfo_.clear();
     levelTriangles_ = 0;
@@ -253,10 +255,9 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
     // The level script: its two stored list stores and the entities that
     // take part (game/Script.hpp).
     script_.clear();
-    // Ours until the report reads the two stores' ranges (0x5E577C): the
-    // data shows store 0 starts at 0 (ar_01's timer sends list 0, held by
-    // its store-0 chunk), so every id is taken as store 0.
-    script_.setRanges({0, 0xFFFE}, {});
+    // The two stores' ranges, as the executable holds them at 0x5E577C
+    // (report 38).
+    script_.setRanges({0, 29999}, {30000, 59999});
     for (const auto* c : index_.chunksIn(container, "SMSG")) {
         try {
             if (auto data = asura::ResourceIndex::readData(*c)) {
@@ -451,7 +452,22 @@ void AssetBrowser::updateMusic() {
     music_->update(dt);
 }
 
+// Messages the level script sends to game objects: doors and lifts, the
+// characters, player 1 (1000) and the music player.
 void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
+    if (moverById_.contains(m.target)) {
+        moverMessage(m.target, m.id, false);
+        return;
+    }
+    if (m.target == 1000) {
+        playerMessage(m);
+        return;
+    }
+    for (const auto& a : actors_)
+        if (a.entityId == m.target) {
+            actorMessage(m.target, m);
+            return;
+        }
     if ((m.id & 0x7FFF) == 0x35 && m.payload.size() >= 6) {
         float fade = 0;
         std::memcpy(&fade, m.payload.data(), 4);
@@ -460,6 +476,45 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
         playMusic(track, loop, fade);
     }
 }
+
+// A character's messages (0x4D0830): 3 activate, 4 deactivate, 0x8008 and
+// 0x8009 say a line, 0x8007 kill. The speech id's sound and subtitle are not
+// traced yet, so the line is not heard.
+void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m) {
+    auto u32 = [&](std::size_t at) {
+        std::uint32_t v = 0;
+        if (at + 4 <= m.payload.size()) std::memcpy(&v, m.payload.data() + at, 4);
+        return v;
+    };
+    auto f32 = [&](std::size_t at) { return std::bit_cast<float>(u32(at)); };
+    for (auto& a : actors_) {
+        if (a.entityId != id) continue;
+        switch (m.id) {
+        case 3: a.active = true; break;
+        case 4: a.active = false; a.sayTime = 0; break;
+        case 0x8007:
+            if (a.health > 0) { a.health = 0; a.state = game::Actor::State::Dead; }
+            break;
+        case 0x8008: // speech, time
+            a.speech = u32(0);
+            a.sayTime = m.payload.size() >= 8 ? f32(4) : 5.0f;
+            break;
+        case 0x8009: // speech, two values not used here, time
+            a.speech = u32(0);
+            a.sayTime = m.payload.size() >= 16 ? f32(12) : 5.0f;
+            break;
+        default: break;
+        }
+        if (!std::isfinite(a.sayTime) || a.sayTime < 0) a.sayTime = 0;
+    }
+}
+
+// Player 1's messages (0x4C7910). Every one goes first to the objectives
+// object, whose handler the export does not hold; the level data sends 4, 5,
+// 0x8001, 0x8002 and 0x800A this way (objectives, inferred). 0x8011 is a line
+// of HUD text {type, string, table} whose table numbering is not traced.
+// None is acted on yet.
+void AssetBrowser::playerMessage(const asura::StoredMessage& m) { (void)m; }
 
 void AssetBrowser::stopAmbience() {
     if (mixer_) mixer_->stopAll();
@@ -486,6 +541,7 @@ void AssetBrowser::updateAmbience() {
 
 void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
+    if (!hud_.loaded()) hud_.load(renderer_, index_);
     loadLevelSounds(emodEntry.container);
     loadLevelEntities(emodEntry.container);
     loadSky(emodEntry.container);
@@ -516,6 +572,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         loadMaterialTextures();
         propMeshes_.clear(); // their materials belong to the previous level
         movers_.clear();
+        moverById_.clear();
         propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);
         levelTriangles_ = triangles_.size();

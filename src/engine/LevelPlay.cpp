@@ -3,6 +3,7 @@
 // themselves live in game/Actors (no SDL there, so they are unit tested).
 
 #include "engine/AssetBrowser.hpp"
+#include "frontend/UiFont.hpp"
 
 #include "core/FileSystem.hpp"
 #include "formats/asura/Chunks.hpp"
@@ -161,50 +162,120 @@ void AssetBrowser::spawnProps(bool solid) {
         for (auto& c : centre) c /= static_cast<float>(std::max<std::size_t>(1, m->pos.size()));
         d.centre = centre;
         d.height = hi - lo;
+        d.lo = {1e30f, 1e30f, 1e30f};
+        d.hi = {-1e30f, -1e30f, -1e30f};
+        for (const auto& v : d.base)
+            for (std::size_t i = 0; i < 3; ++i) { d.lo[i] = std::min(d.lo[i], v[i]); d.hi[i] = std::max(d.hi[i], v[i]); }
         d.type = e.type;
+        d.id = e.id;
+        d.events = e.events;
         if (e.mover) {
             const auto a = world::fromData(e.moverStart), b = world::fromData(e.moverEnd);
+            d.mover = true;
             d.path = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
-            d.speed = e.moverSpeed;
+            d.time = e.moverTime;
+            d.flags = e.moverFlags;
             d.sounds = e.moverSounds;
+            d.linked = e.moverLinked;
+            // Not moving: at the open end if it starts open (flag 2).
+            d.open = (d.flags & 2) ? 1.0f : 0.0f;
+            d.flags &= ~0xCu;
+            if (d.open > 0)
+                for (std::size_t k = 0; k < d.base.size(); ++k)
+                    for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + d.path[i];
+            moverById_[d.id] = movers_.size();
         }
         movers_.push_back(std::move(d));
     }
     if (solid) propsSolid_ = placed;
     else
-        propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model (open when near){}", propsSolid_,
-                                propsMissing_ ? std::format(", {} props without a mesh", propsMissing_) : std::string(), movers_.size(),
+        propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model ({} movers){}", propsSolid_,
+                                propsMissing_ ? std::format(", {} props without a mesh", propsMissing_) : std::string(), movers_.size(), moverById_.size(),
                                 worldSpaceMeshes_ ? std::format(", {} meshes in level space", worldSpaceMeshes_) : std::string());
 }
 
-// Movers go along their own path (ENTI 0x13: start to end at their speed)
-// while the player is near, and back. What really sets a door going is the
-// level's trigger volumes (ENTI 0x14), not decoded yet: for now nearness does.
-// Objects without a path slide up out of the way.
-void AssetBrowser::updateMovers(float dt) {
-    if (!walk_) return;
-    const auto& p = player_.position;
-    for (auto& d : movers_) {
-        const float dx = d.centre[0] - p[0], dz = d.centre[2] - p[2], dy = d.centre[1] - (p[1] + 1);
-        const bool near = dx * dx + dz * dz < 9.0f && std::fabs(dy) < 3.0f;
-        const float length = std::sqrt(d.path[0] * d.path[0] + d.path[1] * d.path[1] + d.path[2] * d.path[2]);
-        if (d.speed > 0 && length < 1e-3f) continue; // a mover that does not move
-        const float rate = length > 1e-3f && d.speed > 0 ? d.speed / length : 2.0f;
-        const float before = d.open;
-        d.open = std::clamp(d.open + (near ? dt : -dt) * rate, 0.0f, 1.0f);
-        // The mover's own sounds: start when it sets off, stop when it arrives
-        // (the loop sound is not played yet).
-        const int moving = d.open > before ? 1 : d.open < before ? -1 : 0;
-        if (moving != d.moving) {
-            const std::size_t set = (moving == 0 ? d.moving : moving) > 0 ? 0 : 3;
-            playSoundAt(moving == 0 ? d.sounds[set + 2] : d.sounds[set], d.centre);
-            d.moving = moving;
+// Movers as the original runs them (0x44FF70 messages, 0x44FB20 motion,
+// docs/SCRIPTING.md "Movers"): no opening on approach and no closing by
+// itself; level scripts, triggers and linked movers send the messages.
+void AssetBrowser::moverEvent(const MoverDraw& d, std::uint16_t event) {
+    for (const auto& [ev, list] : d.events)
+        if (ev == event) script_.sendList(list, d.id);
+}
+
+void AssetBrowser::moverMessage(std::uint32_t id, std::uint16_t type, bool relayed) {
+    const auto it = moverById_.find(id);
+    if (it == moverById_.end()) return;
+    if (!relayed) {
+        // The first pass sends a copy to every linked mover and to itself.
+        const auto linked = movers_[it->second].linked;
+        for (auto other : linked)
+            if (other != 999 && other != id) moverMessage(other, type, true);
+        moverMessage(id, type, true);
+        return;
+    }
+    auto& d = movers_[it->second];
+    switch (type) {
+    case 3: // open
+        if (d.flags & 1) {
+            d.flags |= 8;
+            playSoundAt(d.sounds[8], d.centre);
+        } else if (!(d.flags & 2)) {
+            d.flags |= 2 | 4;
+            playSoundAt(d.sounds[0], d.centre);
+            moverEvent(d, 5);
         }
-        if (d.open == before) continue;
-        std::array<float, 3> shift{0, d.open * d.height * 0.95f, 0};
-        if (length > 1e-3f) shift = {d.path[0] * d.open, d.path[1] * d.open, d.path[2] * d.open};
+        break;
+    case 4: // close
+        if (d.flags & 2) {
+            d.flags |= 4;
+            playSoundAt(d.sounds[3], d.centre);
+            moverEvent(d, 7);
+        }
+        d.flags &= ~2u;
+        break;
+    case 0xB: // lock: an open door closes
+        if (!(d.flags & 1) && !(d.flags & 2) && !(d.flags & 4)) playSoundAt(d.sounds[6], d.centre);
+        d.flags |= 1;
+        if (d.flags & 2) {
+            d.flags = (d.flags | 4) & ~2u;
+            playSoundAt(d.sounds[3], d.centre);
+            moverEvent(d, 7);
+        }
+        break;
+    case 0xC: // unlock
+        if ((d.flags & 1) && !(d.flags & 2) && !(d.flags & 4)) playSoundAt(d.sounds[7], d.centre);
+        d.flags &= ~1u;
+        break;
+    default: break;
+    }
+}
+
+void AssetBrowser::updateMovers(float dt) {
+    for (auto& d : movers_) {
+        if (!d.mover || !(d.flags & 4)) continue;
+        const bool opening = (d.flags & 2) != 0;
+        const float rate = d.time > 1e-4f ? 1.0f / d.time : 1e4f;
+        d.open = std::clamp(d.open + (opening ? dt : -dt) * rate, 0.0f, 1.0f);
+        if (!opening) {
+            // A closing mover that meets a living character goes back to
+            // open and keeps trying (the test is against the box it fills
+            // when closed).
+            auto inside = [&](const std::array<float, 3>& feet, float r, float h) {
+                return feet[0] + r > d.lo[0] && feet[0] - r < d.hi[0] && feet[2] + r > d.lo[2] && feet[2] - r < d.hi[2] &&
+                       feet[1] + h > d.lo[1] && feet[1] < d.hi[1];
+            };
+            bool blocked = walk_ && !gamePlayer_.dead() && inside(player_.position, 0.35f, 1.8f); // player size: ours
+            for (const auto& a : actors_) blocked = blocked || (a.health > 0 && inside(a.position, a.radius, a.height));
+            if (blocked) d.open = 1.0f;
+        }
+        const bool arrived = opening ? d.open >= 1.0f : d.open <= 0.0f;
+        if (arrived) {
+            d.flags &= ~4u;
+            playSoundAt(d.sounds[opening ? 2 : 5], d.centre);
+            moverEvent(d, opening ? 6 : 8);
+        }
         for (std::size_t k = 0; k < d.base.size(); ++k)
-            for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + shift[i];
+            for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + d.path[i] * d.open;
     }
 }
 
@@ -650,10 +721,7 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         gamePlayer_.select(gamePlayer_.current);
     } else if (slot == Bind::Melee) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
-        if (rules_.punch(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev).actor) {
-            gameMessage_ = "Punch!";
-            gameMessageTime_ = 0.4f;
-        }
+        (void)rules_.punch(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev); // no text: the original shows none
     }
     updateActorGeometry();
 }
@@ -666,23 +734,15 @@ void AssetBrowser::stepGame(float dt) {
     if (fire && !wasDead) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
         const int before = gamePlayer_.ammo;
-        const bool punch = gamePlayer_.punching();
-        const auto hit = rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
-        if (punch && hit.actor) {
-            gameMessage_ = "Punch!";
-            gameMessageTime_ = 0.4f;
-        }
+        (void)rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
         if (gamePlayer_.ammo < before) {
             weaponKick_ = 1;
             muzzleFlash_ = 0.05f;
         }
     }
     const auto stepEv = rules_.step(actors_, gamePlayer_, walkWorld_, player_.position, player_.eye(), dt);
-    for (auto i : ev.died) {
-        const auto& a = actors_[i];
-        gameMessage_ = a.hostile() ? "Perp down" : "Civilian casualty!";
-        gameMessageTime_ = 2;
-    }
+    // Our "Punch!", "Perp down" and "Civilian casualty!" texts are gone:
+    // nothing in the original was found to show them.
     (void)stepEv;
     // Armed perps who are down or cuffed drop their guns (ours: not traced);
     // the action key picks one up.
@@ -728,6 +788,37 @@ void AssetBrowser::drawGameHud(float w, float h) {
         SDL_SetRenderDrawColor(renderer_, 255, 230, 160, 40);
         const SDL_FRect all{0, 0, w, h};
         SDL_RenderFillRect(renderer_, &all);
+    }
+    const Uint64 now = SDL_GetTicks();
+    const float hudDt = hudTicks_ ? std::min(0.1f, static_cast<float>(now - hudTicks_) / 1000.0f) : 0.0f;
+    hudTicks_ = now;
+    if (hud_.loaded()) {
+        // The original's HUD. Values the game does not model yet are ours:
+        // law meter at its start (50), one medi-pack, no shield, no grenades.
+        HudState s;
+        s.health = gamePlayer_.maxHealth > 0 ? gamePlayer_.health / gamePlayer_.maxHealth * 100 : 0;
+        auto hudId = [](game::Weapon wpn) {
+            if (wpn == game::Weapon::None) return 3;
+            if (wpn == game::Weapon::Lawgiver) return 4; // standard rounds: the first of the six types
+            return static_cast<int>(wpn);
+        };
+        s.weaponId = hudId(gamePlayer_.weapon);
+        s.clip = gamePlayer_.ammo;
+        s.clipSize = game::Player::kMagazine;
+        s.reserve = gamePlayer_.reserve;
+        s.reloading = gamePlayer_.reloadTimer > 0;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto wpn = static_cast<int>(i) == gamePlayer_.current ? gamePlayer_.weapon : gamePlayer_.slots[i].weapon;
+            s.slotIds[i] = wpn == game::Weapon::None ? 0 : hudId(wpn);
+        }
+        s.currentSlot = gamePlayer_.current;
+        s.prompt = gamePrompt_;
+        hud_.draw(renderer_, w, h, s, hudDt);
+        if (gameMessageTime_ > 0 && !gameMessage_.empty())
+            if (const auto* f = hud_.font(); f && f->loaded())
+                f->draw(renderer_, gameMessage_, w * 0.5f, h * 0.9f, w / 1280.0f * 1.25f, SDL_FColor{0.3f, 0.78f, 1.0f, 1.0f},
+                        ui::kTextCentre | ui::kTextBottom | ui::kTextWrap, w * 0.6f);
+        return;
     }
     // Crosshair.
     SDL_SetRenderDrawColor(renderer_, 230, 230, 230, 200);

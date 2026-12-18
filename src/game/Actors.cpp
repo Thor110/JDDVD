@@ -141,7 +141,15 @@ Events Rules::step(std::vector<Actor>& actors, Player& player, const CollisionWo
         auto& a = actors[i];
         a.timer += dt;
         a.fireCooldown = std::max(0.0f, a.fireCooldown - dt);
-        if (!a.alive() || a.state == Actor::State::Surrender || !a.hostile() || player.dead()) continue;
+        if (!a.alive() || !a.active) continue;
+        if (a.sayTime > 0) {
+            // Saying a line: stand still and turn to the player.
+            a.sayTime = std::max(0.0f, a.sayTime - dt);
+            const float diff = wrapAngle(yawTowards(a.position, feet) - a.yaw);
+            a.yaw = wrapAngle(a.yaw + std::clamp(diff, -tuning.turnRate * dt, tuning.turnRate * dt));
+            continue;
+        }
+        if (a.state == Actor::State::Surrender || !a.hostile() || player.dead()) continue;
         const float dist = distance(a.position, feet);
         const bool sees = dist < tuning.sightRange && lineOfSight(world, a.eye(), eye);
         if (a.state == Actor::State::Idle) {

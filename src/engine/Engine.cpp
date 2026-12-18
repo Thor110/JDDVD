@@ -121,6 +121,7 @@ void Engine::initFrontEnd() {
     hooks.musicTrack = [this] { return browser_->musicTrack(); };
     frontend_ = std::make_unique<frontend::FrontEnd>(window_, renderer_, index_, data_->root, profiles, std::move(hooks));
     browser_->setControls(&frontend_->profile());
+    browser_->setHudFont(&frontend_->titleFont());
     log::info("profiles: {}", profiles.string());
     SDL_SetRenderLogicalPresentation(renderer_, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
     SDL_SetWindowTitle(window_, "Judge Dredd: Dredd vs Death (JDDVD)");
