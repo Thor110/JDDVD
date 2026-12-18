@@ -50,10 +50,14 @@ The original's world is **y-down**. Three findings agree:
 - A jump subtracts 5 from the body's y velocity.
 - The skeletons stand upright in the model viewer only when y points down.
 
-The engine is y-up. Every position from the data is turned 180° about the x
-axis on load, so (x, y, z) becomes (x, −y, −z). That is a rotation and not
-a mirror, so left and right stay where they were. A yaw from the data
-becomes π − yaw. All of this lives in `src/game/WorldSpace.hpp`.
+The engine is y-up. Only y changes sign on load: (x, y, z) becomes
+(x, −y, z). That is a mirror. We first turned the data 180° about x
+((x, −y, −z)), which kept handedness, but playing both games side by side
+showed every level left-right reversed: in SP_00 the original's first turn
+is to the right, ours went left. So the original's data and its screen
+differ in handedness, and the mirror matches what the original shows. A
+yaw from the data is unchanged, and a rotation (x, y, z, w) becomes
+(−x, y, −z, w). All of this lives in `src/game/WorldSpace.hpp`.
 
 ## Player movement
 

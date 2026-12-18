@@ -483,18 +483,23 @@ void testProfile() {
 }
 
 void testWorldSpace() {
-    // The data is y-down; a half turn about x makes it y-up without a mirror.
+    // The data is y-down; only y changes sign (a mirror: a half turn about x
+    // left every level reversed left to right against the original).
     const auto p = world::fromData({1.0f, 2.0f, 3.0f});
-    CHECK(p[0] == 1.0f && p[1] == -2.0f && p[2] == -3.0f);
+    CHECK(p[0] == 1.0f && p[1] == -2.0f && p[2] == 3.0f);
+    const auto back = world::fromData(p);
+    CHECK(back[0] == 1.0f && back[1] == 2.0f && back[2] == 3.0f);
     // A floor normal in the data points to -y (the original's floor test): up here.
     CHECK(world::fromData({0.0f, -1.0f, 0.0f})[1] == 1.0f);
-    // Handedness kept: x cross y = z before and after.
+    // Handedness flips: x cross y = -z after the mapping.
     const auto x = world::fromData({1, 0, 0}), y = world::fromData({0, 1, 0}), z = world::fromData({0, 0, 1});
     const std::array<float, 3> c{x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
-    CHECK(c == z);
-    // A facing of +x stays +x; facing +z in the data faces -z here.
+    CHECK(c[0] == -z[0] && c[1] == -z[1] && c[2] == -z[2]);
+    // Facings keep their angle: x and z do not change sign.
     CHECK(std::fabs(world::yawFromData(1.5707963f) - 1.5707963f) < 1e-5f);
-    CHECK(std::fabs(std::fabs(world::yawFromData(0.0f)) - 3.1415927f) < 1e-5f);
+    CHECK(std::fabs(world::yawFromData(0.0f)) < 1e-5f);
+    const auto q = world::rotationFromData({0.1f, 0.2f, 0.3f, 0.9f});
+    CHECK(q[0] == -0.1f && q[1] == 0.2f && q[2] == -0.3f && q[3] == 0.9f);
 }
 
 void testRasterizer() {

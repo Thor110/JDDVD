@@ -558,8 +558,8 @@ void AssetBrowser::updateActorGeometry() {
             const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
             const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
             game::skin(m.verts, m.bind, pose, skinned);
-            const float phi = a.yaw + std::numbers::pi_v<float>;
-            const float c = std::cos(phi), s = std::sin(phi);
+            // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
+            const float c = std::cos(a.yaw), s = std::sin(a.yaw);
             const float squash = a.state == game::Actor::State::Surrender && set.surrender < 0 ? 0.72f : 1.0f;
             for (std::size_t k = 0; k < skinned.size(); ++k) {
                 const auto l = world::fromData(skinned[k]);
@@ -569,9 +569,8 @@ void AssetBrowser::updateActorGeometry() {
             ++skinnedActors_;
             continue;
         }
-        // The model faces -z; turn it to face (sin yaw, 0, cos yaw).
-        const float phi = a.yaw + std::numbers::pi_v<float>;
-        const float c = std::cos(phi), s = std::sin(phi);
+        // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
+        const float c = std::cos(a.yaw), s = std::sin(a.yaw);
         float pitch = 0, squash = 1;
         bool hidden = false;
         if (a.state == game::Actor::State::Dead) pitch = std::min(1.0f, a.timer / 0.6f) * std::numbers::pi_v<float> * 0.5f;
@@ -586,7 +585,7 @@ void AssetBrowser::updateActorGeometry() {
             if (hidden) { out = a.position; continue; }
             const auto& l = d.mesh->local[k];
             const float y = l[1] * squash;
-            const float y2 = y * cp - l[2] * sp, z2 = y * sp + l[2] * cp; // fall backwards
+            const float y2 = y * cp + l[2] * sp, z2 = l[2] * cp - y * sp; // fall backwards (-z)
             out = {a.position[0] + l[0] * c + z2 * s, a.position[1] + y2 + (pitch > 0 ? 0.05f : 0.0f), a.position[2] - l[0] * s + z2 * c};
         }
     }
@@ -636,7 +635,8 @@ void AssetBrowser::loadViewWeapon() {
     // Until then the whole model is fitted into a small box low on the right
     // of the view, so it can never cover the screen: its longest side is
     // 0.3 units, its centre 0.45 in front of the eye. The data is y-down, so
-    // y and z are flipped (a turn about x, never a mirror).
+    // y flips as in world::fromData; x and z also flip (a half turn about y)
+    // so the barrel still points away from the eye.
     std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
     for (const auto& v : mesh.vertices)
         for (std::size_t i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], v.pos[i]); hi[i] = std::max(hi[i], v.pos[i]); }
@@ -645,7 +645,7 @@ void AssetBrowser::loadViewWeapon() {
     const float scale = 0.3f / extent;
     const std::array<float, 3> centre{(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
     for (const auto& v : mesh.vertices) {
-        const float x = (v.pos[0] - centre[0]) * scale + 0.2f;
+        const float x = -(v.pos[0] - centre[0]) * scale + 0.2f;
         const float y = -(v.pos[1] - centre[1]) * scale - 0.2f;
         const float z = -(v.pos[2] - centre[2]) * scale + 0.45f;
         weaponVerts_.push_back({x, y, z, v.uv[0], v.uv[1], 1, 1, 1});

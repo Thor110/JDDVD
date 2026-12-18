@@ -398,8 +398,8 @@ Skeletons are y-down: the head sits at -y from the chest, and the legs at
 +y from the pelvis. The Animations tab draws them upright; V flips that.
 
 Levels, props, entity and start-point positions are y-down too. The engine
-turns them 180° about x on load ((x, y, z) to (x, −y, −z)); see "World
-space" in EXECUTABLE_MAP.md. Before report 28 the levels were drawn upside
+negates y on load ((x, y, z) to (x, −y, z), a mirror that matches the
+original's screen); see "World space" in EXECUTABLE_MAP.md. Before report 28 the levels were drawn upside
 down, which is why walls and floors seemed to be missing.
 
 ### Bink video (startup movies) — `src/formats/bink/BinkVideo.cpp`

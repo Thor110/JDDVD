@@ -12,7 +12,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 
 | Item | Status | Now | Needed |
 |---|---|---|---|
-| Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data turned to y-up | Lighting (LITE) and lightmaps |
+| Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data mirrored to y-up (left and right as in the original) | Lighting (LITE) and lightmaps |
 | Level collision | done | Static triangles; doors and lifts push bodies out of their boxes (ours) | Lifts carrying the player |
 | Doors and lifts (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
