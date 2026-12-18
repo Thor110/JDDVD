@@ -11,30 +11,30 @@ Where an area's job is not known yet, it says "unknown". The names are ours.
 
 | Range | Area | Functions |
 |---|---|---|
-| 401000–41C000 | Core: resource containers, maths, the material table (0x404xxx), collision and body physics (0x40E110, 0x40F870, 0x40FD70) | 420 |
-| 41C000–427000 | Particles and weather (particle templates, rain drops) | 220 |
-| 427000–433000 | Unknown | 252 |
-| 433000–43F000 | Level chunk loaders: a dispatcher at 0x438260; SKYB 0x43A190, TXFL 0x43A4B0, MTRL 0x438F90, ENTI 0x435F90, STPS 0x43A290 | 219 |
+| 401000–41C000 | Core: resource containers, maths, level visibility (pass 0x41A8F0, visible test 0x419E50, box test 0x41BA50), the material table (0x404xxx; each MTRL chunk replaces it, 0x404590) and texture table (each TEXT replaces it, 0x4067C0), collision and body physics (0x40E110, 0x40F870, 0x40FD70) | 420 |
+| 41C000–427000 | Particles and weather (named templates 0x420C30, system build 0x421660, per frame 0x421890, colour 0x4223B0; docs/EFFECTS.md; rain drops); the view's sphere test 0x41D180; the beam pool (make 0x41D6B0, per frame 0x41DE10, find 0x41DC90, free 0x41DD60) | 220 |
+| 427000–433000 | Sound: level ambience emitters (PHON records, 0x427440–0x4278E0; per-frame pass 0x427480), the voice pool (0x428xxx: volume 0x428970, pitch 0x428A50, distances 0x428AD0, gain by distance and box 0x428C90/0x4280A0, occlusion 0x428B80, play 0x429720); the rest unknown | 252 |
+| 433000–43F000 | Level chunk loaders: a dispatcher at 0x438260; MLIN 0x4390D0, SKYB 0x43A190, TXFL 0x43A4B0, MTRL 0x438F90, ENTI 0x435F90, STPS 0x43A290, LITE 0x437DB0. Model lights: built from LITE (0x43B5D0), chosen per model (0x43C120, 0x43B880), dynamic ones added by effects (0x43C2F0) | 219 |
 | 43F000–459000 | Multiplayer administration and more; mostly unknown | 643 |
 | 459000–45C000 | Console: commands, variables, remote commands | 55 |
 | 45C000–462000 | Unknown | 164 |
 | 462000–466000 | Cutscenes | 68 |
-| 466000–46D800 | Unknown; called from the front end and the save code | 238 |
+| 466000–46D800 | Cutscenes: event factory 0x467A70 (types 0-9), events (0x4674E0 type 4, 0x467590 types 6/7, 0x4679D0/0x4675F0 type 9); called from the front end and the save code | 238 |
 | 46D800–46DF00 | Entity loading | — |
 | 46DF00–46EA00 | Platform: timer, message pump, keyboard, window creation | — |
-| 46EA00–47A600 | Direct3D 8 renderer: fog texture, shaders, screenshots (0x479E00) | 149 |
+| 46EA00–47A600 | Direct3D 8 renderer: the level pass 0x474E00 (back faces culled: cull mode set by 0x4799A0), fog texture, shaders, screenshots (0x479E00) | 149 |
 | 47A600–47D300 | Sound (DirectSound, WAV) | 101 |
 | 47D300–47E100 | DirectInput | 26 |
 | 47E100–480200 | Network | 48 |
 | 480200–480600 | File input (memory-mapped) | — |
-| 480600–484400 | Render resources: the Env level mesh loader (0x4839A0), meshes (0x483800, 0x483BF0) | 56 |
+| 480600–484400 | Render resources: beams drawn by 0x4812D0/0x480720 (texture specialfx\\beams.bmp, 0x480660); the Env level mesh loader (0x4839A0), meshes (skinned 0x483800, rigid 0x483BF0, multi-part 0x483D80); a multi-part model drawn bone by bone (0x483570: part i at bone i, 0x4726D0) | 56 |
 | 484400–489600 | Saves, checkpoints, network and sentence statistics | 86 |
-| 489600–4A0000 | Front end | 265 |
+| 489600–4A0000 | Front end: the menu backdrop's setup (0x4908D1) and camera cycle (0x490E87; trigger by name 0x490DE0; docs/CUTSCENES.md) | 265 |
 | 4A0000–4DE900 | Game objects: weapons, pickups, character types, the player (0x4AD5A0, 0x4AE5E0, 0x4C4C90, 0x4C7440) | 898 |
 | 4DE900–4EA000 | HUD (docs/HUD.md) | 93 |
 | 4EA000–4F6000 | Unknown | 181 |
 | 4F6000–514700 | Effects and weapons: decals, cape, litter, muzzle flashes | 411 |
-| 514700–51F000 | Speech text (tannoy, scripted lines) | 52 |
+| 514700–51F000 | Speech text (tannoy, scripted lines): the per-level preloads 0x515890 (tannoy, speech 22000 + n) and 0x518210 (scripted, 24000 + n) | 52 |
 | 51F000–550000 | AI: behaviours, fuzzy sets | 791 |
 | 550000–562000 | Game modes, multiplayer rules, votes, console command list | 367 |
 | 562000–56DE00 | Application: start-up, configuration, save files (`*.dsg`), video playback, character list | 242 |
@@ -50,10 +50,14 @@ The original's world is **y-down**. Three findings agree:
 - A jump subtracts 5 from the body's y velocity.
 - The skeletons stand upright in the model viewer only when y points down.
 
-The engine is y-up. Every position from the data is turned 180° about the x
-axis on load, so (x, y, z) becomes (x, −y, −z). That is a rotation and not
-a mirror, so left and right stay where they were. A yaw from the data
-becomes π − yaw. All of this lives in `src/game/WorldSpace.hpp`.
+The engine is y-up. Only y changes sign on load: (x, y, z) becomes
+(x, −y, z). That is a mirror. We first turned the data 180° about x
+((x, −y, −z)), which kept handedness, but playing both games side by side
+showed every level left-right reversed: in SP_00 the original's first turn
+is to the right, ours went left. So the original's data and its screen
+differ in handedness, and the mirror matches what the original shows. A
+yaw from the data is unchanged, and a rotation (x, y, z, w) becomes
+(−x, y, −z, w). All of this lives in `src/game/WorldSpace.hpp`.
 
 ## Player movement
 
@@ -128,7 +132,8 @@ Piercing", 0x36E..0x369). It also has the rules the player sees:
   have Weapon 1, Weapon 2, Prev/Next ammo type, Melee and Drop weapon.
 - "Press action to swap weapon" (0x26A) and "Press action to get ammo"
   (0x360): guns are picked up with the action key, not by walking over them.
-  0x26A is shown by `FUN_00535ce0` in single player (game type 0).
+  The 0x26A in `FUN_00535ce0` is an NPC speech id, not this string; the
+  prompt comes through index 11 of the use-prompt table (docs/SCRIPTING.md section 8).
 - "Grab the Lawgiver in front of the range" (training, 0x260): the Lawgiver
   is a pickup placed in the level, so the player starts without it.
 - Medi-paks: "allow you to automatically recharge your health bar to full
@@ -164,7 +169,7 @@ what it is, where that is known.
 | 0x800E | 0x78 | AI spawner naming a template ("VampireM_SeekPlayer") |
 | 0x8012, 0x8013, 0x801D | 0x13C, 0x140, – | one shared class |
 | 0x8019 | 0xD0 | man trap (`mantrap`, `mantrap_anim`) |
-| 0x8016 | 0xAC | 263 placed in 15 files, also in saves; shares its base class 0x4B79D0 with type 0x17. Its constructor (0x4B8370) sets a field to 0x150 and registers the object in the global entity list at 0x67D6A8. The records hold an id and two distance pairs, more like a sound emitter than a pickup (see FORMATS.md); the report tests the id against the level's sound names |
+| 0x8016 | 0xAC | Tannoy (constructor 0x4B8370, reader 0x4B86B0, handler 0x4B8500): message 3 plays line n once (speech 22000 + n, "tannoy" text n) by posting 0x8067 to itself, 4 stops it (0x806C). 263 placed. Shares its base class 0x4B79D0 with type 0x17 (docs/SCRIPTING.md 7a) |
 | 0x801A | 0xAC | psi cage (`Psi_Cage_Closed`) |
 | 0x801C | 0x44 | team flag in deathmatch and arcade levels (`tag_b.asr` is loaded nearby) |
 | 0x801F | 0xA4 | arcade spawn list |

@@ -81,7 +81,8 @@ As in the original (EXECUTABLE_MAP.md, "Weapons"):
 
 Punches reach 2.5 units straight ahead, as the original's player (NPCs
 1.75, bots 2.0; 0x4EFD30, 0x4F58D0), and show no text: the original has
-none. Still ours until traced: the punch's damage (15) and rate (twice a
+none. Nor do the challenge, arrests, pickups or weapon switching: our
+texts for them are gone. Still ours until traced: the punch's damage (15) and rate (twice a
 second, from Melee, or from Fire with no gun), every gun firing like the Lawgiver,
 a 25-round magazine, perps dropping their gun with 12 rounds when stopped,
 and dropped guns drawn as a small turning gold box. The level's own pickups

@@ -68,26 +68,39 @@ constexpr float kEdgeSlack = 1e-4f; // in barycentric units
 inline int wrap(int i, int n, bool pow2) { return pow2 ? (i & (n - 1)) : ((i % n) + n) % n; }
 inline int clampIndex(int i, int n) { return std::clamp(i, 0, n - 1); }
 
-// Bilinear sample of one mip level, wrapping; returns 0xAARRGGBB as floats.
-inline void sample(const Texture& t, const Texture::Level& lv, float u, float v, float out[4]) {
-    const bool pow2 = (lv.width & (lv.width - 1)) == 0 && (lv.height & (lv.height - 1)) == 0;
-    const float x = u * static_cast<float>(lv.width) - 0.5f, y = v * static_cast<float>(lv.height) - 0.5f;
-    const float fx0 = std::floor(x), fy0 = std::floor(y);
-    const float fx = x - fx0, fy = y - fy0;
-    const int ix = static_cast<int>(fx0), iy = static_cast<int>(fy0);
-    const int x0 = t.clampEdges ? clampIndex(ix, lv.width) : wrap(ix, lv.width, pow2);
-    const int x1 = t.clampEdges ? clampIndex(ix + 1, lv.width) : wrap(ix + 1, lv.width, pow2);
-    const int y0 = t.clampEdges ? clampIndex(iy, lv.height) : wrap(iy, lv.height, pow2);
-    const int y1 = t.clampEdges ? clampIndex(iy + 1, lv.height) : wrap(iy + 1, lv.height, pow2);
-    const std::uint32_t* base = t.pixels.data() + lv.offset;
-    const auto at = [&](int px, int py) { return base[static_cast<std::size_t>(py) * static_cast<std::size_t>(lv.width) + static_cast<std::size_t>(px)]; };
-    const std::uint32_t a = at(x0, y0), b = at(x1, y0), c = at(x0, y1), d = at(x1, y1);
-    const float wa = (1 - fx) * (1 - fy), wb = fx * (1 - fy), wc = (1 - fx) * fy, wd = fx * fy;
-    for (int k = 0; k < 4; ++k) {
-        const int sh = 24 - k * 8; // A, R, G, B
-        out[k] = static_cast<float>(a >> sh & 0xFF) * wa + static_cast<float>(b >> sh & 0xFF) * wb + static_cast<float>(c >> sh & 0xFF) * wc +
-                 static_cast<float>(d >> sh & 0xFF) * wd;
+// Floor of x * 256 as an integer (8 bits of fraction), without a call.
+inline int floorFixed8(float x) {
+    const float f = x * 256.0f;
+    const auto i = static_cast<int>(f);
+    return static_cast<float>(i) > f ? i - 1 : i;
+}
+
+// Bilinear sample of one mip level, wrapping (or clamped); 0xAARRGGBB.
+// Integer weights of 1/256, two channels at a time: the same filter as
+// before at a fraction of the cost.
+inline std::uint32_t sample(const Texture& t, const Texture::Level& lv, float u, float v) {
+    const int fx = floorFixed8(u * static_cast<float>(lv.width) - 0.5f), fy = floorFixed8(v * static_cast<float>(lv.height) - 0.5f);
+    const int ix = fx >> 8, iy = fy >> 8;
+    const auto wx = static_cast<std::uint32_t>(fx & 0xFF), wy = static_cast<std::uint32_t>(fy & 0xFF);
+    int x0, x1, y0, y1;
+    if (t.clampEdges) {
+        x0 = clampIndex(ix, lv.width); x1 = clampIndex(ix + 1, lv.width);
+        y0 = clampIndex(iy, lv.height); y1 = clampIndex(iy + 1, lv.height);
+    } else {
+        const bool pow2 = (lv.width & (lv.width - 1)) == 0 && (lv.height & (lv.height - 1)) == 0;
+        x0 = wrap(ix, lv.width, pow2); x1 = wrap(ix + 1, lv.width, pow2);
+        y0 = wrap(iy, lv.height, pow2); y1 = wrap(iy + 1, lv.height, pow2);
     }
+    const std::uint32_t* base = t.pixels.data() + lv.offset;
+    const auto row0 = base + static_cast<std::size_t>(y0) * static_cast<std::size_t>(lv.width);
+    const auto row1 = base + static_cast<std::size_t>(y1) * static_cast<std::size_t>(lv.width);
+    const auto lerp = [](std::uint32_t a, std::uint32_t b, std::uint32_t w) {
+        const std::uint32_t iw = 256 - w;
+        const std::uint32_t rb = ((a & 0x00FF00FFu) * iw + (b & 0x00FF00FFu) * w) >> 8 & 0x00FF00FFu;
+        const std::uint32_t ag = ((a >> 8 & 0x00FF00FFu) * iw + (b >> 8 & 0x00FF00FFu) * w) & 0xFF00FF00u;
+        return rb | ag;
+    };
+    return lerp(lerp(row0[x0], row0[x1], wx), lerp(row1[x0], row1[x1], wx), wy);
 }
 
 } // namespace
@@ -177,7 +190,7 @@ void Rasterizer::draw(const Vertex& a, const Vertex& b, const Vertex& c, const T
         t.maxY = std::max({t.p[0].y, t.p[1].y, t.p[2].y});
         const float minX = std::min({t.p[0].x, t.p[1].x, t.p[2].x}), maxX = std::max({t.p[0].x, t.p[1].x, t.p[2].x});
         if (t.maxY < 0 || t.minY >= static_cast<float>(height_) || maxX < 0 || minX >= static_cast<float>(width_)) continue;
-        (texture && texture->alphaBlend ? blendTris_ : tris_).push_back(t);
+        (texture && (texture->alphaBlend || texture->additive) ? blendTris_ : tris_).push_back(t);
     }
 }
 
@@ -200,6 +213,7 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
     const Texture* tex = t.texture && !t.texture->levels.empty() ? t.texture : nullptr;
     const bool cutout = tex && tex->cutout;
     const bool blend = tex && tex->alphaBlend;
+    const bool additive = tex && tex->additive;
     // Mip level per pixel from the screen-space derivatives of the
     // perspective-correct u, v. u = U / w with U = u/w and w = 1/z both
     // linear on screen, so du/dx = (dU/dx - u * dw/dx) / w. (Taking one
@@ -210,40 +224,78 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
     const float dWdx = A0 * p0.w + A1 * p1.w + A2 * p2.w, dWdy = B0 * p0.w + B1 * p1.w + B2 * p2.w;
     const float dUdx = A0 * p0.uw + A1 * p1.uw + A2 * p2.uw, dUdy = B0 * p0.uw + B1 * p1.uw + B2 * p2.uw;
     const float dVdx = A0 * p0.vw + A1 * p1.vw + A2 * p2.vw, dVdy = B0 * p0.vw + B1 * p1.vw + B2 * p2.vw;
+    const float dRdx = A0 * p0.rw + A1 * p1.rw + A2 * p2.rw, dGdx = A0 * p0.gw + A1 * p1.gw + A2 * p2.gw, dBdx = A0 * p0.bw + A1 * p1.bw + A2 * p2.bw;
     const float texW = tex ? static_cast<float>(tex->width) : 0.0f, texH = tex ? static_cast<float>(tex->height) : 0.0f;
     for (int y = y0; y <= y1; ++y) {
-        const float py = static_cast<float>(y) + 0.5f, px = static_cast<float>(x0) + 0.5f;
+        const float py = static_cast<float>(y) + 0.5f;
+        // The row's span: where all three edge functions are >= -slack
+        // (each is linear in x), widened by a pixel against rounding; the
+        // per-pixel test below still decides.
+        float lo = static_cast<float>(x0), hi = static_cast<float>(x1);
+        bool empty = false;
+        for (const auto& [A, c] : {std::pair{A0, B0 * py + C0}, std::pair{A1, B1 * py + C1}, std::pair{A2, B2 * py + C2}}) {
+            const float at = -kEdgeSlack - c; // A * (x + 0.5) >= at
+            if (A > 1e-12f) lo = std::max(lo, at / A - 0.5f - 1.0f);
+            else if (A < -1e-12f) hi = std::min(hi, at / A - 0.5f + 1.0f);
+            else if (c < -kEdgeSlack) empty = true;
+        }
+        if (empty || lo > hi) continue;
+        const int xs = std::max(x0, static_cast<int>(std::floor(lo))), xe = std::min(x1, static_cast<int>(std::ceil(hi)));
+        const float px = static_cast<float>(xs) + 0.5f;
         float e0 = A0 * px + B0 * py + C0, e1 = A1 * px + B1 * py + C1, e2 = A2 * px + B2 * py + C2;
+        int level = 0, levelUntil = xs;
+        // The perspective-divided attributes are linear along the row: their
+        // values at the span's start and their steps per pixel.
+        const float W0 = e0 * p0.w + e1 * p1.w + e2 * p2.w;
+        const float R0 = e0 * p0.rw + e1 * p1.rw + e2 * p2.rw, G0 = e0 * p0.gw + e1 * p1.gw + e2 * p2.gw, Bc0 = e0 * p0.bw + e1 * p1.bw + e2 * p2.bw;
+        const float U0 = e0 * p0.uw + e1 * p1.uw + e2 * p2.uw, V0 = e0 * p0.vw + e1 * p1.vw + e2 * p2.vw;
         std::uint32_t* crow = colour_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
         float* drow = depth_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
-        for (int x = x0; x <= x1; ++x, e0 += A0, e1 += A1, e2 += A2) {
+        for (int x = xs; x <= xe; ++x, e0 += A0, e1 += A1, e2 += A2) {
             // A hair of overlap: a pixel centre on an edge two triangles share
             // can round to just outside both, leaving a crack. Drawing it
             // twice is harmless (equal depth keeps the first).
             if (e0 < -kEdgeSlack || e1 < -kEdgeSlack || e2 < -kEdgeSlack) continue;
-            const float w = e0 * p0.w + e1 * p1.w + e2 * p2.w;
+            const float k = static_cast<float>(x - xs);
+            const float w = W0 + k * dWdx;
             if (w <= drow[x]) continue;
             const float z = 1.0f / w;
-            float r = (e0 * p0.rw + e1 * p1.rw + e2 * p2.rw) * z;
-            float g = (e0 * p0.gw + e1 * p1.gw + e2 * p2.gw) * z;
-            float b = (e0 * p0.bw + e1 * p1.bw + e2 * p2.bw) * z;
+            float r = (R0 + k * dRdx) * z;
+            float g = (G0 + k * dGdx) * z;
+            float b = (Bc0 + k * dBdx) * z;
             if (tex) {
-                const float u = (e0 * p0.uw + e1 * p1.uw + e2 * p2.uw) * z;
-                const float v = (e0 * p0.vw + e1 * p1.vw + e2 * p2.vw) * z;
-                int level = 0;
-                if (maxLevel > 0) {
+                const float u = (U0 + k * dUdx) * z;
+                const float v = (V0 + k * dVdx) * z;
+                // The level is worked out at the first pixel of each run of 8
+                // (ours: the footprint changes slowly along a row).
+                if (maxLevel > 0 && x >= levelUntil) {
                     const float ux = (dUdx - u * dWdx) * z * texW, vx = (dVdx - v * dWdx) * z * texH;
                     const float uy = (dUdy - u * dWdy) * z * texW, vy = (dVdy - v * dWdy) * z * texH;
                     const float rho2 = std::max(ux * ux + vx * vx, uy * uy + vy * vy); // texels per pixel, squared
-                    if (rho2 > 1.0f) level = std::min(static_cast<int>(0.5f * fastLog2(rho2)), maxLevel);
+                    level = rho2 > 1.0f ? std::min(static_cast<int>(0.5f * fastLog2(rho2)), maxLevel) : 0;
+                    levelUntil = x + 8;
                 }
-                float texel[4];
-                sample(*tex, tex->levels[static_cast<std::size_t>(level)], u, v, texel);
+                const std::uint32_t bits = sample(*tex, tex->levels[static_cast<std::size_t>(level)], u, v);
+                const float texel[4] = {static_cast<float>(bits >> 24), static_cast<float>(bits >> 16 & 0xFF), static_cast<float>(bits >> 8 & 0xFF),
+                                        static_cast<float>(bits & 0xFF)};
                 if (cutout && texel[0] < 128.0f) continue;
                 if (blend && texel[0] <= 10.0f) continue; // the original's alpha reference
                 r *= texel[1];
                 g *= texel[2];
                 b *= texel[3];
+                if (additive) {
+                    // source alpha, one (the original's blend mode 5): the
+                    // texel's alpha scales what is added
+                    const float a = texel[0] / 255.0f;
+                    r *= a;
+                    g *= a;
+                    b *= a;
+                    const std::uint32_t d = crow[x];
+                    const auto c8 = [](float c) { return static_cast<std::uint32_t>(std::clamp(c + 0.5f, 0.0f, 255.0f)); };
+                    crow[x] = 0xFF000000u | c8(r + static_cast<float>(d >> 16 & 0xFF)) << 16 | c8(g + static_cast<float>(d >> 8 & 0xFF)) << 8 |
+                              c8(b + static_cast<float>(d & 0xFF));
+                    continue; // no depth write
+                }
                 if (blend) {
                     const float a = texel[0] / 255.0f, keep = 1.0f - a;
                     const std::uint32_t d = crow[x];

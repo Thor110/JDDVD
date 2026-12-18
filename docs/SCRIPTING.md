@@ -225,12 +225,16 @@ Methods that can be seen:
   * Then sets bit3 and stores the time.
 * `FUN_00445830(bool)`: set → bits1 and 2 on. Clear → if bit2, bits 1 and 2 off.
 * `FUN_00445870`: before saving, drops bit3 when the cutscene has ended (`FUN_00463d10`).
-* The message handler is *(missing)*. Assume msg 5 (trigger) → play(1,0). *inferred*
+* The message handler is *(missing)*. SP_Menu's script sends 3 to its trigger 100005 at
+  0 s, so messages 3 and 5 play the cutscene. *inferred*
+* The cutscenes themselves (CUTS, CTAC, CTTR, CTAT, CTEV) and their playback:
+  [CUTSCENES.md](CUTSCENES.md).
 
 **Level start:** bit0 entities autoplay an intro cutscene on the first update, when the
 cutscene allows it.
 
 ### Type 10 (`FUN_00454670`, vtable 0x5E6310, 0xB0 bytes): particle or effect emitter, not logic
+Decoded and run: [EFFECTS.md](EFFECTS.md).
 Root entity, not the logic base. `version` (4: 0x40 words; 3: 0x3F words, last word = 0).
 The block holds:
 * position, a direction or rotation and several floats;
@@ -410,19 +414,36 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   fills when closed: our reading).
 * Sounds: 0-2 open start, loop, stop; 3-5 close start, loop, stop; 6 lock,
   7 unlock, 8 denied; 3D, range 30. The loops are not played yet.
-* Not yet: the door as moving collision; portals (a closed door hiding the
-  rooms behind it); the "use" toggle 0x4B51F0 (4 if open, else 3), whose
-  caller is not in the export.
+* Solid: the original moves the door's own collision; ours pushes bodies out
+  of the door's box as it stands.
+* The player opens and closes a door with Action (section 8) only when the
+  door is usable: bit 0 of its object flags (wrapper +0x28). The constructor
+  (0x4B4E60) sets the bit; the object-flags reader (0x4B7510) then reads a
+  u32 count from the record, right after the portal list, and a flags word
+  when the count is 1 or more. A count of 0 clears the bit, and flags with
+  bit 0 set bring an 11-word block after them. No door in SP_00 or SP_02 has
+  room for that block (their placements follow two or three words later),
+  so none of them is usable: the level script opens and closes them (in
+  SP_00, door 100011 closes and locks behind the player, list 18). The test
+  sample (count 2, flags 0x12F720) shows the shape.
+* Not yet: portals (a closed door hiding the rooms behind it).
 
 ## 6. Characters (ENTI 0x8001), handler 0x4D0830
 
 * 3 activate: until then an NPC has no AI, does not speak and does not move.
   Also sends the NPC's own "activated" list (not read yet). 4 deactivates.
-* 0x8008 {u32 speech, f32 time} and 0x8009 {u32 speech, f32, f32, f32 time}
-  queue order 5, "say a line": stand, face the target (the player, 1000),
-  say the line once, finish after the time (default 5). We stand and face
-  the player; the line's sound and subtitle are not traced
-  (speech id → sound and string goes through methods the export lacks).
+* 0x8008 {u32 line, f32 time} and 0x8009 {u32 line, f32 a, f32 b, f32 time}
+  queue order 5, "say a line" (order fields +0x50 line, +0x48 a, +0x4C b,
+  +0x38 time): stand, face the target (the player, 1000), say the line
+  once, finish after the time (default 5). The line is speech 24000 + line
+  and string `line` of the "scripted" table (misc\l_text\scripted\s_En.asr):
+  the scripted-text loader 0x518210 preloads, per level, exactly the speech
+  ids 24000 + n of that level's lines (level 0: 24161..24189 for SP_00's
+  lines 0xA3..0xBB, plus 24000..24044), and the speech resources there are
+  named after the level's scripted dialogue. We stand and face the player
+  and play the line with its subtitle as the order is queued, at full
+  volume (inferred: the order's own code is not in the export; what a and b
+  do is unknown).
 * 0x8007 kill. 0x8003 queues an order by type, 0x8004 changes faction
   attitudes (hostile or friendly), 0x8005 drops the current order, 0x8021
   damage: not implemented.
@@ -435,5 +456,88 @@ Every message goes first to the objectives object (handler not in the
 export). The level data sends 4, 5, 0x8001, 0x8002 and 0x800A to 1000:
 objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
 0x3D7, "Objectives Updated" 0x252, then the objective's text). 0x800B
-(HUD parts), 0x8011 (HUD text {type, string, table}), 0x8014 (push) and
-0x803D go on to the controller. None is acted on yet.
+(HUD parts), 0x8011 (HUD text), 0x8014 (push) and 0x803D go on to the
+controller. 0x800B sets the HUD's part flags (0x4E0C50, docs/HUD.md).
+0x8011 hands its three words to FUN_004E3B00; the decompiled call reads
+them as {type, string, table}, but SP_00's only one is {0x25E, 0, 0}, and
+string 0x25E is the medi-pak tutorial text ("Medi-paks allow you to
+automatically recharge your health bar..."), so we take {string, type,
+table}: type 0 (queue A), table 0 (the main string table). The report lists
+every 0x8011 read both ways. 0x8014 and 0x803D are not acted on yet.
+
+## 7a. Tannoys (ENTI 0x8016), Control's voice
+
+The 0x8016 entity (constructor 0x4B8370, reader 0x4B86B0, handler
+0x4B8500; long taken for pickups) is a tannoy: a line of speech with
+subtitle. Record (after id, type, version): v4 {u32 line, f32 a0, a1, b0,
+b1, u32 bits: 1 a on, 2 b on, 4 flag c, 8 playing}; v3/v2 spell the flags
+as words; v1 {line, a on, a0, a1}; v0 {-, a0, a1} with line 0x150
+(formats/asura/Tannoy.hpp).
+
+* Message 3: unless already playing, set playing and post 0x8067 (to its
+  own id, routing 2) with {line, a on, a0, a1, b on, b0, b1, c}. Message 4:
+  if playing, clear it and post 0x806C {line}. "Playing" stays set after
+  the sound ends, so a tannoy speaks once until stopped.
+* The line is speech 22000 + line and string `line` of the "tannoy" table
+  (misc\l_text\tannoy\t_En.asr). The tannoy loader 0x515890 preloads per
+  level the speech ids 22000 + n its tannoys use: level 0 (SP_00) 22094..22122
+  and 22171..22175, which are `...\scripted\00_training\...
+  justice_dep_control_scripted00_*`: Control guiding Dredd through
+  training, the "helmet" sequence. SP_00 starts them from its script (lists
+  6, 21, 42, 43 send 3 to 0x8016 entities).
+* The 0x8067 handler is not in the export, so the meaning of the two
+  distance pairs and flag c is open. We play the sound at the tannoy with
+  the "on" pair as near / far distances (full volume within near, silent
+  beyond far), else at full volume, and post the line as a type 3 subtitle
+  (inferred). The report's executable section dumps the tannoy vtables.
+
+## 8. Use / Action (0x4AE100, 0x4AB6F0, 0x4E1360)
+
+* Every 0.1 s the controller casts a ray 2.0 units long (0x5EFE50) from the
+  eye along the view; the first entity it meets gives the prompt: its "use
+  kind", an index into the string-id table at 0x5F10E4 (report dc715c23):
+  1 0x222 use, 2 speak, 3 follow, 4 stay, 5 open, 6 close, 7 arrest,
+  8 medical attention, 9 0x22A press and hold, 10 0x237 swap secondary
+  weapon, 11 0x26A swap weapon, 12 0x28C "Door Locked", 13 and 14 0x229.
+* Filters: 8 hidden at full health, 7 hidden when arrests are off for the
+  game type; the prompt clears when the ray meets nothing.
+* Action (press, or held for 9-11) sends 0x803A to what the same ray meets,
+  prompt or not; the object's use method runs. Doors: 0x4B51F0, close if
+  open, else open (locked: the denied sound).
+* The getters (vtable slot 7), read from report ec6f61cc's code bytes:
+  * Door 0x4B5250: 0 unless the wrapper's "usable" bit (+0x28 bit 0) is set
+    (section 5: none of SP_00's doors has it); then 12 "Door Locked" when
+    locked, 6 "close" when open, else 5 "open".
+  * NPC 0x4CF560 (report 622456b4): 0 unless active (+0x5D4 bit 2) and
+    alive; a follower (order 0xE, not released) gives 3 "follow", or 4
+    "stay" while following; 0x548010 gives 14 and a medic (0x547FF0) 8 and
+    a one-shot service order (0x5480A0, order 0x27) 13, all "get medical
+    attention"; a perp who gave up or is held (0x546E70 / 0x546DF0) gives
+    7 "arrest" unless +0x338 bit 4 is set; else 0. **No NPC ever offers
+    "speak"**: what an NPC says comes from the level script (0x8008/0x8009).
+    Its use method 0x4D1420 runs the same tests: follower → toggle follow
+    (0x547F30), medic → medical aid (0x548040), ...
+  * One placed-object family (vtable 0x5EF640): kind = bit 0 of a byte in
+    its component (1 "use"); use calls 0x452FB0. The other placed-object
+    vtables have empty use methods.
+* NPC reply lines (0x535930..0x535F40, the speech ids the decompiler lost;
+  each call picks one at random): {0x280 0x283} {0x26F 0x101 0x273}
+  {0x101 0x102} {0x101 0x102 0x260} {0x299 0x29A 0x29B}
+  {0x28B 0x28D 0x28F 0x290 0x291} {0x276 0x283} {0x274 0x103 0x104 0x277}
+  {0xFB 0x261 0x263 0x264} {0x271 0x272} {0x271 0x272 0x159} {0x297 0x298}
+  {0x28C 0x28E} {0x282 0x284} {0x275 0x106 0x281} {0x262 0x266 0x270}
+  {0xFC 0xFD 0x265} {0x115 0x292 0x293} {0x285 0x286 0x287 0x10E}
+  {0x278 0x279 0x105} {0x27A 0x27B 0x27C} {0xFE 0x267 0x268} {0x269 0x26A}
+  {0x116 0x294 0x117} {0x288 0x110 0x289} {0x107 0x108} {0x109 0x10A 0x27D}
+  {0x26B 0x26C 0x26D} {0x26E 0xFF} {0x295 0x118 0x296} {0x111 0x28A 0x112}
+  {0x27E 0x27F}. Which reply each call is (follow, stay, ...) and the speech
+  id → sound mapping are still to be traced. NPC "speak", "follow"/"stay" (order 0xE, Dredd's voice
+  events 6 and 7 via 0x805E) and medics (order 0x11) are not done.
+* Our pickup prompt still comes from nearness (the original's needs both
+  slots full; its radius at 0x61572C is 1.25, report ec6f61cc).
+* SP_00 opens its doors with trigger volumes too: entering volume 100151
+  sends list 45 (open door 100011), leaving it list 46 (close), and so on
+  for 100154/100153, 100156/100155, 100162/100161, 100171/100170,
+  100177/100176. The first NPC's line (list 4, 0x8009 to 100184) comes
+  from timer 100249, which list 18 enables when the player enters volume
+  100052.

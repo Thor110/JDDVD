@@ -3,16 +3,21 @@
 //
 // SNDN v1: the level's sound list.
 //   u32 count, count x {u32 id, cstring path (pad 4)}     e.g. "sounds\environments\...\x.wav"
-// PHON v6: ambient sound emitters placed in the level.
+// PHON v6: ambient sound emitters placed in the level (loader 0x439B00;
+// every level holds v6).
 //   u32 count, count x 84-byte record:
 //     u32 soundId                (an SNDN id)
 //     f32 position[3]
-//     f32 minDistance, maxDistance
-//     f32 unknown[3]             0 in the samples
-//     f32 volume[2]              (min/max? equal in most samples)
-//     f32 pitch[2]
-//     f32 unknown2
-//     f32 delayA[3], delayB[3]   5,5,5 and 10,10,10 in most samples
+//     f32 minDistance, maxDistance   full volume inside min, silent beyond max
+//     f32 intervalMin, intervalMax   seconds between repeats
+//     f32 startDelay             the first wait is startDelay + intervalMin
+//     f32 volume[2]              min, max: one is picked at random per sound
+//     f32 pitch[2]               min, max: likewise
+//     u32 flags                  bit 0 repeat, 1 panned, 2 box fall-off,
+//                                3 occlusion test, 4 starts on; the loader
+//                                reads bits 0-4 only (the high bytes hold
+//                                leftovers such as 0x41000011)
+//     f32 boxInner[3], boxOuter[3]  half sizes for bit 2 (5,5,5 and 10,10,10 in most)
 //     u32 uniqueId               100000 + index
 //
 // Speech list (RSCF type 0 id 3, "en_sound_list_speech.ini"; report 16):
@@ -53,11 +58,13 @@ struct SoundEmitter {
     std::uint32_t soundId = 0;
     std::array<float, 3> position{};
     float minDistance = 0, maxDistance = 0;
-    std::array<float, 3> unknown{};
+    float intervalMin = 0, intervalMax = 0, startDelay = 0;
     std::array<float, 2> volume{}, pitch{};
-    float unknown2 = 0;
-    std::array<float, 6> delays{};
+    std::uint32_t flags = 0;
+    std::array<float, 3> boxInner{}, boxOuter{};
     std::uint32_t uniqueId = 0;
+
+    static constexpr std::uint32_t kRepeat = 1, kPanned = 2, kBox = 4, kOcclusion = 8, kStartsOn = 0x10;
 };
 
 struct SpeechEntry {

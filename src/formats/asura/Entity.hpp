@@ -63,6 +63,11 @@ struct Entity {
     std::array<float, 3> moverStart{}, moverEnd{};
     float moverTime = 0;
     std::uint32_t moverFlags = 0; // masked with 0x3F: 1 locked, 2 open, 4 moving, 8 denied, 0x10/0x20 portals
+    // The object-flags block after the mover record (reader 0x4B7510): u32
+    // count, then a flags word when count >= 1. Bit 0 lets the player use
+    // the door (getter 0x4B5250, use 0x4B51F0); a count of 0 clears it.
+    std::uint32_t objectFlags = 0;
+    bool usable = false;
     std::array<std::uint32_t, 9> moverSounds{};
     std::vector<std::uint32_t> moverLinked, moverPortals;
 
@@ -87,8 +92,20 @@ struct Entity {
     std::uint32_t musicTrack = 0;
     float musicFade = 0;
     bool musicLoop = true;
+
+    // Cutscene trigger (type 3, 0x4459B0; docs/SCRIPTING.md): u32 version,
+    // the cutscene's name, flags (version >= 1; version 0 means 1), a time
+    // (version >= 4). Flags bit 0: play at level start (when the cutscene
+    // allows autoplay). Where the version word sits is found by looking
+    // for a name after it (0x4459B0 reads from its own data start, which
+    // the report's dump of SP_Menu pins down).
+    bool cutsceneTrigger = false;
+    std::string cutsceneName;
+    std::uint32_t cutsceneFlags = 0;
+    float cutsceneTime = 0;
 };
 
+inline constexpr std::uint16_t kCutsceneEntity = 3;
 inline constexpr std::uint16_t kMoverEntity = 0x13;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 

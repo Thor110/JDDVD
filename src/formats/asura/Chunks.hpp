@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace jddvd::asura {
@@ -91,6 +92,24 @@ struct StringTable {
     std::vector<std::string> strings;
     [[nodiscard]] const std::string& get(std::size_t id) const;
 };
+
+// PTXT (versions up to 5; FUN_00438E90): a named text table.
+//   u32 key (textHash of the name), u32 count, u32 language (v5: the table is
+//   used only when it matches the game's language, 0 English), padded name
+//   (v4 and up), then count strings as in LTXT. Script text names its table
+//   by key: "scripted" (misc\l_text\scripted\s_En.asr, the level script's
+//   lines), "tannoy" (announcements and Control's voice), "control" and
+//   "names" (the rap sheet).
+struct NamedText {
+    std::uint32_t key = 0;
+    std::uint32_t language = 0;
+    std::string name;
+    StringTable strings;
+};
+NamedText decodePTXT(const Chunk& c);
+// The engine's name hash (FUN_004E0690 and the sprite table): lower-case
+// A-Z, '\\' as '/', h = h * 31 + c with c a signed char.
+std::uint32_t textHash(std::string_view name);
 
 // SMSG (version 2): stored messages, in lists. Layout (report 31):
 //   u32 listCount, u32 flag (0 or 1, meaning unknown)

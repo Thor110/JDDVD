@@ -31,14 +31,19 @@
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Particles.hpp"
+#include "formats/asura/Cutscene.hpp"
 #include "formats/asura/Logic.hpp"
 #include "game/Script.hpp"
 #include "formats/asura/Npc.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
+#include "formats/asura/Tannoy.hpp"
 #include "game/ActorClips.hpp"
 #include "game/Music.hpp"
 #include "game/Skinning.hpp"
+#include "formats/asura/Lights.hpp"
+#include "formats/asura/Visibility.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -558,6 +563,8 @@ int cmdValidate(const stdfs::path& root) {
                     for (const auto& f : sky.faces) n += "\n        " + (f.empty() ? std::string("(none)") : f);
                     skyNotes.push_back(std::move(n));
                 }
+                else if (tag == "LITE") (void)asura::decodeLITE(c.version, c.payload);
+                else if (tag == "MLIN") (void)asura::decodeMLIN(c.version, c.payload);
                 else if (tag == "TXFL") (void)asura::decodeTXFL(c);
                 else if (tag == "MTRL") (void)asura::decodeMTRL(c);
                 else if (tag == "HSBB") (void)asura::decodeHSBB(c);
@@ -971,6 +978,297 @@ WavInfo wavInfo(std::span<const std::byte> d) {
         o += 8 + size + (size & 1);
     }
     return w;
+}
+
+// Every ambient emitter of SP_00, SP_01 and SP_Menu as the original reads
+// the record (0x439B00): flags bit 0 repeat, 1 panned, 2 box, 3 occlusion,
+// 4 starts on; and the ambient switches (ENTI 14) that name each.
+void ambienceReport(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "PHON") levels.insert(c.container);
+    for (const char* want : {"sp_00", "sp_01", "sp_menu"}) {
+        for (const auto& level : levels) {
+            if (fs::toLower(level.stem().string()) != want) continue;
+            std::vector<asura::SoundName> names;
+            std::vector<asura::SoundEmitter> emitters;
+            for (const auto* c : index.chunksIn(level, "SNDN"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try { for (auto& n : asura::decodeSNDN(*d)) names.push_back(n); } catch (const std::exception&) {}
+            for (const auto* c : index.chunksIn(level, "PHON"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try { for (auto& e : asura::decodePHON(*d)) emitters.push_back(e); } catch (const std::exception&) {}
+            std::map<std::uint32_t, std::string> switches;
+            for (const auto* c : index.chunksIn(level, "ENTI"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try {
+                    if (auto L = asura::decodeLogic(*d); L && L->type == asura::logic::kAmbientSwitch)
+                        switches[L->ambientId] += std::format(" switch {} ({})", L->id, L->enabled ? "on" : "off");
+                } catch (const std::exception&) {}
+            print(std::format("{}: {} emitters\n", level.filename().string(), emitters.size()));
+            for (const auto& e : emitters) {
+                std::string name = "?";
+                for (const auto& n : names)
+                    if (n.id == e.soundId) name = n.path;
+                const bool repeat = e.flags & 1;
+                const char* how = !(e.flags & 0x10) ? "starts off" : !repeat ? "plays once" : e.intervalMax == 0 ? "loops" : "repeats";
+                print(std::format("  {} sound {} {}: at {:.2f} {:.2f} {:.2f}, distance {:g}..{:g}, flags 0x{:02X} ({}), interval {:g}..{:g}, delay {:g}, "
+                                  "volume {:g}..{:g}, pitch {:g}..{:g}, box {:g} {:g} {:g} / {:g} {:g} {:g}{}\n",
+                                  e.uniqueId, e.soundId, name, e.position[0], e.position[1], e.position[2], e.minDistance, e.maxDistance, e.flags, how,
+                                  e.intervalMin, e.intervalMax, e.startDelay, e.volume[0], e.volume[1], e.pitch[0], e.pitch[1], e.boxInner[0],
+                                  e.boxInner[1], e.boxInner[2], e.boxOuter[0], e.boxOuter[1], e.boxOuter[2],
+                                  switches.contains(e.uniqueId) ? ";" + switches[e.uniqueId] : std::string()));
+            }
+        }
+    }
+}
+
+void beamReport(const stdfs::path& root) {
+    // Cutscene events of type 9 (beams, 0x41D6B0) per level, as decoded,
+    // and whether the beam texture resolves.
+    asura::ResourceIndex index;
+    index.build(root);
+    const auto* tex = index.find("specialfx\\beams.bmp");
+    print(std::format("specialfx\\beams.bmp: {}\n", tex ? std::format("{} in {}", tex->name, tex->container.filename().string()) : std::string("not found")));
+    // The average colour of each quarter (the pool's texture modes 0..3), to
+    // tell which one the menu's blue-white column uses.
+    auto quarters = [&](const asura::ResourceEntry* e, const char* what) {
+        if (!e) return;
+        auto data = asura::ResourceIndex::readData(*e);
+        if (!data) return;
+        try {
+            const auto img = image::decodeAuto(*data);
+            const int w = static_cast<int>(img.width), h = static_cast<int>(img.height);
+            static const char* kName[4] = {"top left (mode 0 / other)", "top right (mode 1)", "bottom left (mode 2)", "bottom right (mode 3)"};
+            print(std::format("{} {}x{}:\n", what, w, h));
+            for (int q = 0; q < 4; ++q) {
+                const int x0 = (q & 1) ? w / 2 : 0, y0 = (q & 2) ? h / 2 : 0;
+                double sum[4] = {0, 0, 0, 0}, weighted[3] = {0, 0, 0};
+                for (int y = y0; y < y0 + h / 2; ++y)
+                    for (int x = x0; x < x0 + w / 2; ++x) {
+                        const auto* px = &img.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4];
+                        for (int c = 0; c < 4; ++c) sum[c] += px[c];
+                        for (int c = 0; c < 3; ++c) weighted[c] += px[c] * px[3] / 255.0;
+                    }
+                const double n = std::max(1.0, static_cast<double>(w / 2) * (h / 2));
+                print(std::format("  {}: average r {:.0f} g {:.0f} b {:.0f} a {:.0f}; times alpha r {:.0f} g {:.0f} b {:.0f}\n", kName[q], sum[0] / n, sum[1] / n,
+                                  sum[2] / n, sum[3] / n, weighted[0] / n, weighted[1] / n, weighted[2] / n));
+            }
+        } catch (const std::exception& ex) {
+            print(std::format("{}: {}\n", what, ex.what()));
+        }
+    };
+    quarters(tex, "beams.bmp");
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "CUTS") levels.insert(c.container);
+    for (const auto& level : levels) {
+        std::vector<std::vector<std::byte>> keep;
+        std::vector<asura::CutsceneChunk> chunks;
+        const auto entries = index.chunksIn(level, {"CUTS", "CTAC", "CTTR", "CTAT", "CTEV"});
+        keep.reserve(entries.size());
+        for (const auto* c : entries)
+            if (auto d = asura::ResourceIndex::readData(*c)) {
+                keep.push_back(std::move(*d));
+                chunks.push_back({c->chunkTag, c->chunkVersion, c->chunkFlags, keep.back()});
+            }
+        std::size_t errors = 0;
+        for (const auto& sc : asura::decodeCutscenes(chunks, &errors))
+            for (const auto& e : sc.events) {
+                if (e.type != 9) continue;
+                std::string params;
+                for (float v : e.beam) params += std::format(" {:g}", v);
+                print(std::format("{} '{}' at {:g} s: from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}, mode {}, params{}\n", level.filename().string(), sc.name,
+                                  e.time, e.beamFrom[0], e.beamFrom[1], e.beamFrom[2], e.beamTo[0], e.beamTo[1], e.beamTo[2], e.beamMode, params));
+            }
+    }
+}
+
+void speechReport(const stdfs::path& root) {
+    // Script speech as the engine plays it: each level's tannoys (ENTI
+    // 0x8016: speech 22000 + line, "tannoy" string line) and the lines its
+    // script has characters say (0x8008/0x8009: speech 24000 + line,
+    // "scripted" string line), and its HUD text (0x8011 to player 1). The
+    // speech resource's name should match the text and the level.
+    asura::ResourceIndex index;
+    index.build(root);
+    asura::SoundBank bank;
+    bank.build(index);
+    std::map<std::uint32_t, asura::StringTable> tables;
+    asura::StringTable main;
+    for (const auto& e : index.chunks()) {
+        if (e.chunkTag != "PTXT" && e.chunkTag != "LTXT") continue;
+        auto d = asura::ResourceIndex::readData(e);
+        if (!d) continue;
+        asura::Chunk c;
+        std::copy_n(e.chunkTag.data(), 4, c.tag.begin());
+        c.version = e.chunkVersion;
+        c.payload = *d;
+        try {
+            if (e.chunkTag == "LTXT") {
+                if (fs::toLower(e.container.filename().string()) == "english.asr") main = asura::decodeLTXT(c);
+                continue;
+            }
+            auto t = asura::decodePTXT(c);
+            if (t.language == 0 && !tables.contains(t.key)) {
+                print(std::format("PTXT '{}' key 0x{:08X}: {} strings ({})\n", t.name, t.key, t.strings.strings.size(), e.container.filename().string()));
+                tables[t.key] = std::move(t.strings);
+            }
+        } catch (const std::exception& ex) {
+            print(std::format("{} in {}: {}\n", e.chunkTag, e.container.filename().string(), ex.what()));
+        }
+    }
+    const auto tannoyKey = asura::textHash("tannoy"), scriptedKey = asura::textHash("scripted");
+    auto text = [&](std::uint32_t table, std::uint32_t line) {
+        if (table == 0) return main.get(line);
+        auto it = tables.find(table);
+        return it == tables.end() ? std::string("(no table)") : it->second.get(line);
+    };
+    auto speech = [&](std::uint32_t id) {
+        const auto* e = bank.speech(id);
+        return e ? e->name : std::string("(no speech)");
+    };
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "ENTI" && fs::toLower(c.container.filename().string()).find("save") == std::string::npos) levels.insert(c.container);
+    std::size_t tannoys = 0, tannoySpeech = 0, lines = 0, lineSpeech = 0;
+    for (const auto& level : levels) {
+        const auto lname = level.filename().string();
+        for (const auto* c : index.chunksIn(level, "ENTI")) {
+            auto d = asura::ResourceIndex::readData(*c);
+            if (!d || d->size() < 4) continue;
+            const auto t = asura::decodeTannoy(*d);
+            if (!t) continue;
+            std::uint32_t id = 0;
+            std::memcpy(&id, d->data(), 4);
+            ++tannoys;
+            tannoySpeech += bank.speech(asura::kTannoySpeechBase + t->line) ? 1 : 0;
+            print(std::format("{} tannoy {} v{} line {}: a {} {:g}/{:g}, b {} {:g}/{:g}, c {}, playing {} | {} | \"{}\"\n", lname, id, t->version, t->line,
+                              t->aOn, t->a0, t->a1, t->bOn, t->b0, t->b1, t->c, t->playing, speech(asura::kTannoySpeechBase + t->line),
+                              text(tannoyKey, t->line)));
+        }
+        for (const auto* c : index.chunksIn(level, "SMSG")) {
+            auto d = asura::ResourceIndex::readData(*c);
+            if (!d) continue;
+            asura::Chunk ch;
+            ch.tag = {'S', 'M', 'S', 'G'};
+            ch.version = c->chunkVersion;
+            ch.payload = *d;
+            asura::StoredMessages sm;
+            try { sm = asura::decodeSMSG(ch); } catch (const std::exception&) { continue; }
+            for (std::size_t li = 0; li < sm.lists.size(); ++li)
+                for (const auto& m : sm.lists[li]) {
+                    std::uint32_t w[4]{};
+                    std::memcpy(w, m.payload.data(), std::min<std::size_t>(m.payload.size(), 16));
+                    if ((m.id == 0x8008 || m.id == 0x8009) && m.payload.size() >= 4) {
+                        ++lines;
+                        lineSpeech += bank.speech(asura::kScriptedSpeechBase + w[0]) ? 1 : 0;
+                        print(std::format("{} list {}: 0x{:X} to {} line {} | {} | \"{}\"\n", lname, li, m.id, m.target, w[0],
+                                          speech(asura::kScriptedSpeechBase + w[0]), text(scriptedKey, w[0])));
+                    }
+                    if (m.id == 0x8011 && m.payload.size() >= 12)
+                        print(std::format("{} list {}: 0x8011 to {} words {} {} 0x{:X} | as string, type, table: \"{}\"\n", lname, li, m.target, w[0], w[1],
+                                          w[2], text(w[2], w[0])));
+                }
+        }
+    }
+    print(std::format("tannoys {} ({} with speech), script lines {} ({} with speech)\n", tannoys, tannoySpeech, lines, lineSpeech));
+}
+
+void particleReport(const stdfs::path& root) {
+    // ENTI type 0xA emitters per level, as asura::decodeParticleEmitter
+    // reads them: levels, blend modes and template flags in use, named
+    // templates (PCLT chunks), and the first few records in full.
+    asura::ResourceIndex index;
+    index.build(root);
+    const auto* tex = index.find("specialfx\\partclfx.tga");
+    print(std::format("specialfx\\partclfx.tga: {}\n", tex ? std::format("{} in {}", tex->name, tex->container.filename().string()) : std::string("not found")));
+    std::size_t pclt = 0;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "PCLT") ++pclt;
+    print(std::format("PCLT chunks (named templates): {}\n", pclt));
+    std::map<std::uint32_t, std::size_t> blends, flags;
+    std::map<std::string, std::size_t> names;
+    std::size_t total = 0, endless = 0, on = 0, attached = 0, wind = 0, chance = 0, full = 0;
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "ENTI" && fs::toLower(c.container.filename().string()).find("save") == std::string::npos) levels.insert(c.container);
+    for (const auto& level : levels) {
+        std::size_t here = 0;
+        for (const auto* c : index.chunksIn(level, "ENTI")) {
+            auto d = asura::ResourceIndex::readData(*c);
+            if (!d) continue;
+            const auto r = asura::decodeParticleEmitter(*d);
+            if (!r) continue;
+            ++here;
+            ++total;
+            ++blends[r->templ.blend];
+            ++flags[r->templ.flags];
+            endless += r->endless ? 1 : 0;
+            on += r->startsOn ? 1 : 0;
+            attached += r->attachTo != 999 ? 1 : 0;
+            wind += r->wind ? 1 : 0;
+            chance += r->byChance ? 1 : 0;
+            if (r->named) ++names[r->templateName];
+            if (full < 24 || fs::toLower(level.filename().string()).find("menu") != std::string::npos) {
+                ++full;
+                const auto& t = r->templ;
+                print(std::format("{} v{}: at {:.2f} {:.2f} {:.2f} dir {:.2f} {:.2f} {:.2f} speed {:g} rate {:g} for {:g}{}{} spread {:g}; uv {:g} {:g} {:g} {:g}, "
+                                  "life rate {:g}, size {:g}..{:g}, blend {}, colour {:.2f} {:.2f} {:.2f} {:.2f} -> {:.2f} {:.2f} {:.2f} {:.2f}, flags 0x{:X}; "
+                                  "wind {} ({:.2f} {:.2f} {:.2f} speed {:g}..{:g}{}{}), follows {}, chance {} {:g}, gravity {:g}, start age {:g}{}\n",
+                                  level.filename().string(), r->version, r->position[0], r->position[1], r->position[2], r->direction[0], r->direction[1],
+                                  r->direction[2], r->speed, r->rate, r->lifetime, r->endless ? " endless" : "", r->startsOn ? " on" : " off", r->spread,
+                                  t.uv[0], t.uv[1], t.uv[2], t.uv[3], t.lifeRate, t.startSize, t.endSize, t.blend, t.startColour[0], t.startColour[1],
+                                  t.startColour[2], t.startColour[3], t.endColour[0], t.endColour[1], t.endColour[2], t.endColour[3], t.flags,
+                                  r->wind ? "on" : "off", r->windDirection[0], r->windDirection[1], r->windDirection[2], r->windSpeed, r->windSpeedMax,
+                                  r->gusts ? " gusts" : "", r->turbulence ? " turbulent" : "", r->attachTo, r->byChance ? "on" : "off", r->chance,
+                                  r->gravity, r->startAge, r->named ? " named '" + r->templateName + "'" : ""));
+            }
+        }
+        if (here) print(std::format("  {}: {} emitters\n", level.filename().string(), here));
+    }
+    print(std::format("total {}: {} endless, {} start on, {} follow an object, {} with wind, {} by chance\n", total, endless, on, attached, wind, chance));
+    for (const auto& [b, n] : blends) print(std::format("  blend mode {}: {}\n", b, n));
+    for (const auto& [f, n] : flags) print(std::format("  template flags 0x{:X}: {}\n", f, n));
+    for (const auto& [nm, n] : names) print(std::format("  named template '{}': {}\n", nm, n));
+}
+
+void visibilityReport(const stdfs::path& root) {
+    // MLIN against the Env objects: the counts must agree for the lists to be
+    // used; the first objects' boxes and lists show how they line up.
+    asura::ResourceIndex index;
+    index.build(root);
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "MLIN") levels.insert(c.container);
+    for (const auto& level : levels) {
+        std::vector<std::vector<std::uint32_t>> lists;
+        std::string err;
+        for (const auto* c : index.chunksIn(level, "MLIN"))
+            if (auto d = asura::ResourceIndex::readData(*c)) try { lists = asura::decodeMLIN(c->chunkVersion, *d); } catch (const std::exception& e) { err = e.what(); }
+        std::optional<asura::LevelMesh> mesh;
+        for (const auto* c : index.chunksIn(level, "Env"))
+            if (auto d = asura::ResourceIndex::readData(*c)) try { mesh = asura::decodeLevelMesh(*d); } catch (const std::exception&) {}
+        std::size_t entries = 0, self = 0, maxList = 0;
+        for (std::size_t i = 0; i < lists.size(); ++i) {
+            entries += lists[i].size();
+            maxList = std::max(maxList, lists[i].size());
+            if (std::find(lists[i].begin(), lists[i].end(), i) != lists[i].end()) ++self;
+        }
+        print(std::format("{}: MLIN {} lists, {} entries (longest {}, {} list themselves){}; Env {} objects, {} groups\n", level.filename().string(),
+                          lists.size(), entries, maxList, self, err.empty() ? "" : " error " + err, mesh ? mesh->objects.size() : 0,
+                          mesh ? mesh->groups.size() : 0));
+        if (!mesh || fs::toLower(level.stem().string()) != "sp_00") continue;
+        for (std::size_t i = 0; i < mesh->objects.size() && i < 24; ++i) {
+            std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+            for (const auto& v : mesh->objects[i].vertices)
+                for (std::size_t k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], v.pos[k]); hi[k] = std::max(hi[k], v.pos[k]); }
+            std::string l;
+            if (i < lists.size())
+                for (std::size_t k = 0; k < lists[i].size() && k < 16; ++k) l += std::format(" {}", lists[i][k]);
+            print(std::format("  object {}: {} verts, box {:.1f} {:.1f} {:.1f} .. {:.1f} {:.1f} {:.1f}, list{}\n", i, mesh->objects[i].vertices.size(),
+                              lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], l));
+        }
+    }
 }
 
 void audioReport(const stdfs::path& root) {
@@ -2072,6 +2370,68 @@ void executableReport(const stdfs::path& root) {
     }
     print("\n");
 
+    // The use system (docs/SCRIPTING.md section 8): the pickup prompt radius,
+    // the use and use-kind methods (slots 6 and 7) of the mover, NPC and
+    // placed-object vtables with their first code bytes, and the NPC reply
+    // functions whose pushed speech ids the decompiler dropped.
+    {
+        const auto off = fileOffset(0x61572C);
+        if (off != std::size_t(-1) && off + 4 <= b.size()) {
+            const auto v = pe::u32(b, off);
+            float fv; std::memcpy(&fv, &v, 4);
+            print(std::format("pickup prompt radius 0x61572C = {:g}f (0x{:08X})\n", fv, v));
+        }
+        auto code = [&](std::uint32_t va, std::size_t n) {
+            const auto o = fileOffset(va);
+            std::string hex;
+            for (std::size_t i = 0; o != std::size_t(-1) && i < n && o + i < b.size(); ++i) hex += std::format("{}{:02X}", i % 32 ? " " : "\n      ", static_cast<unsigned>(b[o + i]));
+            return hex;
+        };
+        // The door wrapper's other vtables (set by its constructor 0x4B4E60):
+        // slot 6 of 0x5EF360 is the loader the factory calls; its code shows
+        // where the object flags word (+0x28, bit 0 = usable) is read.
+        for (std::uint32_t vt : {0x5EF34Cu, 0x5EF350u, 0x5EF360u}) {
+            const auto o = fileOffset(vt);
+            if (o == std::size_t(-1) || o + 32 > b.size()) continue;
+            std::string row = std::format("door vtable 0x{:08X}:", vt);
+            for (std::size_t k = 0; k < 8; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+            print(row + "\n");
+            for (std::size_t k = 0; k < 8; ++k) {
+                const auto t = pe::u32(b, o + k * 4);
+                if (t >= 0x401000 && t < 0x5C0000) print(std::format("    slot {} code:{}\n", k, code(t, 0x60)));
+            }
+        }
+        for (std::uint32_t vt : {0x5EF380u, 0x5F0398u, 0x5EF5BCu, 0x5EF240u, 0x5EF400u, 0x5EF524u, 0x5EF640u, 0x5F08D4u}) {
+            const auto o = fileOffset(vt);
+            if (o == std::size_t(-1) || o + 40 > b.size()) continue;
+            std::string row = std::format("vtable 0x{:08X}:", vt);
+            for (std::size_t k = 0; k < 10; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+            print(row + "\n");
+            for (std::size_t k : {6u, 7u}) print(std::format("    slot {} code:{}\n", k, code(pe::u32(b, o + k * 4), vt == 0x5F0398u ? 0x240u : 128u)));
+        }
+        // The NPC brain's order queries the use methods call, and the NPC's
+        // list sender (0x4CF970).
+        print(std::format("NPC brain order queries 0x547EF0..0x548300:{}\n", code(0x547EF0, 0x548300 - 0x547EF0)));
+        print(std::format("NPC list sender 0x4CF970..0x4CFA40:{}\n", code(0x4CF970, 0xD0)));
+        print(std::format("NPC reply functions 0x535930..0x535F40:{}\n", code(0x535930, 0x535F40 - 0x535930)));
+        // The tannoy (ENTI 0x8016, constructor 0x4B8370) posts 0x8067 to its
+        // own id on message 3; the method that plays it is not in the export.
+        // And the in-game "second tab" page 0x1D (FUN_0048D6B0, vtable
+        // 0x5EC758), which the Tab binding opens in single player: its draw
+        // method should show the objectives. Every slot, with code.
+        for (std::uint32_t vt : {0x5EF6D0u, 0x5EF6B0u, 0x5EF6A0u, 0x5EC758u}) {
+            const auto o = fileOffset(vt);
+            if (o == std::size_t(-1) || o + 64 > b.size()) continue;
+            std::string row = std::format("vtable 0x{:08X}:", vt);
+            for (std::size_t k = 0; k < 16; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+            print(row + "\n");
+            for (std::size_t k = 0; k < 16; ++k) {
+                const auto t = pe::u32(b, o + k * 4);
+                if (t >= 0x401000 && t < 0x5C0000) print(std::format("    slot {} code:{}\n", k, code(t, 0xC0)));
+            }
+        }
+    }
+
     // The music track table: pointers to "action\\*.wav" / "tension\\*.wav"
     // names. The level code plays a track by number (FUN_004271e0), so the
     // number is the index in this table. Every run of such pointers is shown.
@@ -2911,6 +3271,69 @@ void levelScriptReport(const stdfs::path& root) {
 // and name. Then, for the first two story levels, every stored list with
 // its messages and their targets' types: what the doors, characters and
 // player are told.
+// SP_00 and SP_01 in full: every logic record with its lists, who sends
+// each stored list (logic records, relays, placed objects' event tables),
+// and which volumes a body standing at each door and each character would
+// be inside.
+void levelScriptDump(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        const auto lower = fs::toLower(file);
+        if (lower != "sp_00.pc" && lower != "sp_01.pc" && lower != "sp_menu.pc") return;
+        std::vector<asura::LogicRecord> logic;
+        std::vector<asura::Entity> placed;
+        std::map<std::uint16_t, std::vector<std::string>> senders;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI") continue;
+            try {
+                auto e = asura::decodeENTI(c.payload);
+                for (const auto& [ev, list] : e.events) senders[list].push_back(std::format("0x{:X} {} event {}", e.type, e.id, ev));
+                if (auto L = asura::decodeLogic(c.payload)) logic.push_back(*L);
+                else if (e.placed) placed.push_back(std::move(e));
+            } catch (const std::exception&) {}
+        }
+        static const char* kSlot[5] = {"A enable", "B disable", "C trigger", "D reset", "E trigger2"};
+        print(std::format("  {}: {} logic records\n", file, logic.size()));
+        for (const auto& L : logic) {
+            std::string row = std::format("    0x{:X} {} {}", L.type, L.id, L.enabled ? "on " : "off");
+            if (L.type == 1) row += std::format(" timer {:g}s", L.duration);
+            if (L.type == 0xD) row += std::format(" counter {}", L.initial);
+            if (L.type == 0x14)
+                row += std::format(" box x {:.2f}..{:.2f} y {:.2f}..{:.2f} z {:.2f}..{:.2f} who 0x{:X} flags 0x{:X} entity {}", L.box[0], L.box[1], L.box[2],
+                                   L.box[3], L.box[4], L.box[5], L.who, L.volumeFlags, L.volumeEntity);
+            if (L.type == 0x1C) row += std::format(" value {} text \"{}\"", L.value, L.text);
+            for (std::size_t i = 0; i < 5; ++i)
+                if (L.lists[i] != 0xFFFF) {
+                    row += std::format(" {}={}", kSlot[i], L.lists[i]);
+                    senders[L.lists[i]].push_back(std::format("0x{:X} {} {}", L.type, L.id, kSlot[i]));
+                }
+            for (const auto& r : L.relay) {
+                row += std::format(" relay {}{}", r.list, r.enabled ? "" : "(off)");
+                senders[r.list].push_back(std::format("0x{:X} {} relay", L.type, L.id));
+            }
+            print(row + "\n");
+        }
+        print("    who sends each list:\n");
+        for (const auto& [list, who] : senders) {
+            std::string row = std::format("      list {}:", list);
+            for (const auto& w : who) row += " [" + w + "]";
+            print(row + "\n");
+        }
+        print("    volumes around doors and characters (data space, 1.5 units of slack):\n");
+        for (const auto& e : placed) {
+            if (e.type != 0x13 && e.type != 0x8001) continue;
+            std::string row = std::format("      0x{:X} {} {} at ({:.2f} {:.2f} {:.2f}):", e.type, e.id, e.name, e.position[0], e.position[1], e.position[2]);
+            for (const auto& L : logic) {
+                if (L.type != 0x14) continue;
+                bool in = true;
+                for (std::size_t i = 0; i < 3; ++i) in &= e.position[i] >= L.box[i * 2] - 1.5f && e.position[i] <= L.box[i * 2 + 1] + 1.5f;
+                if (in) row += std::format(" {}{}", L.id, L.enabled ? "" : "(off)");
+            }
+            print(row + "\n");
+        }
+    });
+}
+
 void scriptRunReport(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
@@ -2950,7 +3373,7 @@ void scriptRunReport(const stdfs::path& root) {
         for (int i = 0; i < 300; ++i, t += 1.0f / 60) sc.step(1.0f / 60);
         print(std::format("  {}: {} messages delivered in 5 s; to non-script targets:\n", file, sc.delivered()));
         for (const auto& l : lines) print("      " + l + "\n");
-        if (lower.rfind("sp_00", 0) != 0 && lower.rfind("sp_01", 0) != 0) return;
+        if (lower.rfind("sp_00", 0) != 0 && lower.rfind("sp_01", 0) != 0 && lower != "sp_menu.pc") return;
         for (const auto& sm : stores) {
             print(std::format("    store {} ({} lists):\n", sm.flag, sm.lists.size()));
             for (std::size_t li = 0; li < sm.lists.size(); ++li) {
@@ -2959,6 +3382,133 @@ void scriptRunReport(const stdfs::path& root) {
                 for (const auto& m : sm.lists[li]) row += " | " + describe({m.id, m.target, 0, m.payload});
                 print(std::format("      list {}:{}\n", li + (sm.flag ? 30000 : 0), row));
             }
+        }
+    });
+}
+
+// The menu level's cutscenes, word for word: SP_Menu draws its judges and
+// scientists through cutscenes (7 ENTI type 3 triggers; clips such as
+// psi_judge_clipboard_fidget), and SP_02End shares its clips. Every CUTS,
+// CTAC, CTAT, CTEV, CTTR and CRNA chunk of those two levels, and their type 3
+// and 0xA entities, so the cutscene decoder can be checked against them.
+void cutsceneDump(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        if (file != "SP_Menu.pc" && file != "SP_02End.pc") return;
+        // The multi-part models (props drawn part i at bone i) and the
+        // skeletons in the file, to check parts against bones.
+        std::vector<asura::Skeleton> skeletons;
+        for (const auto& c : a.chunks)
+            if (c.tagString() == "HSKN") try { skeletons.push_back(asura::decodeHSKN(c.version, c.payload)); } catch (const std::exception&) {}
+        const asura::Chunk* lastText = nullptr;
+        const asura::Chunk* lastMtrl = nullptr;
+        const asura::Chunk* textOfMtrl = nullptr;
+        for (const auto& c : a.chunks) {
+            // File order: each MTRL replaces the material table and each
+            // TEXT the texture table, as the original loads them.
+            if (c.tagString() == "TEXT") lastText = &c;
+            if (c.tagString() == "MTRL") { lastMtrl = &c; textOfMtrl = lastText; }
+            if (c.tagString() != "RSCF") continue;
+            const auto res = asura::parseResource(c);
+            if (!res.resource || res.resource->type != 0 || res.resource->unknown != asura::kMeshIdMulti) continue;
+            {
+                std::vector<std::string> names;
+                std::vector<asura::Material> mats;
+                const auto* t = lastMtrl ? textOfMtrl : lastText;
+                try { if (t) names = asura::decodeTEXT(*t).names; } catch (const std::exception&) {}
+                try { if (lastMtrl) mats = asura::decodeMTRL(*lastMtrl).entries; } catch (const std::exception&) {}
+                std::string row = std::format("{} multi-part model '{}' materials: MTRL {} entries, TEXT {} names:", file, res.resource->name,
+                                              lastMtrl ? std::to_string(mats.size()) : std::string("none"), names.size());
+                for (std::size_t k = 0; k < mats.size() && k < 8; ++k)
+                    row += std::format(" [{}: slot {} flags 0x{:X} {}]", k, mats[k].slot, mats[k].flags, mats[k].slot < names.size() ? names[mats[k].slot] : "-");
+                if (mats.empty())
+                    for (std::size_t k = 0; k < names.size() && k < 8; ++k) row += " " + names[k];
+                print(row + "\n");
+            }
+            try {
+                const auto m = asura::decodeMesh(asura::kMeshIdMulti, res.resource->data);
+                std::string line = std::format("{} multi-part model '{}' ({}): {} parts, {} vertices, {} triangles;", file, res.resource->name, m.name, m.parts.size(),
+                                               m.vertices.size(), m.triangles().size());
+                for (std::size_t i = 0; i < m.parts.size(); ++i)
+                    line += std::format(" [{}: material {} vertices {}+{} tris {}]", i, m.parts[i].material, m.parts[i].vertexStart, m.parts[i].vertexCount,
+                                        m.partTriangles(i).size());
+                std::string sk = " skeleton: none named so";
+                for (const auto& k : skeletons)
+                    if (fs::toLower(k.name) == fs::toLower(m.name)) sk = std::format(" skeleton '{}' {} bones", k.name, k.bones.size());
+                print(line + sk + "\n");
+            } catch (const std::exception& ex) {
+                print(std::format("{} multi-part model '{}': {}\n", file, res.resource->name, ex.what()));
+            }
+        }
+        for (const auto& k : skeletons) print(std::format("{} skeleton '{}': {} bones\n", file, k.name, k.bones.size()));
+        // Its lights (LITE), decoded as the engine does, with the raw words.
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "LITE") continue;
+            try {
+                const auto lite = asura::decodeLITE(c.version, c.payload);
+                print(std::format("{} LITE v{}: {} lights, colour A {:g} {:g} {:g}, colour B {:g} {:g} {:g}, flag {}\n", file, c.version, lite.lights.size(),
+                                  lite.colourA[0], lite.colourA[1], lite.colourA[2], lite.colourB[0], lite.colourB[1], lite.colourB[2], lite.flag));
+                for (const auto& l : lite.lights) {
+                    std::string row = std::format("    at {:.2f} {:.2f} {:.2f} dir {:.2f} {:.2f} {:.2f} rgb {:g} {:g} {:g} x{:g} radius {:g} flags 0x{:X}{} |", l.position[0],
+                                                  l.position[1], l.position[2], l.direction[0], l.direction[1], l.direction[2], l.rgb[0], l.rgb[1], l.rgb[2],
+                                                  l.intensity, l.radius, l.flags, (l.flags & 4) ? " (lights models)" : "");
+                    for (std::size_t w = 11; w < l.raw.size(); ++w) row += std::format(" {:08X}", l.raw[w]);
+                    print(row + "\n");
+                }
+            } catch (const std::exception& ex) {
+                print(std::format("{} LITE v{}: {}\n", file, c.version, ex.what()));
+            }
+        }
+        // Decoded as the engine does (asura/Cutscene), then the raw words.
+        std::vector<asura::CutsceneChunk> cs;
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            if (tag == "CUTS" || tag == "CTAC" || tag == "CTTR" || tag == "CTAT" || tag == "CTEV") cs.push_back({tag, c.version, c.unknown, c.payload});
+        }
+        std::size_t errors = 0;
+        for (const auto& sc : asura::decodeCutscenes(cs, &errors)) {
+            print(std::format("{} cutscene '{}': length {:g} flags 0x{:X} fov {:g} folder '{}' audio '{}', {} actors, {} events\n", file, sc.name, sc.length,
+                              sc.flags, sc.fov, sc.folder, sc.audio, sc.actors.size(), sc.events.size()));
+            for (const auto& ac : sc.actors) {
+                std::string line = std::format("    actor '{}' type {} id {} char {} anim {} animFlags 0x{:X} tracks {}", ac.name, ac.type, ac.objectId,
+                                               ac.charIndex >= 0 && static_cast<std::size_t>(ac.charIndex) < sc.charNames.size() ? sc.charNames[static_cast<std::size_t>(ac.charIndex)] : "-",
+                                               ac.animIndex >= 0 && static_cast<std::size_t>(ac.animIndex) < sc.animNames.size() ? sc.animNames[static_cast<std::size_t>(ac.animIndex)] : "-",
+                                               ac.animFlags, ac.tracks.size());
+                for (const auto& t : ac.tracks)
+                    line += std::format(" [{} keys {:g}..{:g}s flags 0x{:X} first ({:.2f} {:.2f} {:.2f})]", t.positions.size(), t.times.front(), t.times.back(), t.flags,
+                                        t.positions[0][0], t.positions[0][1], t.positions[0][2]);
+                print(line + "\n");
+            }
+            for (const auto& ev : sc.events) print(std::format("    event type {} at {:g}s actor '{}' anim {} value {}\n", ev.type, ev.time, ev.actor, ev.animIndex, ev.value));
+        }
+        print(std::format("{}: {} cutscene chunks, {} failed to decode\n", file, cs.size(), errors));
+        for (const auto& c : a.chunks) {
+            const auto tag = c.tagString();
+            bool want = tag == "CUTS" || tag == "CTAC" || tag == "CTAT" || tag == "CTEV" || tag == "CTTR" || tag == "CRNA";
+            if (tag == "ENTI" && c.payload.size() >= 8) {
+                std::uint32_t t;
+                std::memcpy(&t, c.payload.data() + 4, 4);
+                want = (t & 0xFFFF) == 3 || (t & 0xFFFF) == 0xA;
+                if ((t & 0xFFFF) == 3) {
+                    const auto e = asura::decodeENTI(c.payload);
+                    print(std::format("{} cutscene trigger {}: '{}' flags 0x{:X}{}\n", file, e.id, e.cutsceneName, e.cutsceneFlags, e.cutsceneTrigger ? "" : " (not decoded)"));
+                }
+            }
+            if (!want) continue;
+            std::string line = std::format("{} {} v{} [{}]:", file, tag, c.version, c.payload.size());
+            for (std::size_t k = 0; k + 4 <= c.payload.size() && k < 4096; k += 4) {
+                std::uint32_t v;
+                std::memcpy(&v, c.payload.data() + k, 4);
+                line += std::format("{}{:08X}", k % 32 ? " " : std::format("\n    +{:4}:", k), v);
+            }
+            // The text, to spot names.
+            std::string txt;
+            for (const auto b : c.payload) {
+                const auto ch = static_cast<unsigned char>(b);
+                txt += (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '.';
+                if (txt.size() >= 4096) break;
+            }
+            print(line + "\n    text: " + txt + "\n");
         }
     });
 }
@@ -3021,6 +3571,7 @@ void storedMessageReport(const stdfs::path& root) {
 void moverReport(const stdfs::path& root) {
     std::map<std::uint32_t, std::pair<std::array<float, 3>, std::array<float, 3>>> bounds;
     std::vector<std::pair<std::string, asura::Entity>> movers;
+    std::vector<std::string> moverWords;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         for (const auto& c : a.chunks) {
             const auto tag = c.tagString();
@@ -3035,7 +3586,21 @@ void moverReport(const stdfs::path& root) {
                     bounds.emplace(m.nameHash, std::make_pair(lo, hi));
                 } else if (tag == "ENTI" && c.payload.size() >= 8) {
                     auto e = asura::decodeENTI(c.payload);
-                    if (e.type == asura::kMoverEntity) movers.emplace_back(path.filename().string(), std::move(e));
+                    if (e.type == asura::kMoverEntity) {
+                        // Every word of SP_00's movers, to read the words between
+                        // the portal list and the placement (the door's object
+                        // flags: bit 0 lets the player use it).
+                        if (path.filename().string() == "SP_00.pc") {
+                            std::string w = std::format("  SP_00 mover {} words:", e.id);
+                            for (std::size_t k = 0; k + 4 <= c.payload.size() && k < e.placementOffset + 160; k += 4) {
+                                std::uint32_t v;
+                                std::memcpy(&v, c.payload.data() + k, 4);
+                                w += std::format("{}{:08X}", k % 64 ? " " : std::format("\n    +{:3}:", k), v);
+                            }
+                            moverWords.push_back(w + "\n");
+                        }
+                        movers.emplace_back(path.filename().string(), std::move(e));
+                    }
                 }
             } catch (const std::exception&) {}
         }
@@ -3047,11 +3612,12 @@ void moverReport(const stdfs::path& root) {
                                        e.position[0], e.position[1], e.position[2], e.rotation[0], e.rotation[1], e.rotation[2],
                                        e.rotation[3], e.placementOffset);
         if (e.mover)
-            line += std::format(" path ({:.2f} {:.2f} {:.2f}) -> ({:.2f} {:.2f} {:.2f}) time {:g} flags 0x{:X} sounds {} {} {} {} {} {} {} {} {} linked {} portals {} events {} value 0x{:08X}",
+            line += std::format(" path ({:.2f} {:.2f} {:.2f}) -> ({:.2f} {:.2f} {:.2f}) time {:g} flags 0x{:X} sounds {} {} {} {} {} {} {} {} {} linked {} portals {} events {} value 0x{:08X} object flags 0x{:X}{}",
                                 e.moverStart[0], e.moverStart[1], e.moverStart[2], e.moverEnd[0], e.moverEnd[1], e.moverEnd[2], e.moverTime,
                                 e.moverFlags, e.moverSounds[0], e.moverSounds[1], e.moverSounds[2], e.moverSounds[3], e.moverSounds[4],
                                 e.moverSounds[5], e.moverSounds[6], e.moverSounds[7], e.moverSounds[8], e.moverLinked.size(),
-                                e.moverPortals.size(), e.events.size(), std::bit_cast<std::uint32_t>(e.placementValue));
+                                e.moverPortals.size(), e.events.size(), std::bit_cast<std::uint32_t>(e.placementValue), e.objectFlags,
+                                e.usable ? " usable" : "");
         else
             line += " (no mover header)";
         if (auto it = bounds.find(e.modelHash); it != bounds.end()) {
@@ -3074,6 +3640,7 @@ void moverReport(const stdfs::path& root) {
     }
     print(std::format("{} movers, {} with the mover header; meshes: {} local, {} in level space, {} not found\n", movers.size(), decoded, local,
                       inLevel, noMesh));
+    for (const auto& w : moverWords) print(w);
 }
 
 // What the game view draws for door, lift and prop meshes: the mesh copy it
@@ -3349,6 +3916,52 @@ void frontendReport(const stdfs::path& root) {
         const float f = f32(va);
         if (f != 0 && std::isfinite(f) && std::fabs(f) > 1e-6f && std::fabs(f) < 1e6f) print(std::format("  0x{:08X} {}\n", va, f));
     }
+
+    // The menu's camera cutscenes are named "cam 1".."cam 5" in .rdata and
+    // found by name with 0x490DE0, from code the export does not hold. Every
+    // place in the code that holds one of those addresses (or the floats
+    // next to them, or calls 0x490DE0), with the bytes around it, for
+    // decoding the original's camera order by hand (docs/CUTSCENES.md 9).
+    print("\n-- menu cameras: code referring to the 'cam N' names, 0x5ECC90/0x5ECC98, calls to 0x490DE0 --\n");
+    std::vector<std::pair<std::uint32_t, std::string>> wanted;
+    for (const char* name : {"cam 1", "cam 2", "cam 3", "cam 4", "cam 5", "psi judge 1", "efx"}) {
+        const std::string n(name);
+        for (const auto& sc : secs) {
+            for (std::size_t o = sc.raw; o + n.size() + 1 <= std::min<std::size_t>(b.size(), std::size_t(sc.raw) + sc.rawSize); ++o) {
+                if (std::memcmp(b.data() + o, n.data(), n.size()) != 0 || b[o + n.size()] != std::byte{0}) continue;
+                if (o > 0 && std::isprint(static_cast<unsigned char>(b[o - 1])) && b[o - 1] != std::byte{'?'} && b[o - 1] != std::byte{'B'}) continue;
+                wanted.push_back({static_cast<std::uint32_t>(o - sc.raw + sc.va + imageBase), "'" + n + "'"});
+            }
+        }
+    }
+    wanted.push_back({0x5ECC90u, "float 0x5ECC90"});
+    wanted.push_back({0x5ECC98u, "float 0x5ECC98"});
+    for (const auto& [va, what] : wanted) print(std::format("  {} at 0x{:08X}\n", what, va));
+    auto dump = [&](std::size_t at, std::uint32_t siteVa) {
+        const std::size_t from = at >= 96 ? at - 96 : 0, to = std::min(b.size(), at + 160);
+        for (std::size_t row = from; row < to; row += 16) {
+            std::string line = std::format("      0x{:08X}", static_cast<std::uint32_t>(siteVa - (at - row)));
+            for (std::size_t k = row; k < std::min(to, row + 16); ++k) line += std::format(" {:02X}", static_cast<unsigned>(b[k]));
+            print(line + "\n");
+        }
+    };
+    const auto& text0 = secs.front(); // .text
+    std::size_t hits = 0;
+    for (std::size_t o = text0.raw; o + 5 <= std::min<std::size_t>(b.size(), std::size_t(text0.raw) + text0.rawSize) && hits < 40; ++o) {
+        const std::uint32_t site = static_cast<std::uint32_t>(o - text0.raw + text0.va + imageBase);
+        std::string what;
+        const auto v = pe::u32(b, o);
+        for (const auto& [va, name] : wanted)
+            if (v == va) what = name;
+        if (what.empty() && static_cast<unsigned char>(b[o]) == 0xE8 &&
+            static_cast<std::uint32_t>(site + 5 + static_cast<std::int32_t>(pe::u32(b, o + 1))) == 0x490DE0u)
+            what = "call 0x490DE0";
+        if (what.empty()) continue;
+        ++hits;
+        print(std::format("  {} at 0x{:08X}:\n", what, site));
+        dump(o, site);
+    }
+    if (hits == 0) print("  none in .text\n");
 }
 
 // Runs every analysis in one pass and writes a single text file to share.
@@ -3365,6 +3978,13 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
         try { fn(); } catch (const std::exception& e) { print(std::format("ERROR: {}\n", e.what())); }
     };
 
+    // The small sections about current questions come first, so a report
+    // cut short in an upload still holds them.
+    guarded("speech: tannoys (ENTI 0x8016), script lines and HUD text", [&] { speechReport(root); });
+    guarded("visibility: MLIN lists against the Env objects", [&] { visibilityReport(root); });
+    guarded("beams: cutscene events of type 9", [&] { beamReport(root); });
+    guarded("particles: ENTI 0xA emitters", [&] { particleReport(root); });
+    guarded("ambience: PHON emitters of SP_00, SP_01 and SP_Menu, flags and switches", [&] { ambienceReport(root); });
     guarded("front end: string table, menu tables from Dredd.exe", [&] { frontendReport(root); });
     guarded("executable: Dredd.exe header, sections, imports, RTTI class names, gameplay strings", [&] { executableReport(root); });
     guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
@@ -3372,9 +3992,11 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("npc templates: names, models, raw records", [&] { npcReport(root); });
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
+    guarded("cutscenes: SP_Menu and SP_02End multi-part models, skeletons, CUTS/CTAC/CTAT/CTEV/CTTR/CRNA chunks and type 3/0xA entities, word for word", [&] { cutsceneDump(root); });
     guarded("hud files: chunks and sprite atlases of graphics/HUD", [&] { hudFileReport(root); });
     guarded("level script: logic records decoded, what starts each level", [&] { levelScriptReport(root); });
-    guarded("script run: our level script for 5 s per story level; SP_00 and SP_01 lists with targets", [&] { scriptRunReport(root); });
+    guarded("level script dump: SP_00, SP_01 and SP_Menu records, list senders, volumes at doors and characters", [&] { levelScriptDump(root); });
+    guarded("script run: our level script for 5 s per story level; SP_00, SP_01 and SP_Menu lists with targets", [&] { scriptRunReport(root); });
     guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });

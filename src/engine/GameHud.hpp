@@ -12,7 +12,9 @@
 // crosshair (per gun, pulsing, growing with spread), the damage arrows, the
 // two-slot weapon selector and the centre prompts.
 // Not yet: the sniper scopes, rap sheet, objective markers, use brackets,
-// arcade stats, the shield charger lights, subtitles (queue A).
+// arcade stats, the shield charger lights.
+// Text: queue A (script messages and subtitles, bottom left) and queue B
+// (centre messages), fed by addText (FUN_004E3B00, docs/HUD.md 3.8).
 
 #include "formats/asura/ResourceIndex.hpp"
 
@@ -22,6 +24,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace jddvd::ui {
@@ -54,6 +57,10 @@ struct HudState {
     int currentSlot = 0;
     unsigned damageBits = 0; // new hits this frame: bit 0 left?, 1 right?, 2 front, 3 back
     std::string prompt;      // centre prompt (queue B)
+    // Which parts show (hud+0x194, docs/HUD.md section 2): set by the level
+    // script with message 0x800B to player 1, all on (-1) after a HUD reset.
+    // SP_00 starts with 7 (crosshair only) and adds the panels as it goes.
+    std::uint32_t elements = 0xFFFFFFFFu;
 };
 
 class GameHud {
@@ -62,6 +69,7 @@ public:
     bool load(SDL_Renderer* r, const asura::ResourceIndex& index);
     void unload();
     [[nodiscard]] bool loaded() const { return !sprites_.empty(); }
+    [[nodiscard]] std::size_t spriteCount() const { return sprites_.size(); }
     void setFont(const ui::UiFont* f) { font_ = f; }
     [[nodiscard]] const ui::UiFont* font() const { return font_; }
     // hudcolour (RGB) and hudalpha (0..255): the console variables.
@@ -69,6 +77,18 @@ public:
     int hudAlpha = 255;
 
     void draw(SDL_Renderer* r, float screenW, float screenH, const HudState& s, float dt);
+
+    // FUN_004E3B00: a line of HUD text. Type 0 or 3 (3 = a subtitle, shown
+    // only with the profile's subtitles on) goes to queue A (4 lines), 1 or 2
+    // to queue B (2 lines); a full queue drops its oldest line. The line
+    // shows for max(characters x 0.1, 2) seconds and fades over its last one.
+    void addText(int type, const std::string& text, bool subtitles);
+    // Clears both queues (the HUD reset, FUN_004E9550).
+    void clearText();
+    // The sound the text queues asked for this frame (0x1786 when a new line
+    // shows; queue B's at most every 2 s), or 0; cleared by the call.
+    std::uint32_t takeSound() { return std::exchange(sound_, 0u); }
+    [[nodiscard]] std::size_t textLines() const { return queueA_.size() + queueB_.size(); }
 
 private:
     const HudSprite* sprite(const std::string& name) const;
@@ -87,6 +107,17 @@ private:
     void damage(const HudState& s, float dt);
     void selector(const HudState& s);
     void prompts(const HudState& s);
+    void textQueues(float dt);
+
+    struct TextLine {
+        std::string text;
+        float expiry = 0; // on clock_
+        bool fresh = true;
+    };
+    std::vector<TextLine> queueA_, queueB_;
+    float clock_ = 0;
+    float queueBSound_ = -10; // +0x168: when queue B last played its sound
+    std::uint32_t sound_ = 0;
 
     std::unordered_map<std::string, HudSprite> sprites_;
     std::vector<SDL_Texture*> textures_;

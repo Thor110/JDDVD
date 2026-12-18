@@ -5,6 +5,8 @@
 
 #include "core/FileSystem.hpp"
 #include "formats/asura/Chunks.hpp"
+#include "formats/asura/Particles.hpp"
+#include "formats/asura/Visibility.hpp"
 #include "game/WorldSpace.hpp"
 
 #include <utility>
@@ -94,10 +96,14 @@ void AssetBrowser::clearLoaded() {
     positions_.clear();
     uvs_.clear();
     triangles_.clear();
+    levelObjects_.clear();
+    visibility_.clear();
+    frontWinding_ = 0;
     triangleColors_.clear();
     modelTextureName_.clear();
     stopAmbience();
     emitters_.clear();
+    ambient_.clear();
     effectPoints_.clear();
     effectInfo_.clear();
     bank_.setLevel({}, {}, {});
@@ -105,6 +111,17 @@ void AssetBrowser::clearLoaded() {
     walk_ = false;
     entities_.clear();
     logic_.clear();
+    cutscenePlayers_.clear();
+    beams_.clear();
+    hudElements_ = 0xFFFFFFFFu; // a HUD reset (0x4E9550 with 1) sets every part on
+    particles_.clear();
+    particleById_.clear();
+    tannoys_.clear();
+    tannoyById_.clear();
+    hud_.clearText();
+    cutscenes_.clear();
+    cutsceneModels_.clear();
+    cutsceneTriggers_.clear();
     entityTypes_.clear();
     entityCursor_ = 0;
     startPoints_.clear();
@@ -223,7 +240,8 @@ void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
     for (const auto& e : emitters_) found += bank_.ambience(index_, e.soundId) ? 1 : 0;
     soundInfo_ = std::format("sounds: {} names, {} mappings, {} emitters ({} with a sound){}", names.size(), mappings.size(),
                              emitters_.size(), found, error.empty() ? "" : "  [" + error + "]");
-    if (ambience_) startAmbience();
+    // The voices start once the level's entities are in (loadLevelEntities):
+    // ambient switches decide which emitters are on.
 }
 
 void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
@@ -233,7 +251,15 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
             if (auto data = asura::ResourceIndex::readData(*c)) {
                 if (auto L = asura::decodeLogic(*data)) logic_.push_back(std::move(*L));
                 auto e = asura::decodeENTI(*data);
+                if (auto pr = asura::decodeParticleEmitter(*data)) {
+                    particleById_[e.id] = particles_.size();
+                    particles_.emplace_back(*pr, e.id);
+                }
                 e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
+                if (auto t = asura::decodeTannoy(*data)) {
+                    tannoyById_[e.id] = tannoys_.size();
+                    tannoys_.push_back({e.id, *t, e.position, -1});
+                }
                 entities_.push_back(std::move(e));
             }
         } catch (const std::exception&) {
@@ -265,7 +291,9 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 chunk.tag = {'S', 'M', 'S', 'G'};
                 chunk.version = c->chunkVersion;
                 chunk.payload = *data;
-                script_.setStore(asura::decodeSMSG(chunk));
+                const auto sm = asura::decodeSMSG(chunk);
+                log::info("stored messages: store {} with {} lists", sm.flag, sm.lists.size());
+                script_.setStore(sm);
             }
         } catch (const std::exception&) {
             ++failed;
@@ -278,14 +306,17 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
     // Ambient switches (type 14) name a PHON emitter by its unique id: the
     // emitter starts on when its switch starts enabled, off when not
     // (the switch's proxy, 0x4466F0); scripts turn it on and off.
-    emitterOff_.assign(emitters_.size(), false);
+    // Emitters without a switch keep their record's flag bit 4 (starts on).
+    ambient_.clear();
+    for (const auto& e : emitters_) ambient_.push_back(game::makeAmbientEmitter(e));
     auto setEmitter = [this](std::uint32_t ambient, bool on) {
-        for (std::size_t i = 0; i < emitters_.size() && i < emitterOff_.size(); ++i)
-            if (emitters_[i].uniqueId == ambient) emitterOff_[i] = !on;
+        for (auto& a : ambient_)
+            if (a.rec.uniqueId == ambient) a.on = on;
     };
     for (const auto& L : logic_)
         if (L.type == asura::logic::kAmbientSwitch) setEmitter(L.ambientId, L.enabled);
     script_.ambient = setEmitter;
+    if (ambience_) startAmbience();
     // Trigger volumes test the player (bits 0 and 2: one or all players;
     // there is one) and, for bit 1, any character too. Bit 3 (one named
     // entity) tests the character placed with that id. Box: min <= p < max, in data space.
@@ -307,7 +338,20 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 if (a.entityId == L.volumeEntity && a.alive() && in(a.position)) return true;
         return false;
     };
+    {
+        std::size_t volumes = 0, on = 0;
+        for (const auto& L : logic_)
+            if (L.type == asura::logic::kVolume) { ++volumes; on += L.enabled ? 1 : 0; }
+        log::info("level {}: {} logic records, {} trigger volumes ({} on), {} entities", container.filename().string(), logic_.size(), volumes, on,
+                  entities_.size());
+    }
     script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}); };
+    script_.traceList = [this](std::uint16_t list, std::uint32_t sender) { log::info("script {:.2f}s: list {} sent by {}", static_cast<double>(walkTicks_) / 60.0, list, sender); };
+    script_.trace = [this](const game::ScriptMessage& m) {
+        std::string hex;
+        for (const auto b : m.payload) hex += std::format(" {:02X}", static_cast<unsigned>(b));
+        log::info("script {:.2f}s:   msg 0x{:X} -> {}{}", static_cast<double>(walkTicks_) / 60.0, m.type, m.target, hex);
+    };
     for (const auto& e : entities_)
         if (e.placed && std::find(entityTypes_.begin(), entityTypes_.end(), e.type) == entityTypes_.end()) entityTypes_.push_back(e.type);
     std::sort(entityTypes_.begin(), entityTypes_.end());
@@ -379,17 +423,30 @@ void AssetBrowser::startAmbience() {
     if (!mixer_) mixer_ = std::make_unique<AudioMixer>();
     if (!mixer_->ok()) { status_ = std::string("audio device failed: ") + SDL_GetError(); return; }
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> clips;
-    emitterVoices_.assign(emitters_.size(), -1);
+    ambientClips_.assign(emitters_.size(), nullptr);
+    ambientVoices_.assign(emitters_.size(), -1);
+    ambientNames_.assign(emitters_.size(), std::string());
+    ambientLogged_.assign(emitters_.size(), false);
+    std::size_t on = 0, loops = 0, repeats = 0, once = 0;
+    for (const auto& a : ambient_) {
+        if (!a.on) continue;
+        ++on;
+        const bool repeat = a.rec.flags & asura::SoundEmitter::kRepeat;
+        (repeat && a.rec.intervalMax == 0 ? loops : repeat ? repeats : once) += 1;
+    }
+    log::info("ambience: {} emitters, {} on at the start ({} loop, {} repeat, {} play once)", emitters_.size(), on, loops, repeats, once);
     for (std::size_t i = 0; i < emitters_.size(); ++i) {
         const auto* entry = bank_.ambience(index_, emitters_[i].soundId);
         if (!entry) continue;
+        ambientNames_[i] = entry->name;
         auto& clip = clips[std::format("{}|{}", entry->container.generic_string(), entry->dataOffset)];
         if (!clip) {
             if (auto data = asura::ResourceIndex::readData(*entry)) clip = AudioMixer::loadWav(*data);
             if (!clip) continue;
         }
-        emitterVoices_[i] = mixer_->play(clip, true, 0.0f);
+        ambientClips_[i] = clip;
     }
+    ambienceTicks_ = 0;
     updateAmbience();
 }
 
@@ -468,6 +525,28 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
             actorMessage(m.target, m);
             return;
         }
+    if (auto it = tannoyById_.find(m.target); it != tannoyById_.end()) {
+        tannoyMessage(tannoys_[it->second], static_cast<std::uint16_t>(m.id & 0x7FFF));
+        return;
+    }
+    // A particle emitter (type 0xA): 3 on, 4 off, as its constructor posts
+    // them and its proxy takes them (0x453890).
+    if (auto it = particleById_.find(m.target); it != particleById_.end()) {
+        const auto type = m.id & 0x7FFF;
+        if (type == 3) particles_[it->second].turnOn();
+        if (type == 4) particles_[it->second].turnOff();
+        return;
+    }
+    // A cutscene trigger (type 3). Its message handler is not in the export;
+    // SP_Menu's script sends 3 to one at 0 s, so 3 (enable) and 5 (trigger)
+    // play its cutscene: inferred. The front end's camera cycle sends 4 to
+    // the camera it leaves before 3 to the next, so 4 stops it (inferred).
+    if (auto it = cutsceneTriggers_.find(m.target); it != cutsceneTriggers_.end()) {
+        const auto type = m.id & 0x7FFF;
+        if (type == 3 || type == 5) playCutscene(it->second, std::format("message 0x{:X} to {}", m.id, m.target));
+        if (type == 4 && it->second < cutscenePlayers_.size()) cutscenePlayers_[it->second].stop();
+        return;
+    }
     if ((m.id & 0x7FFF) == 0x35 && m.payload.size() >= 6) {
         float fade = 0;
         std::memcpy(&fade, m.payload.data(), 4);
@@ -478,8 +557,11 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
 }
 
 // A character's messages (0x4D0830): 3 activate, 4 deactivate, 0x8008 and
-// 0x8009 say a line, 0x8007 kill. The speech id's sound and subtitle are not
-// traced yet, so the line is not heard.
+// 0x8009 queue order 5, "say a line" ({line, time} and {line, f, f, time}:
+// the order's fields +0x50, +0x48, +0x4C and +0x38). The line is speech
+// 24000 + line and string `line` of the "scripted" table (engine/Speech.cpp);
+// we play it as the order is queued, at full volume, with its subtitle
+// (inferred: the order's own code is not in the export). 0x8007 kills.
 void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m) {
     auto u32 = [&](std::size_t at) {
         std::uint32_t v = 0;
@@ -487,6 +569,7 @@ void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m)
         return v;
     };
     auto f32 = [&](std::size_t at) { return std::bit_cast<float>(u32(at)); };
+    log::info("character {}: message 0x{:X}", id, m.id);
     for (auto& a : actors_) {
         if (a.entityId != id) continue;
         switch (m.id) {
@@ -495,13 +578,12 @@ void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m)
         case 0x8007:
             if (a.health > 0) { a.health = 0; a.state = game::Actor::State::Dead; }
             break;
-        case 0x8008: // speech, time
+        case 0x8008: // line, time
+        case 0x8009: // line, two values not used here, time
             a.speech = u32(0);
-            a.sayTime = m.payload.size() >= 8 ? f32(4) : 5.0f;
-            break;
-        case 0x8009: // speech, two values not used here, time
-            a.speech = u32(0);
-            a.sayTime = m.payload.size() >= 16 ? f32(12) : 5.0f;
+            a.sayTime = m.id == 0x8008 ? (m.payload.size() >= 8 ? f32(4) : 5.0f) : (m.payload.size() >= 16 ? f32(12) : 5.0f);
+            playSpeech(asura::kScriptedSpeechBase + a.speech, nullptr, 0, 0);
+            hudText(3, a.speech, asura::textHash("scripted"));
             break;
         default: break;
         }
@@ -512,38 +594,98 @@ void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m)
 // Player 1's messages (0x4C7910). Every one goes first to the objectives
 // object, whose handler the export does not hold; the level data sends 4, 5,
 // 0x8001, 0x8002 and 0x800A this way (objectives, inferred). 0x8011 is a line
-// of HUD text {type, string, table} whose table numbering is not traced.
-// None is acted on yet.
-void AssetBrowser::playerMessage(const asura::StoredMessage& m) { (void)m; }
+// of HUD text for FUN_004E3B00. The decompiled call reads the payload as
+// {type, string, table}, but SP_00's only one is {0x25E, 0, 0}, and string
+// 0x25E is the medi-pak tutorial text, so we read {string, type, table}
+// (table 0 = the main table, else a name hash): the data's word, against
+// the decompiler's argument order.
+// 0x800B goes on to the controller (0x4AC8B0), which stores its first word
+// as the HUD's part flags (0x4E0C50, docs/HUD.md section 2).
+void AssetBrowser::playerMessage(const asura::StoredMessage& m) {
+    if (m.id == 0x800B && m.payload.size() >= 4) {
+        std::memcpy(&hudElements_, m.payload.data(), 4);
+        log::info("player 1: HUD parts 0x{:X}", hudElements_);
+    }
+    if (m.id == 0x8011 && m.payload.size() >= 12) {
+        std::uint32_t w[3]{};
+        std::memcpy(w, m.payload.data(), 12);
+        hudText(static_cast<int>(w[1]), w[0], w[2]);
+    }
+}
 
 void AssetBrowser::stopAmbience() {
     if (mixer_) mixer_->stopAll();
-    emitterVoices_.clear();
+    ambientVoices_.clear();
+    for (auto& a : ambient_) a.holding = false;
 }
 
+// The original's per-frame emitter pass (0x427480, game/Ambience.hpp): an
+// emitter takes a voice in range, loops or plays timed one-shots, and lets
+// the voice go out of range or when switched off. The voice's gain follows
+// the distance every frame (0x428C90). Not done: panning (flag bit 1) and
+// the occlusion test (bit 3: 0.2 when out of sight).
 void AssetBrowser::updateAmbience() {
-    if (!mixer_ || emitterVoices_.empty()) return;
+    const Uint64 now = SDL_GetTicks();
+    const float dt = ambienceTicks_ ? std::min(static_cast<float>(now - ambienceTicks_) / 1000.0f, 0.25f) : 0.0f;
+    ambienceTicks_ = now;
+    if (!mixer_ || ambientVoices_.empty()) return;
     // Listener: the fly camera, or the centre of the orbit view.
     const auto listener = fly_ ? camPos_ : center_;
-    for (std::size_t i = 0; i < emitters_.size() && i < emitterVoices_.size(); ++i) {
-        if (emitterVoices_[i] < 0) continue;
-        const auto& e = emitters_[i];
-        const float dx = e.position[0] - listener[0], dy = e.position[1] - listener[1], dz = e.position[2] - listener[2];
-        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-        float g = 1.0f;
-        if (d >= e.maxDistance || (i < emitterOff_.size() && emitterOff_[i])) g = 0.0f;
-        else if (d > e.minDistance && e.maxDistance > e.minDistance) g = 1.0f - (d - e.minDistance) / (e.maxDistance - e.minDistance);
-        const float volume = e.volume[0] > 0 ? std::min(e.volume[0], 1.0f) : 1.0f;
-        mixer_->setGain(emitterVoices_[i], g * volume * sfxVolume());
+    auto roll = [this] {
+        // Ours: a 32-bit xorshift (the original has its own generator, 0x404A70).
+        ambienceRandom_ ^= ambienceRandom_ << 13;
+        ambienceRandom_ ^= ambienceRandom_ >> 17;
+        ambienceRandom_ ^= ambienceRandom_ << 5;
+        return static_cast<float>(ambienceRandom_ >> 8) / 16777216.0f;
+    };
+    for (std::size_t i = 0; i < ambient_.size() && i < ambientVoices_.size(); ++i) {
+        auto& a = ambient_[i];
+        int& voice = ambientVoices_[i];
+        if (!ambientClips_[i]) continue;
+        // The offset in level-data axes (the box sizes are per data axis);
+        // the record's position is already in engine space.
+        const auto& pos = a.rec.position;
+        const auto off = world::fromData({listener[0] - pos[0], listener[1] - pos[1], listener[2] - pos[2]});
+        const float d = std::sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+        const bool playing = mixer_->playing(voice);
+        const auto act = game::stepAmbient(a, d < game::ambientRange(a.rec), playing, dt, roll);
+        switch (act) {
+        case game::AmbientAction::Release:
+            mixer_->stop(voice);
+            voice = -1;
+            break;
+        case game::AmbientAction::PlayOnce:
+        case game::AmbientAction::PlayLoop:
+            mixer_->stop(voice);
+            voice = mixer_->play(ambientClips_[i], act == game::AmbientAction::PlayLoop, 0.0f);
+            mixer_->setPitch(voice, a.pitch);
+            if (!ambientLogged_[i]) {
+                ambientLogged_[i] = true;
+                log::info("ambience: emitter {} {} '{}' (flags 0x{:02X}, interval {:g}..{:g}, distance {:g}..{:g}) at data ({:.2f} {:.2f} {:.2f}), "
+                          "listener {:.1f} away",
+                          a.rec.uniqueId, act == game::AmbientAction::PlayLoop ? "loops" : "plays", ambientNames_[i], a.rec.flags, a.rec.intervalMin,
+                          a.rec.intervalMax, a.rec.minDistance, a.rec.maxDistance, world::fromData(pos)[0], world::fromData(pos)[1],
+                          world::fromData(pos)[2], d);
+            }
+            break;
+        case game::AmbientAction::None: break;
+        }
+        if (voice >= 0) mixer_->setGain(voice, game::ambientGain(a.rec, off) * std::clamp(a.volume, 0.0f, 1.0f) * sfxVolume());
     }
     mixer_->update();
 }
 
 void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     textLists_ = index_.chunksIn(emodEntry.container, "TEXT");
-    if (!hud_.loaded()) hud_.load(renderer_, index_);
+    if (!hud_.loaded()) {
+        hud_.load(renderer_, index_);
+        log::info("hud: {}", hud_.loaded() ? std::format("{} sprites from graphics\\hud.dds and hud2.dds", hud_.spriteCount())
+                                           : std::string("the atlases (graphics\\HUD\\hud.asr) were not found: drawing the debug HUD (ours)"));
+    }
     loadLevelSounds(emodEntry.container);
+    loadTextTables();
     loadLevelEntities(emodEntry.container);
+    loadCutscenes(emodEntry.container);
     loadSky(emodEntry.container);
     const auto envs = index_.chunksIn(emodEntry.container, "Env");
     std::string envError;
@@ -555,8 +697,16 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         }
     }
     if (levelMesh_) {
+        std::vector<game::VisObject> boxes;
+        double winding = 0;
         for (const auto& o : levelMesh_->objects) {
             const auto base = static_cast<std::uint32_t>(positions_.size());
+            LevelObjectRange range{base, static_cast<std::uint32_t>(o.vertices.size()), triangles_.size(), 0};
+            game::VisObject box{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+            for (const auto& v : o.vertices) {
+                const auto p = world::fromData(v.pos);
+                for (std::size_t i = 0; i < 3; ++i) { box.lo[i] = std::min(box.lo[i], p[i]); box.hi[i] = std::max(box.hi[i], p[i]); }
+            }
             for (const auto& v : o.vertices) {
                 positions_.push_back(world::fromData(v.pos));
                 uvs_.push_back(v.uv);
@@ -567,8 +717,41 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
             for (const auto& t : o.triangles()) {
                 triangles_.push_back({t.v[0] + base, t.v[1] + base, t.v[2] + base});
                 triangleMaterials_.push_back(t.material);
+                // Which winding agrees with the stored normals (engine space).
+                const auto a = world::fromData(o.vertices[t.v[0]].pos), b = world::fromData(o.vertices[t.v[1]].pos),
+                           c = world::fromData(o.vertices[t.v[2]].pos);
+                const std::array<float, 3> e1{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+                const std::array<float, 3> g{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+                std::array<float, 3> n{};
+                for (auto k : t.v) {
+                    const auto nk = world::fromData(o.vertices[k].normal);
+                    for (std::size_t i = 0; i < 3; ++i) n[i] += nk[i];
+                }
+                const float d = g[0] * n[0] + g[1] * n[1] + g[2] * n[2];
+                winding += d > 0 ? 1.0 : d < 0 ? -1.0 : 0.0;
             }
+            range.triangleCount = triangles_.size() - range.firstTriangle;
+            levelObjects_.push_back(range);
+            boxes.push_back(box);
         }
+        frontWinding_ = winding > 0 ? 1.0f : winding < 0 ? -1.0f : 0.0f;
+        std::vector<std::vector<std::uint32_t>> lists;
+        std::string visInfo = "no MLIN";
+        for (const auto* c : index_.chunksIn(emodEntry.container, "MLIN"))
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                try {
+                    lists = asura::decodeMLIN(c->chunkVersion, *data);
+                    std::size_t entries = 0;
+                    for (const auto& l : lists) entries += l.size();
+                    visInfo = std::format("MLIN {} lists, {} entries{}", lists.size(), entries,
+                                          lists.size() == boxes.size() ? "" : std::format(" (not used: the level has {} objects)", boxes.size()));
+                } catch (const std::exception& ex) {
+                    visInfo = std::string("MLIN: ") + ex.what();
+                }
+            }
+        visibility_.set(std::move(boxes), std::move(lists));
+        log::info("level visibility: {} objects, {}; back faces {} (winding agreement {:+.0f})", levelObjects_.size(), visInfo,
+                  frontWinding_ != 0 ? "culled" : "kept", winding);
         loadMaterialTextures();
         propMeshes_.clear(); // their materials belong to the previous level
         movers_.clear();
@@ -578,6 +761,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         levelTriangles_ = triangles_.size();
         spawnProps(false);
         spawnActors();
+        spawnCutsceneModels();
         frameGeometry();
         return;
     }
@@ -641,18 +825,22 @@ void AssetBrowser::loadSky(const std::filesystem::path& container) {
 }
 
 // The sky cube, centred on the eye (rotation only), far enough out that all
-// level geometry is nearer. Face frames assume the Quake/Half-Life naming
-// with +z forward, +x right, +y up; corners are given as the viewer sees the
-// face from inside: centre, right, up. Unconfirmed against the original.
+// level geometry is nearer. Face frames follow the Quake/Half-Life naming
+// (ft forward, rt right, up up), drawn as the viewer sees each face from
+// inside: centre, right, up. They were set up while the level was turned
+// 180 degrees about x; since world::fromData became a mirror in y, the
+// level's z no longer changes sign, so every frame's z changes sign here to
+// keep the sky where it was against the level, mirrored with it.
+// Unconfirmed against the original.
 void AssetBrowser::drawSky(float cy, float sy, float cp, float sp) {
     struct Frame { float c[3], r[3], u[3]; };
     static constexpr Frame kFrames[asura::SkyBox::FaceCount] = {
-        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},  // dn: top edge meets ft
-        {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  // rt
-        {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}}, // bk
-        {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},  // lf
-        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},   // ft
-        {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},  // up: bottom edge meets ft
+        {{0, -1, 0}, {1, 0, 0}, {0, 0, -1}}, // dn: top edge meets ft
+        {{1, 0, 0}, {0, 0, 1}, {0, 1, 0}},   // rt
+        {{0, 0, 1}, {-1, 0, 0}, {0, 1, 0}},  // bk
+        {{-1, 0, 0}, {0, 0, -1}, {0, 1, 0}}, // lf
+        {{0, 0, -1}, {1, 0, 0}, {0, 1, 0}},  // ft
+        {{0, 1, 0}, {1, 0, 0}, {0, 0, 1}},   // up: bottom edge meets ft
     };
     constexpr float kSize = 1.0e5f;
     auto toView = [&](float x, float y, float z) -> std::array<float, 3> {
@@ -725,6 +913,9 @@ void AssetBrowser::loadMaterialTextures() {
             break;
         }
     }
+    levelTextureNames_ = names;
+    levelMaterials_ = materials;
+    levelExtraSlots_.clear();
     std::size_t found = 0, blended = 0;
     materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
     rasterTextures_.assign(materialTextures_.size(), render::Texture{});
@@ -809,6 +1000,14 @@ void AssetBrowser::updateFlyCamera() {
     lastFrameTicks_ = now;
     if (!fly_) return;
     if (backdrop_) {
+        // The menu level runs its script and cutscenes; a cutscene with a
+        // camera actor shows the view (the menu backdrop's own slow pan is
+        // ours, for levels without one).
+        script_.step(dt);
+        stepMenuCameras(dt);
+        stepCutscenes(dt);
+        stepParticles(dt);
+        if (cutsceneCamera()) return;
         backdropTime_ += dt;
         camYaw_ = backdropYaw_ + 0.35f * std::sin(backdropTime_ * 0.08f);
         return;
@@ -839,6 +1038,7 @@ void AssetBrowser::updateFlyCamera() {
         walkAccum_ += dt;
         for (int n = 0; walkAccum_ >= kStep && n < 8; ++n) {
             player_.step(walkWorld_, walkInput_, static_cast<float>(kStep));
+            pushOutOfMovers(player_.position, player_.params.radius, player_.height());
             stepGame(static_cast<float>(kStep));
             updateMovers(static_cast<float>(kStep));
             walkAccum_ -= kStep;
@@ -1110,6 +1310,10 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
             showWeapon_ = !showWeapon_;
             status_ = showWeapon_ ? "first-person weapon shown" : "first-person weapon hidden";
             break;
+        case SDLK_F8: // ours, for comparing: the original's level culling on or off
+            cullObjects_ = !cullObjects_;
+            status_ = cullObjects_ ? "level culling on (visibility lists, view test, back faces)" : "level culling off: everything drawn";
+            break;
         case SDLK_F:
             raster_ = !raster_;
             status_ = raster_ ? "renderer: depth buffer" : "renderer: painter's sort (old)";
@@ -1183,15 +1387,49 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     std::vector<std::array<float, 3>> view(positions_.size());
     const bool perspective = fly_ && mode_ == Mode::Levels;
     const float fcy = std::cos(camYaw_), fsy = std::sin(camYaw_), fcp = std::cos(camPitch_), fsp = std::sin(camPitch_);
+    auto toView = [&](const std::array<float, 3>& p) -> std::array<float, 3> {
+        float x = p[0], y = p[1], z = p[2];
+        if (zUp_) { const float t = y; y = z; z = -t; }
+        x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
+        const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;   // undo yaw
+        const float ry = y * fcp - rz * fsp, rz2 = y * fsp + rz * fcp; // undo pitch
+        return {rx, ry, rz2};
+    };
+    const float areaH0 = h - top - 16;
+    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f;
+    const float focal = backdrop_ && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH0) * 0.9f;
+    // The original's level pass (0x474E00) draws an Env object only when the
+    // visibility pass (0x41A8F0) left it marked: the objects whose box holds
+    // the camera and their MLIN lists, less those whose bounding sphere is
+    // out of the view (0x41D180). Hidden objects are not transformed at all.
+    culling_ = perspective && cullObjects_ && !visibility_.empty();
+    if (culling_) {
+        std::array<float, 3> eye = camPos_;
+        if (zUp_) eye = {camPos_[0], -camPos_[2], camPos_[1]};
+        visibility_.mark(eye);
+        const float tx = w * 0.5f / focal, ty = areaH0 * 0.5f / focal;
+        const float kx = std::sqrt(1 + tx * tx), ky = std::sqrt(1 + ty * ty);
+        visibility_.cull([&](const std::array<float, 3>& centre, float r) {
+            const auto c = toView(centre);
+            if (c[2] + r < nearZ) return false;
+            if (c[0] - tx * c[2] > r * kx || -c[0] - tx * c[2] > r * kx) return false;
+            if (c[1] - ty * c[2] > r * ky || -c[1] - ty * c[2] > r * ky) return false;
+            return true;
+        });
+    }
+    const auto tStart = SDL_GetPerformanceCounter();
+    std::size_t nextObject = 0;
     for (std::size_t i = 0; i < view.size(); ++i) {
+        if (culling_) {
+            while (nextObject < levelObjects_.size() && i >= levelObjects_[nextObject].firstVertex + levelObjects_[nextObject].vertexCount) ++nextObject;
+            if (nextObject < levelObjects_.size() && i >= levelObjects_[nextObject].firstVertex && !visibility_.visible(nextObject)) {
+                i = levelObjects_[nextObject].firstVertex + levelObjects_[nextObject].vertexCount - 1;
+                continue;
+            }
+        }
         const auto& p = positions_[i];
         if (perspective) {
-            float x = p[0], y = p[1], z = p[2];
-            if (zUp_) { const float t = y; y = z; z = -t; }
-            x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
-            const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;   // undo yaw
-            const float ry = y * fcp - rz * fsp, rz2 = y * fsp + rz * fcp; // undo pitch
-            view[i] = {rx, ry, rz2};
+            view[i] = toView(p);
             continue;
         }
         float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
@@ -1203,7 +1441,9 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     // Perspective: drop triangles that reach behind the near plane (no
     // clipping yet) and project the rest. Orthographic otherwise.
     // Walking puts the eye ~0.35 units from walls: keep the near plane closer than that.
-    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f, focal = std::min(w, areaH) * 0.9f;
+    // A cutscene camera on the menu backdrop sets the field of view as the
+    // original does (0x41D000): the full horizontal angle, so the focal
+    // length is half the width over tan(fov / 2). Ours otherwise.
     auto project = [&](const std::array<float, 3>& v) -> SDL_FPoint {
         if (perspective) return {ox + v[0] / v[2] * focal, oy - v[1] / v[2] * focal};
         return {ox + v[0] * scale, oy - v[1] * scale};
@@ -1211,7 +1451,8 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     const bool levelTextured = useTexture_ && !materialTextures_.empty();
     const bool textured = levelTextured || (useTexture_ && modelTexture_ && triangleColors_.empty());
     if (perspective && raster_) {
-        renderRaster(view, w, h, top, focal, nearZ, levelTextured);
+        frameStats_.transform += static_cast<double>(SDL_GetPerformanceCounter() - tStart) / static_cast<double>(SDL_GetPerformanceFrequency());
+        renderRaster(view, w, h, top, focal, nearZ, levelTextured, toView);
     } else {
     std::vector<std::size_t> order;
     order.reserve(triangles_.size());
@@ -1352,7 +1593,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         for (std::size_t i = 0; i < emitters_.size(); ++i) {
             SDL_FPoint q;
             if (!toScreen(emitters_[i].position, q)) continue;
-            const bool audible = i < emitterVoices_.size() && emitterVoices_[i] >= 0;
+            const bool audible = i < ambientVoices_.size() && mixer_ && mixer_->playing(ambientVoices_[i]);
             SDL_SetRenderDrawColor(renderer_, 255, audible ? 220 : 120, 0, 255);
             const SDL_FRect box{q.x - 3, q.y - 3, 6, 6};
             SDL_RenderFillRect(renderer_, &box);
@@ -1399,7 +1640,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
 // The level through the depth-buffered rasterizer: at most 720 lines
 // (scaled up to the window), every core drawing its share of the rows.
 void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ,
-                                bool levelTextured) {
+                                bool levelTextured, const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView) {
     const float areaH = h - top - 16; // as renderModel lays out the view
     const float s = std::min(1.0f, 720.0f / std::max(areaH, 1.0f));
     const int rw = std::max(1, static_cast<int>(w * s)), rh = std::max(1, static_cast<int>(areaH * s));
@@ -1414,6 +1655,7 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     // the same projection as the painter's path, scaled to the target
     const float oy = top + (h - top - 16) / 2;
     rasterizer_.setProjection(focal * s, static_cast<float>(rw) / 2, (oy - top) * s, nearZ);
+    const auto tQueue = SDL_GetPerformanceCounter();
     rasterizer_.clear(gameView_ ? 0xFF000000u : 0xFF28282Eu);
     if (sky_ && showSky_ && !zUp_)
         drawSky(std::cos(camYaw_), std::sin(camYaw_), std::cos(camPitch_), std::sin(camPitch_));
@@ -1451,7 +1693,29 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
         const auto& v = view[actorDraws_[i].firstVertex];
         return v[2] < -3.0f || v[0] * v[0] + v[2] * v[2] > 90.0f * 90.0f;
     };
+    // Env objects the visibility pass hid are skipped whole; the rest are
+    // drawn with back faces culled, as the original's level pass sets its
+    // cull mode (0x4799A0 mode 1) before drawing them. Props and characters
+    // keep both faces here (ours: their passes are not mapped yet).
+    std::size_t nextObject = 0;
+    const std::size_t envEnd = levelObjects_.empty() ? 0 : levelObjects_.back().firstTriangle + levelObjects_.back().triangleCount;
+    const bool cullBack = culling_ && frontWinding_ != 0;
     for (std::size_t t = 0; t < triangles_.size(); ++t) {
+        if (culling_ && t < envEnd) {
+            while (nextObject < levelObjects_.size() && t >= levelObjects_[nextObject].firstTriangle + levelObjects_[nextObject].triangleCount) ++nextObject;
+            if (nextObject < levelObjects_.size() && t >= levelObjects_[nextObject].firstTriangle && !visibility_.visible(nextObject)) {
+                t = levelObjects_[nextObject].firstTriangle + levelObjects_[nextObject].triangleCount - 1;
+                continue;
+            }
+            if (cullBack) {
+                const auto& tri = triangles_[t];
+                const auto &a = view[tri[0]], &b = view[tri[1]], &c = view[tri[2]];
+                const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+                const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+                const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                if (frontWinding_ * (nx * a[0] + ny * a[1] + nz * a[2]) >= 0) continue; // facing away
+            }
+        }
         while (nextActor < actorDraws_.size() && t >= actorDraws_[nextActor].firstTriangle + actorDraws_[nextActor].triangleCount) ++nextActor;
         if (nextActor < actorDraws_.size() && t >= actorDraws_[nextActor].firstTriangle && actorHidden(nextActor)) {
             t = actorDraws_[nextActor].firstTriangle + actorDraws_[nextActor].triangleCount - 1;
@@ -1471,15 +1735,40 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     }
     std::sort(blended.begin(), blended.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
     for (const auto& [depth, t] : blended) drawTriangle(t, &rasterTextures_[triangleMaterials_[t]]);
+    queueBeams(toView);
+    queueParticles(toView);
     if (walk_) {
         queuePickups();
         queueViewWeapon();
     }
     static const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
+    const auto tQueued = SDL_GetPerformanceCounter();
+    frameStats_.queue += static_cast<double>(tQueued - tQueue) / freq;
+    frameStats_.triangles += rasterizer_.queued();
     rasterizer_.flush(threads);
+    const auto tRaster = SDL_GetPerformanceCounter();
+    frameStats_.raster += static_cast<double>(tRaster - tQueued) / freq;
     SDL_UpdateTexture(rasterTarget_, nullptr, rasterizer_.pixels(), rw * 4);
     const SDL_FRect dst{0, top, w, areaH};
     SDL_RenderTexture(renderer_, rasterTarget_, nullptr, &dst);
+    frameStats_.present += static_cast<double>(SDL_GetPerformanceCounter() - tRaster) / freq;
+    ++frameStats_.frames;
+    const auto now = SDL_GetTicks();
+    if (frameStats_.since == 0) frameStats_.since = now;
+    if (now - frameStats_.since >= 5000 && frameStats_.frames > 0) {
+        const double n = static_cast<double>(frameStats_.frames), secs = static_cast<double>(now - frameStats_.since) / 1000.0;
+        log::info("frame: {:.0f} fps over {:.0f} s; per frame: transform {:.1f} ms, queue {:.1f} ms, draw {:.1f} ms, upload {:.1f} ms; "
+                  "{:.0f} triangles queued, {} x {} pixels, {} threads{}{}",
+                  n / secs, secs, frameStats_.transform / n * 1000, frameStats_.queue / n * 1000, frameStats_.raster / n * 1000,
+                  frameStats_.present / n * 1000, static_cast<double>(frameStats_.triangles) / n, rw, rh, threads,
+                  culling_ ? std::format(", {} of {} objects drawn", visibility_.visibleCount(), visibility_.size()) : std::string(),
+                  particles_.empty() ? std::string()
+                                     : std::format("; particles: {:.1f} alive, {:.1f} drawn, {:.1f} behind the eye", static_cast<double>(frameStats_.particles) / n,
+                                                   static_cast<double>(frameStats_.particlesDrawn) / n, static_cast<double>(frameStats_.particlesBehind) / n));
+        frameStats_ = {};
+        frameStats_.since = now;
+    }
 }
 
 void AssetBrowser::render(float w, float h) {
@@ -1555,8 +1844,10 @@ void AssetBrowser::render(float w, float h) {
     if (mode_ == Mode::Levels && level_)
         detail += std::format("  |  EMOD '{}': {} objects, {} verts, {} tris (structure)", level_->levelName,
                               level_->objects.size(), positions_.size(), triangles_.size());
-    if (mode_ == Mode::Levels && levelMesh_)
+    if (mode_ == Mode::Levels && levelMesh_) {
         detail += std::format("  |  Env: {} objects, {} verts, {} tris", levelMesh_->objects.size(), positions_.size(), triangles_.size());
+        if (culling_) detail += std::format("  |  {} of {} objects drawn (F8)", visibility_.visibleCount(), visibility_.size());
+    }
     SDL_RenderDebugText(renderer_, 8, 32, detail.c_str());
     if (mode_ == Mode::Levels) {
         static const char* lightNames[] = {"off", "as stored", "doubled"};
@@ -1661,6 +1952,8 @@ bool AssetBrowser::showLevel(std::string_view level) {
     fly_ = true;
     backdrop_ = true;
     backdropTime_ = 0;
+    menuCamera_ = 0;
+    menuCameraTimer_ = 0;
     camPitch_ = 0;
     if (const auto* sp = playerStart()) {
         camPos_ = {sp->position[0], sp->position[1] + 1.65f, sp->position[2]};

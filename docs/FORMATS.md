@@ -49,7 +49,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `RSFL` | 140 | 140 | Export manifest: count, then {name (pad 4), u32, u32, u32}; some end in 0xDEADBEEF fill (report 9). Not needed by the engine. |
 | `TXFL` | 1004 | 131 | **Confirmed 1004/1004**: u32 count, then count × u32 texture flags |
 | `TEXT` | 1066 | 131 | **Confirmed 1066/1066**: u32 count, then count × texture name (pad 4). The names omit the `\graphics` prefix that RSCF names carry. |
-| `PTXT` / `TTXT` / `HTXT` / `LTXT` | 292 / 23 / 1 / 1 | | Text tables or texture variants (?) |
+| `PTXT` / `TTXT` / `HTXT` / `LTXT` | 292 / 23 / 1 / 1 | `decodePTXT`, `decodeLTXT`, SpriteAtlas | PTXT: named text tables {key = name hash, count, language, name, strings} ("scripted", "tannoy", "control", "names", ...); TTXT: HUD sprite atlases; LTXT: the main string table |
 | `MTRL` | 837 | 125 | **Confirmed v1 805/805**: u32 count, then count × {u32 slot (= index), u32 flags, u32 0}. v0 (32 chunks, all 12 bytes): count × {slot, flags}. |
 | `HSKN` / `HCAN` / `HMPT` | 453 / 1781 / 287 | | Skeleton (v4: u32 ?, u32 bone count, name, then bone data; the bone count matches HSBB), animation(?), mount points. The exporter left stray memory in some records (text fragments with a 2003 timestamp), so a decoder must not rely on padding. |
 | `HSBB` | 453 | 131 | **Confirmed 453/453**: name (pad 4), u32 bone count, then per bone {minX, maxX, minY, maxY, minZ, maxZ (f32), u32 flag}. Unused bones store ±1e30. |
@@ -57,8 +57,9 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `ENTI` | 10059 | 37 | Entities placed in a level |
 | `EMOD` | 38 | 38 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **29/38 levels decode** (3,393 objects); 9 fail part-way, and the next report shows the failing object. Layout below. |
 | `NAV1` | 37 | 37 | Navigation mesh |
-| `LITE`, `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
-| `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR`, `CRNA` | | 28–30 | Cutscenes: actors, attachments, events, tracks |
+| `LITE` (see *Level lights*), `SKYB`, `WTHR`, `MLIN` (see *Level visibility*), `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, visibility lists, reverb, ?, level info, sound effects, player data |
+| `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR` | | 28–30 | Cutscenes: actors, attachments, events, tracks ([CUTSCENES.md](CUTSCENES.md)) |
+| `CRNA` | | 31 | Coronas (light flares), not cutscene data ([CUTSCENES.md](CUTSCENES.md) section 8) |
 | `ATBL` | 274 | 54 | Animation tables (see *Animation tables* below) |
 | `FRAG` | 62 | 16 | Fragments (breakables?) |
 | `STPS` | 290 | 36 | Footsteps (?) |
@@ -66,7 +67,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `SNDN` | 26 | 13 | Sound names |
 | `MTNM` | 12 | 12 | Motion names |
 | `FONT` | 2 | 2 | **Confirmed** by exact size on both fonts. Layout below. |
-| `PCLT` | 1 | 1 | ? |
+| `PCLT` | 1 | 1 | Named particle templates (reader 0x4398C0): 16-character names, then 0x48-byte templates ([EFFECTS.md](EFFECTS.md)); not read yet |
 | `hobo`, `objs`, `npct` | 22 / 24 / 1 | | ? (lower-case tags) |
 
 ### Sky box (SKYB v4) — `decodeSKYB` in `src/formats/asura/Chunks.cpp`
@@ -84,8 +85,10 @@ ar_01 (304 bytes) and ar_02 (328) match it exactly, and 5 levels carry the
 | … | u32 flag (1 on both samples) |
 
 The engine draws the six faces as a cube around the eye. Which way each face
-is turned is a guess (Quake-style naming, +z forward, +y up) until a
-screenshot from the original says otherwise.
+is turned is a guess (Quake-style naming) until a screenshot from the
+original says otherwise. When the level became a mirror in y of the data
+(it had been a half turn about x), the faces' z changed sign with it, so the
+sky stands where it stood against the level.
 
 ### RSCF resources (confirmed, GOG 2.0.0.11: 8805/8805 chunks)
 
@@ -152,6 +155,17 @@ part[partCount]             // {u32 indexCount, indexStart, material, vertexStar
 vertex[vertexCount]         // 32 bytes, as rigid
 u16 indices[indexCount]     // the parts' strips end to end
 ```
+
+Part i belongs to bone i of the model's skeleton (the HSKN of the same name
+in the same file): the original draws the model bone by bone, part i with
+bone i's world matrix (0x483570 calls 0x4726D0 for each bone), so a part's
+vertices are about its bone. A part with no indices and no vertices is empty
+and skipped (particle_bloke has one such part, a placeholder for particles).
+A part's material goes through the material table (0x4045C0), as every
+mesh's does. The original loads a file in order and each MTRL chunk replaces
+that table (0x438F90 → 0x404590), as each TEXT chunk replaces the texture
+table (0x43A430 → 0x4067C0): a mesh's materials are entries of the last MTRL
+before it, and their texture slots index the last TEXT before that MTRL.
 
 A part's count is its **triangle count** (Direct3D's primitive count), so its
 strip has count + 2 indices: each part's indexStart = the previous start +
@@ -280,6 +294,53 @@ Worked out from report 6:
   the chunk exactly. A body of size 0 means the bone has none ('obj_root'
   in 'door_button').
 
+## Level lights (`LITE`, version 4) — `src/formats/asura/Lights.cpp`
+
+Read by the original's chunk loader 0x437DB0 (tag 0x4554494C in the
+dispatcher 0x438260). One per level; all 38 are v4.
+
+```
+u32 count
+f32 colourA[3]                 // 0..255 (20, 20, 20 in ar_01)
+v>=4: f32 colourB[3], u32 flag
+count x 108 bytes:             // v<3: 96-byte records (none shipped)
+  +0x00 f32 position[3]        // data space
+  +0x0C f32 direction[3]
+  +0x18 f32 rgb[3]             // 0..255
+  +0x24 f32 intensity
+  +0x28 f32 radius
+  +0x38 six words              // used when flags bit 5 (spot or box)
+  +0x50 u32 flags              // bit 2: lights models
+```
+
+ar_01: 37 lights, 32 + 37 x 108 = 4028 bytes (exact). 0x43B5D0 turns every
+light with flags bit 2 and a radius into a model light: colour = rgb x
+intensity / 255 x 0.5. Per model the strongest three in reach are used
+(weight (1 - distance / radius) x (r + g + b), 0x43B880), each as a
+direction from the model and a colour scaled by 1 - distance / radius
+(0x4726D0); the vertex shader (stored as text in the executable) sums
+colour x max(0, normal . direction) with **no ambient term**. Nothing in the
+renderer reads the two header colours. Code: game/ModelLighting.
+
+## Level visibility (`MLIN`, version 1) — `src/formats/asura/Visibility.cpp`
+
+The original's loader is 0x4390D0. In our own words:
+
+| Field | Type | Meaning |
+|---|---|---|
+| count | u32 | number of lists; one per level object |
+| then per object: n | u32 | entries in this object's list |
+| then n indices | u32 each | other level objects to draw when the camera is in this object |
+
+The loader keeps the lists only when the count equals the level's object
+count (SP_02: 535, as its EMOD), and drops negative indices. ar_01 holds
+0xE5 lists; its object 0 has none and object 1 has 0x27. Our decoder
+refuses another version, lists that run past the end and leftover bytes.
+
+How the lists are used is in docs/EXECUTABLE.md, *The level renderer*. The
+report's "visibility" section prints the counts per level against the Env
+objects, and SP_00's first objects with their boxes and lists.
+
 ## FONT (v2, 2916 bytes)
 
 ```
@@ -398,8 +459,8 @@ Skeletons are y-down: the head sits at -y from the chest, and the legs at
 +y from the pelvis. The Animations tab draws them upright; V flips that.
 
 Levels, props, entity and start-point positions are y-down too. The engine
-turns them 180° about x on load ((x, y, z) to (x, −y, −z)); see "World
-space" in EXECUTABLE_MAP.md. Before report 28 the levels were drawn upside
+negates y on load ((x, y, z) to (x, −y, z), a mirror that matches the
+original's screen); see "World space" in EXECUTABLE_MAP.md. Before report 28 the levels were drawn upside
 down, which is why walls and floors seemed to be missing.
 
 ### Bink video (startup movies) — `src/formats/bink/BinkVideo.cpp`
@@ -581,10 +642,35 @@ room-sized level object.
 SNDN: u32 count, count x {u32 id, cstring path (pad 4)}   "sounds\environments\...\x.wav"
 PHON: u32 count, count x 84 bytes:                       ambient emitters placed in the level
   u32 soundId (SNDN id), f32 position[3], f32 minDistance, maxDistance,
-  f32 unknown[3] (0), f32 volume[2], f32 pitch[2], f32 unknown,
-  f32 delay[6] (5,5,5,10,10,10 in most), u32 uniqueId (100000 + index)
+  f32 intervalMin, intervalMax, startDelay, f32 volume[2] (min, max),
+  f32 pitch[2] (min, max), u32 flags, f32 boxInner[3], boxOuter[3],
+  u32 uniqueId (100000 + index)
 ```
 
+The loader (0x439B00, all 38 levels hold v6; v4 records are 0x38 bytes and
+v5 0x50, with defaults for what they lack) keeps only bits 0-4 of the flags
+word; the data has leftovers in the high bytes (0x41000011 in ar_01):
+
+| bit | meaning (from the code that reads it) |
+|---|---|
+| 0 | repeat |
+| 1 | panned by direction (0x428C90) |
+| 2 | box fall-off: per axis between boxInner and boxOuter, the smallest of the three (0x4280A0); its range is the length of boxOuter |
+| 3 | occlusion: 1.0 when the listener can see it, 0.2 when not (0x428B80) |
+| 4 | starts on (a v6 field; earlier versions start every emitter on). Ambient switches (ENTI 14) turn it on and off |
+
+Every frame (0x427480) an emitter that is on and within range of the
+listener holds a voice; out of range or off, it lets the voice go. While it
+holds one and nothing sounds: without repeat it waits startDelay +
+intervalMin seconds (counting only while held), plays once and never again;
+with repeat and intervalMax > 0 it plays one sound after each random wait in
+[intervalMin, intervalMax]; with repeat and intervalMax = 0 it loops. Volume
+and pitch are picked at random in their ranges when the voice is taken and
+before each timed sound. The gain is 1 inside minDistance, falling linearly
+to 0 at maxDistance (0x428C90). Ours: `game/Ambience.cpp`; panning and the
+occlusion test are not done.
+
+```
 Both fit the report-9 samples exactly (16 emitters x 84 + 4 = 1,348 bytes).
 
 ### Entities and player data (ENTI v0, plrd v3) — `src/formats/asura/Entity.cpp`
@@ -642,19 +728,20 @@ when it gets message 5 while enabled (EXECUTABLE_MAP.md, Music). Decoded
 by `decodeENTI` (`musicCue`); the report lists all 106.
 
 **Movers (type 0x13).** Doors and lifts. After the header the record holds
-the words 1, 0 or 1, 4, then from +20 the start position (3 floats, equal to
-the placement), from +32 the end position, at +44 the speed (f32), at +48
-flags, and from +52 six sound ids (for example 500 501 502 500 501 502: the
-first two are taken as start and stop). Report 30 found 224 of the 233 with
-a known mesh. What sets a mover going (likely the type 0x14 volumes and the
-CT* event chunks) is not decoded.
+the words 1, 0 or 1, the version (4), then from +20 the start position (3
+floats, equal to the placement), from +32 the end position, at +44 the time
+for a full trip, at +48 flags (masked with 0x3F), nine sound ids, the linked
+movers (u32 count and ids) and the portals (u32 count and ids). Then come
+the object flags (reader 0x4B7510): a u32 count and, when it is 1 or more, a
+flags word whose bit 0 lets the player use the door (with that bit an
+11-word block follows). Then the placement block. The level script sets
+movers going (docs/SCRIPTING.md section 5).
 
-**Type 0x8016** (263 placed) was taken for pickups. The records are:
-version 3 or 4, an id (51..334), two pairs of floats such as 15/45 and
-15/25 or 999/999, then values that change between levels and look like
-stale memory. That reads more like a sound emitter (id, near and far
-distances) than a pickup. The report now checks the id against each
-level's sound names (SNDN).
+**Type 0x8016** (263 placed) was taken for pickups. It is the tannoy:
+version 3 or 4, a line (51..334: speech 22000 + line, "tannoy" string
+line), two pairs of floats such as 15/45 and 15/25 or 999/999, then a
+flags word whose low four bits count (the rest is stale memory). See
+docs/SCRIPTING.md 7a and formats/asura/Tannoy.hpp.
 
 The browser draws every placed entity whose hash finds a mesh, preferring
 the copy in the level's own file (the resource index lists every rigid mesh

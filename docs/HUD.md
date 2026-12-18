@@ -8,7 +8,9 @@ weapon panel (ring, latch, symbols, clip and reserve numbers), health panel
 prompts, crosshair, weapon selector. Ours: the values the game does not track
 yet (law 50, one medi-pack, shield 0, no grenades), health and shield
 smoothing scaled to 60 fps, the shield segment size (5). If the atlases are
-missing, the old debug HUD (ours) is drawn instead.
+missing, the old debug HUD (ours) is drawn instead. Until round 42 that was always the
+case in play: the resource index did not collect TTXT chunks, so the atlases had no sprites.
+The log now says which HUD is drawn ("hud: ...").
 
 
 Sources: the Ghidra export (`008ab051-dreddexe`), `hud.c` (0x4DE900–0x4EA000), and the float table in
@@ -413,6 +415,10 @@ objective code: type 1 with 0x252 "Objectives Updated", 0x269 "Objective Complet
 * **Type 1 or 2** → queue B.
 * Duration = max(len·**0.1**, **2**) s.
 * Entries are 0x1C bytes: {active, new, strId, table, alpha, expiry time, customBuf, rgb = hc}.
+* Implemented in `GameHud::addText` / `textQueues` (engine/GameHud.cpp);
+  the sources are 0x8011 to player 1, the tannoys and the say-line order
+  (docs/SCRIPTING.md 7, 7a). Not yet: widescreen (x 0.1..0.9, scale 1.67),
+  the rap-sheet pause, the mission-failed text, multiplayer chat.
 * Queue A holds 4 entries (+0x198, count +0x208). Queue B holds 2 (+0x20C, count +0x244). When a
   queue is full, the oldest entry is dropped.
 * Multiplayer chat (`FUN_004e22a0`) also goes into A, with 10 custom 0x400-byte text buffers at
@@ -423,8 +429,8 @@ Each frame, when the rap sheet is not shown:
   * alpha = min(expiry − now, 1), so it fades over the last second. Expired entries are removed.
   * A new entry plays sound **0x1786**.
   * Draw from the newest entry to the oldest with `FUN_00418930` in a rect
-    ([D:615cc8], [D:615ccc], [D:615cd0], y). Widescreen: x 0.1..**0.9**.
-  * y starts at [D:615cd4]. Each next entry uses y = previous pen y (`DAT_006212e4`) − **0.01**.
+    ([D:615cc8] **0.2**, [D:615ccc] 0.48, [D:615cd0] **0.8**, y). Widescreen: x 0.1..**0.9**.
+  * y starts at [D:615cd4] **0.9**. Each next entry uses y = previous pen y (`DAT_006212e4`) − **0.01**.
   * Line spacing **0.8**, flags **0x1B0** (rect-relative, wrap, bottom-aligned, viewport).
   * Scale de70·**1.25** (1.67 widescreen); chat 0.75.
   * Colour (round(ha·alpha))<<24 | rgb.
@@ -435,8 +441,8 @@ Each frame, when the rap sheet is not shown:
 * **Otherwise queue B** (centre prompts):
   * Same fade and removal as A.
   * The "new" sound 0x1786 is limited to one every **2 s** (+0x168).
-  * Rect ([D:615cd8], [D:615cdc], [D:615ce0], y). Widescreen 0.1..0.9.
-  * y starts at [D:615ce4], then previous − 0.01.
+  * Rect ([D:615cd8] **0.2**, [D:615cdc] 0.15, [D:615ce0] **0.8**, y). Widescreen 0.1..0.9.
+  * y starts at [D:615ce4] **0.45**, then previous − 0.01.
   * Spacing 0.8, flags **0xB4** (centred, wrap, bottom-aligned, viewport), scale de70·1.25 (1.67).
   * Colour from ha·alpha.
 * **Hint**: if hud+0x128 ≠ 0 and queue B is empty, string `0x5F10E4[hud+0x128]` is drawn in the
@@ -539,7 +545,9 @@ No direct caller was found. It is drawn while hud+0x164 > 0:
   pulse, and the red text (fixed colours with full alpha). It is also set by `FUN_004af490`
   [FPU value].
 * **hudcolour**: the tint of panels, bars, crosshair and text.
-* **hud+0x194 element flags**, set by script message 0x800B (section 2). Scripts use it to hide
+* **hud+0x194 element flags**, set by script message 0x800B (section 2); applied in
+  `GameHud.cpp` since round 41 (SP_00 starts with 7, the crosshair only). The spinning reload
+  ring has no bit of its own in our notes; it follows the latch's (0x100). Scripts use it to hide
   parts during scripted scenes. No cutscene test exists in the HUD code itself. The HUD draw is
   reached only through the player render (`FUN_004ac4b0`).
 * **Pass split**: bit 0 means 3D model only.

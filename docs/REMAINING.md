@@ -12,17 +12,19 @@ Status: **done**, **partial** (works, not yet matched to the original),
 
 | Item | Status | Now | Needed |
 |---|---|---|---|
-| Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data turned to y-up | Lighting (LITE) and lightmaps |
-| Level collision | done | Static triangles | Doors and lifts added as moving collision |
-| Doors and lifts (ENTI 0x13) | partial | The original's record (nine sounds, linked movers, portals), messages 3/4/0xB/0xC, linked movers, linear travel time, held open by characters, events 5-8 (docs/SCRIPTING.md section 5); no more opening on approach (that was ours) | Make them solid; portals; loop sounds; the use toggle; why the user saw no doors: report 66baf205 shows the records, rotations and meshes are right; suspect the texture's alpha (an unused, all-clear channel made the whole door a cut-out: now treated as solid), the report's "placed meshes" section checks it |
+| Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data mirrored to y-up (left and right as in the original) | Lighting (LITE) and lightmaps |
+| Level collision | done | Static triangles; doors and lifts push bodies out of their boxes (ours) | Lifts carrying the player |
+| Doors and lifts (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
-| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | missing | They are cutscene data (camera, actors, events), not level triggers | Decode; play cutscenes in the engine |
-| Stored messages (SMSG) | partial | Two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene triggers (type 3) and events (CTEV 1001) |
+| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/2/3/4), model actors (skinned, and multi-part props bone by bone) drawn while playing, beams (event 9), the menu's 5 s camera cycle (0x490E87), camera field of view, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Letterbox; camera in levels; speech; attachments; layered clips |
+| Stored messages (SMSG) | partial | Loaded in game since report 622456b4's log showed none were (the resource index skipped SMSG); two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Objectives (player 1's 4, 5, 0x8001, 0x8002, 0x800A); character orders other than speech; cutscene events 1000-1002 (CTEV) |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
-| Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play |
+| Lights (0x11), particles, esfx | partial | esfx decoded in the browser; particle emitters (ENTI 0xA) decoded, run and drawn as the original, turned on and off by messages 3 and 4 (docs/EFFECTS.md) | Lights in play; emitters that follow an object; stretched particles (flag 0x20); blend modes other than 5; named templates (PCLT); the size of the particle array (inferred) |
 | Weather (WTHR) | missing | | Decode and draw rain/fog |
-| Navigation (NAV1, MLIN) | missing | Dumped by the report | Decode; AI paths on it |
+| Level culling (MLIN, 0x41A8F0) | partial | MLIN decoded; objects drawn only when the camera's box lists them and their sphere is in view; back faces of the level culled (docs/EXECUTABLE.md, *The level renderer*) | The shape record's own centre and radius; the tree callback 0x419750 (inferred); props' and characters' cull modes |
+| Drawing speed | partial | Ours: the level is drawn by our own multithreaded software rasterizer (the original uses Direct3D 8). The pixel loop samples textures in integer maths, draws only each row's covered span, and is optimised even in Debug builds. The log reports frame times every 5 s and the build type | A GPU path |
+| Navigation (NAV1) | missing | Dumped by the report | Decode; AI paths on it |
 
 ## Player
 
@@ -36,7 +38,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Medi-paks, shield | missing | String ids known | Up to 3 medi-paks, auto use at 0 health, shield pickup |
 | Lawmeter and arrests | partial | Surrender and arrest states | Lawmeter scoring, manacles HUD, penalties for killing |
 | Judgement (SJS) | missing | | Original rules |
-| Pickups placed in levels | blocked | ENTI 0x8016 is not pickups as far as the data shows (an id plus distance pairs); its ids are neither level sound names nor speech ids | Find the real pickup entity type |
+| Pickups placed in levels | blocked | ENTI 0x8016 is not pickups: it is the tannoy (Control's voice and announcements, see Voices) | Find the real pickup entity type |
 
 ## Characters
 
@@ -44,16 +46,16 @@ Status: **done**, **partial** (works, not yet matched to the original),
 |---|---|---|---|
 | Placement and models | done | ENTI 0x8001 → NPC template → PCChars model | |
 | Skinned animation | partial | Skinning from HSKN + HCAN; clips from the character's slave and master ATBL tables (stand, walk, death, surrender; rows matched by name: ours), in game/ActorClips. Report 34 found why characters did not move: mesh bone values are stored x 3 (shader register offsets, confirmed by the game's skinning shader); the decoder now divides by 3 | Confirm in play and in the report's "character animation" section (skeleton and clips per model, values not a multiple of 3). Then: which cells the original reads per state; aim stances; blending; layered clips (Fettle, shot, reload) |
-| Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
+| Animation tables (ATBL) | partial | All 274 decoded: master and slave tables, stances, row and column names; loaded in play since round 42 (the resource index did not collect ATBL chunks before, so characters fell back to clips by name) | Trace how FUN_0042d830 / FUN_004e0a10 pick cells; the HUD arm tables |
 | First-person arms (HMPT) | missing | HUD weapon model only | Arms posed by HMPT and HUD clips |
 | AI | partial | NPCs wait for message 3 (activate) as the original; spoken-line orders stand and face the player; idle, alert, attack, surrender (ours) | Behaviours from template names; cover, patrol on NAV1; undead types |
-| Voices and barks | missing | Speech ids resolve | Play the right lines at the right events |
+| Voices and barks | partial | Tannoys (ENTI 0x8016: speech 22000 + line, "tannoy" text) and script lines (0x8008/0x8009: speech 24000 + line, "scripted" text) play with their subtitles (engine/Speech.cpp; the pairing is read from the original's per-level preload lists, inferred); 0x8011 HUD text shows in the HUD's queues | The tannoy's 0x8067 handler (what its distances and flag c do); when the say-line order speaks (now: as it is queued); NPC barks and replies; Dredd's voice events; cutscene speech |
 
 ## Sound and music
 
 | Item | Status | Now | Needed |
 |---|---|---|---|
-| Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
+| Ambience (PHON emitters) | partial | As the original runs them (0x427480): flag bit 4 starts on, ambient switches, play once / timed repeats / loops, random volume and pitch, linear and box fall-off, scaled by the profile's sound volume | Panning (flag bit 1) and the occlusion test (bit 3) |
 | Door sounds | partial | Start, stop, lock, unlock and denied from the mover's nine sounds | The loops |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
 | Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, menu music (track 24 on the title and menus, fade-out over 1 s when a game starts), level music from music cues (ENTI 0x18) fired by the level script | Check story levels in play (some start their music from cutscene events, not played yet). Results screen: track 41, no loop, fade 0.5, once it exists; Battle's level table once Battle exists |
@@ -64,10 +66,10 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Front end and profiles | done | Startup movies, title, profile page at every start (no profile is loaded until it), menus | |
-| HUD | partial | The original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
-| Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
+| HUD | partial | Drawn in play since round 42 (TTXT was not indexed, so play fell back to the debug HUD); parts shown or hidden by the level script (message 0x800B, hud+0x194); the original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
+| Objectives (objs) | missing | 24 chunks found; the player record (ENTI 0x8000) holds pairs of string ids that look like objective titles and texts; the Tab binding opens page 0x1D (FUN_0048D6B0, vtable 0x5EC758), whose draw method the export lacks (the report now dumps it) | Decode, show (Tab page) and complete objectives |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
-| Cutscenes (CUTS) | missing | | Play in-engine cutscenes |
+| Cutscenes (CUTS) | partial | See "Cutscene tracks" above | Camera takeover in levels, speech, skipping |
 | Level end and level order | missing | | Exits, next level, scoring screen |
 | Save and load | missing | Save files found | Decode the save format; write it |
 | Multiplayer | missing | Per-level music table found (FUN_00484ba0) | Modes, bots, split screen |
@@ -78,5 +80,5 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Software rasteriser | done | Depth buffer, clipping | GPU renderer for speed |
-| Lighting | missing | Flat colours | LITE lights, vertex lighting |
+| Lighting | partial | LITE decoded; cutscene models (the menu's props and judges) lit as the original's model shader: three strongest lights, no ambient (docs/FORMATS.md "Level lights") | The same for characters and props in levels; spot/box lights (flags bit 5); dynamic lights from effects |
 | Decals, muzzle flash, blood | missing | | |

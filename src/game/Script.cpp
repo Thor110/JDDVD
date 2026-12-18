@@ -73,6 +73,7 @@ ScriptEntity* Script::find(std::uint32_t id) const {
 
 void Script::sendList(std::uint16_t listId, std::uint32_t sender) {
     if (listId == kNoList) return;
+    if (traceList) traceList(listId, sender);
     for (std::size_t s = 0; s < 2; ++s) {
         const auto& r = ranges_[s];
         if (listId < r.low || listId > r.high) continue;
@@ -91,6 +92,7 @@ void Script::post(ScriptMessage m) {
     if (depth_ >= 64) return;
     ++depth_;
     ++delivered_;
+    if (trace) trace(m);
     if (auto* e = find(m.target); e && e->handle(m, *this)) {
     } else if (other) {
         other(m);

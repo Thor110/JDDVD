@@ -12,7 +12,14 @@
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Cutscene.hpp"
+#include "game/CutscenePlayer.hpp"
+#include "game/ModelLighting.hpp"
+#include "game/Ambience.hpp"
+#include "game/LevelVisibility.hpp"
+#include "game/Particles.hpp"
 #include "formats/asura/SoundBank.hpp"
+#include "formats/asura/Tannoy.hpp"
 #include "engine/AudioMixer.hpp"
 #include "engine/GameHud.hpp"
 #include "engine/MusicPlayer.hpp"
@@ -31,6 +38,7 @@
 #include <array>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -95,7 +103,8 @@ private:
     SDL_Texture* uploadTexture(const image::Image& img);
     void renderTexture(float w, float h, float top);
     void renderModel(float w, float h, float top);
-    void renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ, bool levelTextured);
+    void renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ, bool levelTextured,
+                      const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView);
     void frameGeometry();
     void loadLevel(const asura::ResourceEntry& emodEntry);
     void loadMaterialTextures();
@@ -186,8 +195,15 @@ private:
     void deliverMessage(const asura::StoredMessage& m);
     asura::SoundBank bank_; // speech ids, level sound ids and mappings
     std::vector<asura::SoundEmitter> emitters_;
-    std::vector<bool> emitterOff_; // switched off by the level script (ENTI 14)
-    std::vector<int> emitterVoices_;
+    // The emitters as the original runs them (game/Ambience.hpp): on/off
+    // (flag bit 4, ambient switches), timers, the voice each holds (-1 none).
+    std::vector<game::AmbientEmitter> ambient_;
+    std::vector<int> ambientVoices_;
+    std::vector<std::shared_ptr<const AudioClip>> ambientClips_;
+    std::vector<std::string> ambientNames_; // the sound each plays, for the log
+    std::vector<bool> ambientLogged_;
+    Uint64 ambienceTicks_ = 0;
+    std::uint32_t ambienceRandom_ = 0x2545F491;
     bool ambience_ = false;
     // The level's environment effect (esfx): its points, drawn with X.
     std::vector<std::array<float, 3>> effectPoints_;
@@ -203,6 +219,7 @@ private:
     std::vector<asura::Entity> entities_;
     GameHud hud_;            // the original's HUD (docs/HUD.md)
     Uint64 hudTicks_ = 0;
+    std::uint32_t hudElements_ = 0xFFFFFFFFu; // hud+0x194, set by message 0x800B to player 1
     game::Script script_; // the level's stored lists and scripted entities
     std::vector<asura::LogicRecord> logic_; // the level's logic records (timers, volumes, relays, ...)
     std::vector<std::uint32_t> entityTypes_; // distinct placed types, sorted
@@ -248,6 +265,13 @@ private:
         using ClipSet = game::ClipSet;
         ClipSet unarmed, armed;                           // HANDS EMPTY; ONE HANDED WEAPON NEUTRAL
         std::string clipSource;                           // the ATBL table the clips came from, if any
+        std::unordered_map<std::string, int> clipByName;  // cutscene clips loaded by name (-1: not usable)
+        // Multi-part models (props): the part, and so the bone, of every
+        // vertex, whose vertices are about that bone (the original draws
+        // part i at bone i, 0x4726D0), and each triangle's material slot.
+        bool multiPart = false;
+        std::vector<std::uint32_t> partOf;
+        std::vector<std::uint32_t> triMaterial;
     };
     struct ActorDraw {
         const ActorMesh* mesh = nullptr;
@@ -284,15 +308,104 @@ private:
         float time = 0;              // seconds for a full trip
         float open = 0;              // 0 closed .. 1 open
         std::uint32_t flags = 0;     // 1 locked, 2 open, 4 moving, 8 denied
+        bool usable = false;         // object flags bit 0: Action opens and closes it
         std::array<std::uint32_t, 9> sounds{};
         std::vector<std::uint32_t> linked;
         std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
     };
     std::unordered_map<std::uint32_t, std::size_t> moverById_;
+    // Cutscenes (src/engine/Cutscenes.cpp, docs/SCRIPTING.md "Cutscenes"):
+    // the level's CUTS chunks, one player each, the models of their model
+    // actors (drawn only while their cutscene plays) and the type 3
+    // triggers that start them.
+    std::vector<asura::Cutscene> cutscenes_;
+    std::vector<game::CutscenePlayer> cutscenePlayers_;
+    struct CutsceneModel {
+        std::size_t scene = 0, actor = 0;
+        ActorMesh* mesh = nullptr;
+        std::uint32_t firstVertex = 0;
+    };
+    std::vector<CutsceneModel> cutsceneModels_;
+    std::unordered_map<std::uint32_t, std::size_t> cutsceneTriggers_; // trigger entity id -> cutscene
+    // Beams from cutscene events of type 9, shown while their cutscene
+    // plays (the original's beam pool, 0x41D6B0; drawn by 0x480720 with
+    // specialfx\beams.bmp).
+    struct ActiveBeam { std::size_t scene = 0; const asura::CutsceneEvent* event = nullptr; };
+    std::vector<ActiveBeam> beams_;
+    render::Texture beamTexture_;
+    bool beamTextureTried_ = false;
+    void queueBeams(const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView);
+    // Particle emitters (ENTI 0xA, docs/EFFECTS.md), stepped with the
+    // script and drawn from specialfx\partclfx.tga.
+    std::vector<game::ParticleEmitter> particles_;
+    std::unordered_map<std::uint32_t, std::size_t> particleById_;
+    render::Texture particleTexture_;
+    bool particleTextureTried_ = false;
+    void stepParticles(float dt);
+    void queueParticles(const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView);
+    // The menu's camera cycle (front end 0x490E87): every 5 s the current
+    // "cam N" trigger gets message 4 and the next one message 3.
+    std::size_t menuCamera_ = 0;
+    float menuCameraTimer_ = 0;
+    void stepMenuCameras(float dt);
+    void sendToCutsceneTrigger(std::string_view name, std::uint16_t message);
+    std::string cutsceneInfo_;
+    void loadCutscenes(const std::filesystem::path& container);
+    void spawnCutsceneModels();
+    void playCutscene(std::size_t scene, std::string_view why);
+    void stepCutscenes(float dt);
+    void updateCutsceneGeometry();
+    bool cutsceneCamera();
+    int cutsceneClip(ActorMesh& mesh, const std::string& anim);
+    // A multi-part model (mesh id 5) by name, with the skeleton named after
+    // it in the same file; null when there is none.
+    const ActorMesh* multiPartMesh(const std::string& model);
+    // The raster texture slot for a material of the level's material table
+    // (beyond the Env mesh's own, made on first use).
+    std::uint32_t levelMaterialSlot(std::uint32_t material);
+    std::vector<game::ModelLight> modelLights_; // the level's LITE lights that light models
+    float cutsceneFov_ = 0; // the menu view's field of view from a playing cutscene camera (0: none)
+    std::vector<std::string> levelTextureNames_;
+    std::vector<asura::Material> levelMaterials_;
+    std::unordered_map<std::uint32_t, std::uint32_t> levelExtraSlots_;
     void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
+    void pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const;
+    // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye
+    // along the view; the first entity it meets.
+    struct UseHit {
+        enum class Kind { Nothing, Mover, Actor } kind = Kind::Nothing;
+        std::size_t index = 0;
+    };
+    [[nodiscard]] UseHit useRay() const;
+    [[nodiscard]] int useKind(const UseHit& h) const;
+    int usePrompt_ = 0;      // the prompt index (0x5F10E4 table), 0 = none
+    float useTimer_ = 0;     // the ray runs every 0.1 s
     void moverEvent(const MoverDraw& d, std::uint16_t event);
     void actorMessage(std::uint32_t id, const asura::StoredMessage& m);
     void playerMessage(const asura::StoredMessage& m);
+    // Script speech and text (engine/Speech.cpp, docs/SCRIPTING.md 6-7):
+    // the main string table (LTXT, table 0) and the named PTXT tables by
+    // key, the tannoys (ENTI 0x8016) and the voices they hold.
+    asura::StringTable mainText_;
+    std::unordered_map<std::uint32_t, asura::StringTable> textTables_;
+    bool textLoaded_ = false;
+    void loadTextTables();
+    [[nodiscard]] std::string scriptText(std::uint32_t table, std::uint32_t line) const;
+    struct Tannoy {
+        std::uint32_t entityId = 0;
+        asura::TannoyRecord rec;
+        std::array<float, 3> position{};
+        int voice = -1;
+    };
+    std::vector<Tannoy> tannoys_;
+    std::unordered_map<std::uint32_t, std::size_t> tannoyById_;
+    void tannoyMessage(Tannoy& t, std::uint16_t type);
+    // Plays speech `id` (a speech-list id), at `at` with the near / far
+    // fall-off when far > 0, else at full volume. The voice, or -1.
+    int playSpeech(std::uint32_t id, const std::array<float, 3>* at, float nearD, float farD);
+    void playHudSound(std::uint32_t id);
+    void hudText(int type, std::uint32_t line, std::uint32_t table);
+    [[nodiscard]] bool subtitlesOn() const;
     std::size_t worldSpaceMeshes_ = 0;
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> oneShotClips_;
     void playSoundAt(std::uint32_t id, const std::array<float, 3>& at);
@@ -331,6 +444,27 @@ private:
     std::vector<bool> actorDropped_; // whether an actor's gun has been dropped
     std::vector<ActorDraw> actorDraws_;
     std::size_t levelTriangles_ = 0;
+    // The Env objects as drawn: their vertex and triangle ranges, for the
+    // original's per-object visibility (MLIN lists, game/LevelVisibility).
+    struct LevelObjectRange {
+        std::uint32_t firstVertex = 0, vertexCount = 0;
+        std::size_t firstTriangle = 0, triangleCount = 0;
+    };
+    std::vector<LevelObjectRange> levelObjects_;
+    game::LevelVisibility visibility_;
+    // +1 or -1: the winding (in engine space) that faces the way the Env
+    // normals point; the other one is culled, as the original's level pass
+    // draws with back-face culling on (0x4799A0 mode 1). 0 = no culling.
+    float frontWinding_ = 0;
+    bool cullObjects_ = true; // F8 toggles (ours, for comparing)
+    bool culling_ = false;    // this frame's level view culls
+    // Frame timing of the level view, logged every 5 s (ours, to measure).
+    struct FrameStats {
+        double transform = 0, queue = 0, raster = 0, present = 0; // seconds, summed
+        std::size_t frames = 0, triangles = 0;
+        std::size_t particles = 0, particlesDrawn = 0, particlesBehind = 0; // summed over the frames
+        std::uint64_t since = 0;
+    } frameStats_;
     game::Rules rules_;
     game::Player gamePlayer_;
     std::string actorInfo_, gameMessage_, gamePrompt_;

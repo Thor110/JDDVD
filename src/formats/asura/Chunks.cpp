@@ -137,15 +137,13 @@ const std::string& StringTable::get(std::size_t id) const {
     return id < strings.size() ? strings[id] : empty;
 }
 
-StringTable decodeLTXT(const Chunk& c) {
-    requireTag(c, "LTXT");
-    BinaryReader r(c.payload);
-    StringTable out;
-    const auto n = boundedCount(r, 4);
-    out.strings.reserve(n);
+namespace {
+// count x {u32 n (UTF-16 units incl. NUL), n x u16}, as LTXT and PTXT store them.
+void readUtf16Strings(BinaryReader& r, std::uint32_t n, const char* tag, std::vector<std::string>& out) {
+    out.reserve(n);
     for (std::uint32_t i = 0; i < n; ++i) {
         const std::uint32_t len = r.u32();
-        if (len > r.remaining() / 2) throw ParseError(std::format("LTXT string {}: length {} too large", i, len));
+        if (len > r.remaining() / 2) throw ParseError(std::format("{} string {}: length {} too large", tag, i, len));
         std::string s;
         for (std::uint32_t k = 0; k < len; ++k) {
             char32_t u = r.u16();
@@ -161,14 +159,51 @@ StringTable decodeLTXT(const Chunk& c) {
             }
             appendUtf8(s, u);
         }
-        out.strings.push_back(std::move(s));
+        out.push_back(std::move(s));
     }
-    // chunks are padded to 4 bytes
-    if (r.remaining() < 4) {
-        bool zero = true;
-        for (auto b : r.bytes(r.remaining())) zero = zero && b == std::byte{0};
-        if (zero) return out;
+}
+
+// Chunks are padded to 4 bytes: up to 3 zero bytes may follow.
+bool zeroPadding(BinaryReader& r) {
+    if (r.remaining() >= 4) return false;
+    bool zero = true;
+    for (auto b : r.bytes(r.remaining())) zero = zero && b == std::byte{0};
+    return zero;
+}
+} // namespace
+
+StringTable decodeLTXT(const Chunk& c) {
+    requireTag(c, "LTXT");
+    BinaryReader r(c.payload);
+    StringTable out;
+    const auto n = boundedCount(r, 4);
+    readUtf16Strings(r, n, "LTXT", out.strings);
+    if (zeroPadding(r)) return out;
+    requireEnd(r, c);
+    return out;
+}
+
+std::uint32_t textHash(std::string_view name) {
+    std::uint32_t h = 0;
+    for (char ch : name) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        if (ch == '\\') ch = '/';
+        h = h * 31u + static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<signed char>(ch)));
     }
+    return h;
+}
+
+NamedText decodePTXT(const Chunk& c) {
+    requireTag(c, "PTXT");
+    BinaryReader r(c.payload);
+    NamedText out;
+    out.key = r.u32();
+    const std::uint32_t n = r.u32();
+    if (c.version >= 5) out.language = r.u32();
+    if (c.version >= 4) out.name = r.cString(4);
+    if (n > r.remaining() / 4) throw ParseError(std::format("PTXT count {} too large", n));
+    readUtf16Strings(r, n, "PTXT", out.strings.strings);
+    if (zeroPadding(r)) return out;
     requireEnd(r, c);
     return out;
 }
