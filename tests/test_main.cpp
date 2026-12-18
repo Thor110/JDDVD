@@ -16,7 +16,9 @@
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/Cutscene.hpp"
+#include "formats/asura/Lights.hpp"
 #include "game/CutscenePlayer.hpp"
+#include "game/ModelLighting.hpp"
 #include "formats/asura/Logic.hpp"
 #include "formats/asura/SpriteAtlas.hpp"
 #include "game/Script.hpp"
@@ -1876,6 +1878,42 @@ void testCutscene() {
     CHECK(e.cutsceneTrigger && e.cutsceneName == "menu1" && e.cutsceneFlags == (9u | 0x10u));
 }
 
+void testModelLighting() {
+    auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
+    // LITE v4: two lights; the first lights models (flags 0x0C), the second
+    // does not (flags 0x08).
+    std::vector<std::uint32_t> w{2, f(20), f(20), f(20), f(20), f(20), f(20), 0};
+    auto light = [&](float x, float r, float g, float b, float intensity, float radius, std::uint32_t flags) {
+        std::vector<std::uint32_t> rec(27, 0);
+        rec[0] = f(x); rec[1] = f(0); rec[2] = f(0);
+        rec[3] = f(0); rec[4] = f(1); rec[5] = f(0);
+        rec[6] = f(r); rec[7] = f(g); rec[8] = f(b);
+        rec[9] = f(intensity); rec[10] = f(radius);
+        rec[20] = flags;
+        w.insert(w.end(), rec.begin(), rec.end());
+    };
+    light(4, 255, 255, 255, 2, 8, 0x0C);
+    light(-4, 255, 0, 0, 1, 8, 0x08);
+    std::vector<std::byte> p(w.size() * 4);
+    std::memcpy(p.data(), w.data(), p.size());
+    const auto lite = asura::decodeLITE(4, p);
+    CHECK(lite.lights.size() == 2 && lite.colourA[0] == 20 && lite.lights[0].radius == 8 && lite.lights[0].flags == 0x0C);
+    const auto lights = game::modelLights(lite);
+    CHECK(lights.size() == 1 && std::fabs(lights[0].colour[0] - 1.0f) < 1e-5f); // 255 x 2 / 255 x 0.5
+    // At the origin, 4 units away: half strength, pointing along +x.
+    const auto at = game::lightsAt(lights, {0, 0, 0});
+    CHECK(at.size() == 1 && std::fabs(at[0].direction[0] - 1) < 1e-5f && std::fabs(at[0].colour[1] - 0.5f) < 1e-5f);
+    CHECK(game::lightsAt(lights, {-5, 0, 0}).empty()); // out of reach
+    // Facing the light: its colour; facing away: black (no ambient term).
+    CHECK(std::fabs(game::shade(at, {1, 0, 0})[2] - 0.5f) < 1e-5f);
+    CHECK(game::shade(at, {-1, 0, 0})[0] == 0.0f);
+    // A size that does not fit is refused.
+    p.resize(p.size() - 4);
+    bool threw = false;
+    try { (void)asura::decodeLITE(4, p); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+}
+
 void testMusicCue() {
     // ar_01's cue as the report shows it: id, type 0x18 (flags 0x41), 2, 1,
     // 1, 35, 0.5f, 1.
@@ -2196,6 +2234,7 @@ int main() {
         {"EntityModelHash", testEntityModelHash},
         {"Mover", testMover},
         {"Cutscene", testCutscene},
+        {"ModelLighting", testModelLighting},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
         {"MusicCue", testMusicCue},

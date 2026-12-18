@@ -78,5 +78,5 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Software rasteriser | done | Depth buffer, clipping | GPU renderer for speed |
-| Lighting | missing | Flat colours | LITE lights, vertex lighting |
+| Lighting | partial | LITE decoded; cutscene models (the menu's props and judges) lit as the original's model shader: three strongest lights, no ambient (docs/FORMATS.md "Level lights") | The same for characters and props in levels; spot/box lights (flags bit 5); dynamic lights from effects |
 | Decals, muzzle flash, blood | missing | | |

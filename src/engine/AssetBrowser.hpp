@@ -14,6 +14,7 @@
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/Cutscene.hpp"
 #include "game/CutscenePlayer.hpp"
+#include "game/ModelLighting.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
 #include "engine/GameHud.hpp"
@@ -326,6 +327,7 @@ private:
     // The raster texture slot for a material of the level's material table
     // (beyond the Env mesh's own, made on first use).
     std::uint32_t levelMaterialSlot(std::uint32_t material);
+    std::vector<game::ModelLight> modelLights_; // the level's LITE lights that light models
     float cutsceneFov_ = 0; // the menu view's field of view from a playing cutscene camera (0: none)
     std::vector<std::string> levelTextureNames_;
     std::vector<asura::Material> levelMaterials_;

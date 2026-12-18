@@ -40,6 +40,7 @@
 #include "game/ActorClips.hpp"
 #include "game/Music.hpp"
 #include "game/Skinning.hpp"
+#include "formats/asura/Lights.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -559,6 +560,7 @@ int cmdValidate(const stdfs::path& root) {
                     for (const auto& f : sky.faces) n += "\n        " + (f.empty() ? std::string("(none)") : f);
                     skyNotes.push_back(std::move(n));
                 }
+                else if (tag == "LITE") (void)asura::decodeLITE(c.version, c.payload);
                 else if (tag == "TXFL") (void)asura::decodeTXFL(c);
                 else if (tag == "MTRL") (void)asura::decodeMTRL(c);
                 else if (tag == "HSBB") (void)asura::decodeHSBB(c);
@@ -3087,10 +3089,31 @@ void cutsceneDump(const stdfs::path& root) {
         std::vector<asura::Skeleton> skeletons;
         for (const auto& c : a.chunks)
             if (c.tagString() == "HSKN") try { skeletons.push_back(asura::decodeHSKN(c.version, c.payload)); } catch (const std::exception&) {}
+        const asura::Chunk* lastText = nullptr;
+        const asura::Chunk* lastMtrl = nullptr;
+        const asura::Chunk* textOfMtrl = nullptr;
         for (const auto& c : a.chunks) {
+            // File order: each MTRL replaces the material table and each
+            // TEXT the texture table, as the original loads them.
+            if (c.tagString() == "TEXT") lastText = &c;
+            if (c.tagString() == "MTRL") { lastMtrl = &c; textOfMtrl = lastText; }
             if (c.tagString() != "RSCF") continue;
             const auto res = asura::parseResource(c);
             if (!res.resource || res.resource->type != 0 || res.resource->unknown != asura::kMeshIdMulti) continue;
+            {
+                std::vector<std::string> names;
+                std::vector<asura::Material> mats;
+                const auto* t = lastMtrl ? textOfMtrl : lastText;
+                try { if (t) names = asura::decodeTEXT(*t).names; } catch (const std::exception&) {}
+                try { if (lastMtrl) mats = asura::decodeMTRL(*lastMtrl).entries; } catch (const std::exception&) {}
+                std::string row = std::format("{} multi-part model '{}' materials: MTRL {} entries, TEXT {} names:", file, res.resource->name,
+                                              lastMtrl ? std::to_string(mats.size()) : std::string("none"), names.size());
+                for (std::size_t k = 0; k < mats.size() && k < 8; ++k)
+                    row += std::format(" [{}: slot {} flags 0x{:X} {}]", k, mats[k].slot, mats[k].flags, mats[k].slot < names.size() ? names[mats[k].slot] : "-");
+                if (mats.empty())
+                    for (std::size_t k = 0; k < names.size() && k < 8; ++k) row += " " + names[k];
+                print(row + "\n");
+            }
             try {
                 const auto m = asura::decodeMesh(asura::kMeshIdMulti, res.resource->data);
                 std::string line = std::format("{} multi-part model '{}' ({}): {} parts, {} vertices, {} triangles;", file, res.resource->name, m.name, m.parts.size(),
@@ -3107,6 +3130,24 @@ void cutsceneDump(const stdfs::path& root) {
             }
         }
         for (const auto& k : skeletons) print(std::format("{} skeleton '{}': {} bones\n", file, k.name, k.bones.size()));
+        // Its lights (LITE), decoded as the engine does, with the raw words.
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "LITE") continue;
+            try {
+                const auto lite = asura::decodeLITE(c.version, c.payload);
+                print(std::format("{} LITE v{}: {} lights, colour A {:g} {:g} {:g}, colour B {:g} {:g} {:g}, flag {}\n", file, c.version, lite.lights.size(),
+                                  lite.colourA[0], lite.colourA[1], lite.colourA[2], lite.colourB[0], lite.colourB[1], lite.colourB[2], lite.flag));
+                for (const auto& l : lite.lights) {
+                    std::string row = std::format("    at {:.2f} {:.2f} {:.2f} dir {:.2f} {:.2f} {:.2f} rgb {:g} {:g} {:g} x{:g} radius {:g} flags 0x{:X}{} |", l.position[0],
+                                                  l.position[1], l.position[2], l.direction[0], l.direction[1], l.direction[2], l.rgb[0], l.rgb[1], l.rgb[2],
+                                                  l.intensity, l.radius, l.flags, (l.flags & 4) ? " (lights models)" : "");
+                    for (std::size_t w = 11; w < l.raw.size(); ++w) row += std::format(" {:08X}", l.raw[w]);
+                    print(row + "\n");
+                }
+            } catch (const std::exception& ex) {
+                print(std::format("{} LITE v{}: {}\n", file, c.version, ex.what()));
+            }
+        }
         // Decoded as the engine does (asura/Cutscene), then the raw words.
         std::vector<asura::CutsceneChunk> cs;
         for (const auto& c : a.chunks) {

@@ -57,7 +57,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `ENTI` | 10059 | 37 | Entities placed in a level |
 | `EMOD` | 38 | 38 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **29/38 levels decode** (3,393 objects); 9 fail part-way, and the next report shows the failing object. Layout below. |
 | `NAV1` | 37 | 37 | Navigation mesh |
-| `LITE`, `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
+| `LITE` (see *Level lights*), `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR` | | 28–30 | Cutscenes: actors, attachments, events, tracks ([CUTSCENES.md](CUTSCENES.md)) |
 | `CRNA` | | 31 | Coronas (light flares), not cutscene data ([CUTSCENES.md](CUTSCENES.md) section 8) |
 | `ATBL` | 274 | 54 | Animation tables (see *Animation tables* below) |
@@ -161,8 +161,11 @@ in the same file): the original draws the model bone by bone, part i with
 bone i's world matrix (0x483570 calls 0x4726D0 for each bone), so a part's
 vertices are about its bone. A part with no indices and no vertices is empty
 and skipped (particle_bloke has one such part, a placeholder for particles).
-A part's material goes through the file's material table (0x4045C0), as the
-Env level mesh's do.
+A part's material goes through the material table (0x4045C0), as every
+mesh's does. The original loads a file in order and each MTRL chunk replaces
+that table (0x438F90 → 0x404590), as each TEXT chunk replaces the texture
+table (0x43A430 → 0x4067C0): a mesh's materials are entries of the last MTRL
+before it, and their texture slots index the last TEXT before that MTRL.
 
 A part's count is its **triangle count** (Direct3D's primitive count), so its
 strip has count + 2 indices: each part's indexStart = the previous start +
@@ -290,6 +293,34 @@ Worked out from report 6:
 - The tail (names only, or names + bodies) is chosen by which one consumes
   the chunk exactly. A body of size 0 means the bone has none ('obj_root'
   in 'door_button').
+
+## Level lights (`LITE`, version 4) — `src/formats/asura/Lights.cpp`
+
+Read by the original's chunk loader 0x437DB0 (tag 0x4554494C in the
+dispatcher 0x438260). One per level; all 38 are v4.
+
+```
+u32 count
+f32 colourA[3]                 // 0..255 (20, 20, 20 in ar_01)
+v>=4: f32 colourB[3], u32 flag
+count x 108 bytes:             // v<3: 96-byte records (none shipped)
+  +0x00 f32 position[3]        // data space
+  +0x0C f32 direction[3]
+  +0x18 f32 rgb[3]             // 0..255
+  +0x24 f32 intensity
+  +0x28 f32 radius
+  +0x38 six words              // used when flags bit 5 (spot or box)
+  +0x50 u32 flags              // bit 2: lights models
+```
+
+ar_01: 37 lights, 32 + 37 x 108 = 4028 bytes (exact). 0x43B5D0 turns every
+light with flags bit 2 and a radius into a model light: colour = rgb x
+intensity / 255 x 0.5. Per model the strongest three in reach are used
+(weight (1 - distance / radius) x (r + g + b), 0x43B880), each as a
+direction from the model and a colour scaled by 1 - distance / radius
+(0x4726D0); the vertex shader (stored as text in the executable) sums
+colour x max(0, normal . direction) with **no ambient term**. Nothing in the
+renderer reads the two header colours. Code: game/ModelLighting.
 
 ## FONT (v2, 2916 bytes)
 

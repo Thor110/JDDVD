@@ -18,13 +18,16 @@
 
 #include "core/FileSystem.hpp"
 #include "core/Log.hpp"
+#include "formats/asura/Chunks.hpp"
 #include "formats/image/Image.hpp"
 #include "game/ActorClips.hpp"
+#include "game/ModelLighting.hpp"
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <unordered_map>
 
 namespace jddvd {
 
@@ -35,6 +38,26 @@ std::string lowerStemOf(std::string_view path) {
     if (auto slash = s.find_last_of("\\/"); slash != std::string::npos) s = s.substr(slash + 1);
     if (auto dot = s.find_last_of('.'); dot != std::string::npos) s = s.substr(0, dot);
     return s;
+}
+
+std::vector<std::string> textChunkNames(const asura::ResourceEntry& t) {
+    auto data = asura::ResourceIndex::readData(t);
+    if (!data) return {};
+    asura::Chunk c;
+    c.tag = {'T', 'E', 'X', 'T'};
+    c.version = t.chunkVersion;
+    c.payload = *data;
+    try { return asura::decodeTEXT(c).names; } catch (const std::exception&) { return {}; }
+}
+
+std::vector<asura::Material> mtrlChunkEntries(const asura::ResourceEntry& m) {
+    auto data = asura::ResourceIndex::readData(m);
+    if (!data) return {};
+    asura::Chunk c;
+    c.tag = {'M', 'T', 'R', 'L'};
+    c.version = m.chunkVersion;
+    c.payload = *data;
+    try { return asura::decodeMTRL(c).entries; } catch (const std::exception&) { return {}; }
 }
 
 } // namespace
@@ -54,6 +77,18 @@ void AssetBrowser::loadCutscenes(const std::filesystem::path& container) {
         keep.push_back(std::move(*data));
         chunks.push_back({c->chunkTag, c->chunkVersion, c->chunkFlags, keep.back()});
     }
+    // The level's model lights (LITE), for the cutscene models.
+    modelLights_.clear();
+    for (const auto* c : index_.chunksIn(container, "LITE")) {
+        if (auto data = asura::ResourceIndex::readData(*c)) {
+            try {
+                modelLights_ = game::modelLights(asura::decodeLITE(c->chunkVersion, *data));
+            } catch (const std::exception& ex) {
+                log::info("level {}: LITE v{} not decoded: {}", container.filename().string(), c->chunkVersion, ex.what());
+            }
+        }
+        break;
+    }
     std::size_t errors = 0;
     cutscenes_ = asura::decodeCutscenes(chunks, &errors);
     cutscenePlayers_.reserve(cutscenes_.size());
@@ -71,8 +106,8 @@ void AssetBrowser::loadCutscenes(const std::filesystem::path& container) {
             }
         unmatched += found ? 0 : 1;
     }
-    cutsceneInfo_ = std::format("cutscenes: {} ({} chunks, {} failed), {} triggers ({} naming none)", cutscenes_.size(), chunks.size(), errors,
-                                triggers, unmatched);
+    cutsceneInfo_ = std::format("cutscenes: {} ({} chunks, {} failed), {} triggers ({} naming none), {} model lights", cutscenes_.size(), chunks.size(),
+                                errors, triggers, unmatched, modelLights_.size());
     if (!cutscenes_.empty() || triggers > 0) log::info("level {}: {}", container.filename().string(), cutsceneInfo_);
     for (const auto& s : cutscenes_) {
         std::size_t models = 0, cameras = 0;
@@ -127,6 +162,12 @@ void AssetBrowser::spawnCutsceneModels() {
                 const auto& tri = mesh->tris[t];
                 triangles_.push_back({tri[0] + m.firstVertex, tri[1] + m.firstVertex, tri[2] + m.firstVertex});
                 triangleMaterials_.push_back(t < mesh->triMaterial.size() ? mesh->triMaterial[t] : mesh->material);
+            }
+            if (!a.tracks.empty() && !a.tracks.front().positions.empty()) {
+                const auto lights = game::lightsAt(modelLights_, a.tracks.front().positions.front(), 3);
+                std::string row;
+                for (const auto& l : lights) row += std::format(" ({:.2f} {:.2f} {:.2f})", l.colour[0], l.colour[1], l.colour[2]);
+                log::info("  cutscene '{}' actor '{}': {} light{} at its start{}", s.name, a.name, lights.size(), lights.size() == 1 ? "" : "s", row);
             }
             cutsceneModels_.push_back(m);
             ++drawn;
@@ -183,7 +224,7 @@ int AssetBrowser::cutsceneClip(ActorMesh& mesh, const std::string& anim) {
 }
 
 void AssetBrowser::updateCutsceneGeometry() {
-    std::vector<game::Vec3> skinned;
+    std::vector<game::Vec3> skinned, normals;
     for (const auto& m : cutsceneModels_) {
         const auto& p = cutscenePlayers_[m.scene];
         auto& mesh = *m.mesh;
@@ -202,21 +243,41 @@ void AssetBrowser::updateCutsceneGeometry() {
             const auto pose = clip >= 0 ? game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip)
                                         : mesh.bind;
             skinned.resize(mesh.verts.size());
+            normals.resize(mesh.verts.size());
             for (std::size_t k = 0; k < mesh.verts.size(); ++k) {
                 const auto b = k < mesh.partOf.size() ? mesh.partOf[k] : 0u;
                 if (b < pose.pos.size() && b < pose.rot.size()) {
                     const auto r = game::quatRotate(pose.rot[b], mesh.verts[k].pos);
                     skinned[k] = {pose.pos[b][0] + r[0], pose.pos[b][1] + r[1], pose.pos[b][2] + r[2]};
+                    normals[k] = game::quatRotate(pose.rot[b], mesh.verts[k].normal);
                 } else {
                     skinned[k] = mesh.verts[k].pos;
+                    normals[k] = mesh.verts[k].normal;
                 }
             }
-        } else if (clip >= 0) {
-            const auto pose = game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip);
-            game::skin(mesh.verts, mesh.bind, pose, skinned);
         } else {
-            skinned.resize(mesh.verts.size());
-            for (std::size_t k = 0; k < mesh.verts.size(); ++k) skinned[k] = mesh.verts[k].pos;
+            if (clip >= 0) {
+                const auto pose = game::animationPose(*mesh.skeleton, mesh.clips[static_cast<std::size_t>(clip)], p.time() - st.clipStart, st.loopClip);
+                game::skin(mesh.verts, mesh.bind, pose, skinned);
+            } else {
+                skinned.resize(mesh.verts.size());
+                for (std::size_t k = 0; k < mesh.verts.size(); ++k) skinned[k] = mesh.verts[k].pos;
+            }
+            // Ours: a skinned model's normals stay as in the bind pose.
+            normals.resize(mesh.verts.size());
+            for (std::size_t k = 0; k < mesh.verts.size(); ++k) normals[k] = mesh.verts[k].normal;
+        }
+        // Lit by the level's lights at the model's position, as the
+        // original's model shader does (game/ModelLighting).
+        if (!modelLights_.empty() && vertexColours_.size() >= m.firstVertex + count) {
+            const auto lights = game::lightsAt(modelLights_, st.pose.position, 3);
+            for (std::size_t k = 0; k < count && k < normals.size(); ++k) {
+                auto n = game::quatRotate(st.pose.rotation, normals[k]);
+                const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (len > 1e-6f) for (auto& c : n) c /= len;
+                const auto c = game::shade(lights, n);
+                vertexColours_[m.firstVertex + k] = SDL_FColor{c[0], c[1], c[2], 1};
+            }
         }
         // Placed at the track's pose, in the data's space, then into ours.
         for (std::size_t k = 0; k < count && k < skinned.size(); ++k) {
@@ -253,14 +314,59 @@ const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& mo
         m.local.push_back(world::fromData(v.pos));
         m.uv.push_back(v.uv);
     }
+    // Its materials: the original loads a file in order, and every MTRL
+    // chunk replaces the material table (0x438F90 via 0x404590) as every
+    // TEXT chunk replaces the texture table (0x43A430 via 0x4067C0). So a
+    // part's material is an entry of the last MTRL before the model in its
+    // file, whose texture slot names an entry of the last TEXT before that
+    // MTRL (without an MTRL, the material is the texture number).
+    const asura::ResourceEntry* mtrl = nullptr;
+    for (const auto* c : index_.chunksIn(entry->container, "MTRL"))
+        if (c->dataOffset < entry->dataOffset && (!mtrl || c->dataOffset > mtrl->dataOffset)) mtrl = c;
+    const std::uint64_t textBefore = mtrl ? mtrl->dataOffset : entry->dataOffset;
+    const asura::ResourceEntry* text = nullptr;
+    for (const auto* c : index_.chunksIn(entry->container, "TEXT"))
+        if (c->dataOffset < textBefore && (!text || c->dataOffset > text->dataOffset)) text = c;
+    const auto textures = text ? textChunkNames(*text) : std::vector<std::string>{};
+    const auto materials = mtrl ? mtrlChunkEntries(*mtrl) : std::vector<asura::Material>{};
+    std::unordered_map<std::uint32_t, std::uint32_t> slots; // material -> raster slot
+    std::size_t textured = 0;
+    auto materialSlot = [&](std::uint32_t material) -> std::uint32_t {
+        if (textures.empty()) return levelMaterialSlot(material); // no TEXT before it: the level's table
+        if (auto it = slots.find(material); it != slots.end()) return it->second;
+        const auto made = static_cast<std::uint32_t>(rasterTextures_.size());
+        rasterTextures_.emplace_back();
+        materialTextures_.push_back(nullptr);
+        slots[material] = made;
+        std::uint32_t texIndex = material, flags = 0;
+        if (!materials.empty()) {
+            if (material >= materials.size()) return made;
+            texIndex = materials[material].slot;
+            flags = materials[material].flags;
+        }
+        if (texIndex >= textures.size()) return made;
+        if (const auto* e = index_.find(textures[texIndex]))
+            if (auto td = asura::ResourceIndex::readData(*e)) {
+                try {
+                    auto& rt = rasterTextures_[made];
+                    rt = render::makeTexture(image::decodeAuto(*td));
+                    if (!materials.empty()) {
+                        rt.cutout = false;
+                        rt.alphaBlend = (flags & 2) != 0;
+                    }
+                    ++textured;
+                } catch (const std::exception&) {}
+            }
+        return made;
+    };
     for (std::size_t i = 0; i < mesh.parts.size(); ++i) {
         const auto& part = mesh.parts[i];
         for (std::uint32_t k = 0; k < part.vertexCount && part.vertexStart + k < m.partOf.size(); ++k)
             m.partOf[part.vertexStart + k] = static_cast<std::uint32_t>(i);
-        const auto materialSlot = levelMaterialSlot(part.material);
+        const auto partMaterial = materialSlot(part.material);
         for (const auto& t : mesh.partTriangles(i)) {
             m.tris.push_back(t);
-            m.triMaterial.push_back(materialSlot);
+            m.triMaterial.push_back(partMaterial);
         }
     }
     m.material = m.triMaterial.empty() ? 0 : m.triMaterial.front();
@@ -271,8 +377,10 @@ const AssetBrowser::ActorMesh* AssetBrowser::multiPartMesh(const std::string& mo
         m.skeleton = skeletons[static_cast<std::size_t>(k)];
         m.bind = game::bindPose(*m.skeleton);
     }
-    log::info("  multi-part model '{}' ({}): {} parts, {} triangles, skeleton {}", entry->name, entry->container.filename().string(), mesh.parts.size(),
-              m.tris.size(), m.skeleton ? std::format("'{}' ({} bones)", m.skeleton->name, m.skeleton->bones.size()) : std::string("none"));
+    log::info("  multi-part model '{}' ({}): {} parts, {} triangles, skeleton {}, materials from {} ({} textures, {} textured)", entry->name,
+              entry->container.filename().string(), mesh.parts.size(), m.tris.size(),
+              m.skeleton ? std::format("'{}' ({} bones)", m.skeleton->name, m.skeleton->bones.size()) : std::string("none"),
+              textures.empty() ? std::string("the level's table") : std::format("the TEXT{} before it", mtrl ? " and MTRL" : ""), textures.size(), textured);
     slot = std::move(m);
     return &*slot;
 }

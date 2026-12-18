@@ -50,6 +50,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Sound.cpp
     src/formats/asura/Entity.cpp
     src/formats/asura/Cutscene.cpp
+    src/formats/asura/Lights.cpp
     src/formats/asura/Logic.cpp
     src/formats/asura/SpriteAtlas.cpp
     src/formats/asura/Npc.cpp
@@ -61,6 +62,7 @@ add_library(jddvd_core STATIC
     src/game/Music.cpp
     src/game/Script.cpp
     src/game/CutscenePlayer.cpp
+    src/game/ModelLighting.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp

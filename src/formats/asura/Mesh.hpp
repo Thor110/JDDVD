@@ -24,8 +24,9 @@
 //         indices and no vertices is empty (particle_bloke has only those).
 //         The original (0x483D80 loads, 0x4726D0 draws) draws part i at bone
 //         i of the model's skeleton: each part's vertices are about its bone.
-//         The part's material goes through the file's material table
-//         (0x4045C0), as the Env level mesh's do.
+//         The part's material is an entry of the last MTRL chunk before
+//         the mesh in its file (each MTRL replaces the material table,
+//         0x404590; each TEXT the texture table, 0x4067C0).
 // All mesh layouts are checked against every resource by `asura-tool validate`.
 
 #include <array>

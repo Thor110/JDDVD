@@ -321,9 +321,13 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
   bone i's world matrix, skipping empty parts, so each part's vertices are
   about its bone. The engine does the same with the skeleton of the same
   name in the model's file and the clip the cutscene names
-  (crystal_containment: 6 tracks). Part materials go through the level's
-  material table, as the loader's (0x483D80) call to 0x4045C0 does for every
-  mesh kind. particle_bloke (the chamber steam actors) is all empty parts:
+  (crystal_containment: 6 tracks). Part materials go through the material
+  table (the loader 0x483D80 calls 0x4045C0, as every mesh loader does),
+  and that table is the **last MTRL chunk before the model in its file**:
+  each MTRL replaces it (0x438F90 → 0x404590), as each TEXT replaces the
+  texture table (0x43A430 → 0x4067C0). So a prop's material slot names a
+  texture of the last TEXT before that MTRL. (The first build used the
+  level's main list instead and the props came out untextured white.) particle_bloke (the chamber steam actors) is all empty parts:
   the steam is particles, from SP_Menu's four ENTI 0xA emitters (not drawn
   yet).
 * On the menu backdrop a playing cutscene's camera (looking at its camera
@@ -338,6 +342,12 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
   decompiled caller), so which menu step starts which camera is not known
   yet. Only SP_Menu's script start (list 4: message 3 to cam 1's trigger)
   plays one now.
+* Cutscene models are lit as the original lights models: the three
+  strongest LITE lights in reach of the model's position, colour x
+  max(0, normal . direction), no ambient (docs/FORMATS.md "Level lights").
+  A skinned model's normals stay as in its bind pose (ours). The fixed grey
+  used before made the props light grey: level colours are drawn doubled,
+  as the pixel shader does.
 * **Ours / not yet:** no letterbox bars (the menu's cameras have flag bit
   2); the field of view blends linearly; in a level the camera is not
   taken over; speech is not played (the clock starts at play); layered
