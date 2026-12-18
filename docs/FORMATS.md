@@ -57,7 +57,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `ENTI` | 10059 | 37 | Entities placed in a level |
 | `EMOD` | 38 | 38 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **29/38 levels decode** (3,393 objects); 9 fail part-way, and the next report shows the failing object. Layout below. |
 | `NAV1` | 37 | 37 | Navigation mesh |
-| `LITE` (see *Level lights*), `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
+| `LITE` (see *Level lights*), `SKYB`, `WTHR`, `MLIN` (see *Level visibility*), `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, visibility lists, reverb, ?, level info, sound effects, player data |
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR` | | 28–30 | Cutscenes: actors, attachments, events, tracks ([CUTSCENES.md](CUTSCENES.md)) |
 | `CRNA` | | 31 | Coronas (light flares), not cutscene data ([CUTSCENES.md](CUTSCENES.md) section 8) |
 | `ATBL` | 274 | 54 | Animation tables (see *Animation tables* below) |
@@ -67,7 +67,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `SNDN` | 26 | 13 | Sound names |
 | `MTNM` | 12 | 12 | Motion names |
 | `FONT` | 2 | 2 | **Confirmed** by exact size on both fonts. Layout below. |
-| `PCLT` | 1 | 1 | ? |
+| `PCLT` | 1 | 1 | Named particle templates (reader 0x4398C0): 16-character names, then 0x48-byte templates ([EFFECTS.md](EFFECTS.md)); not read yet |
 | `hobo`, `objs`, `npct` | 22 / 24 / 1 | | ? (lower-case tags) |
 
 ### Sky box (SKYB v4) — `decodeSKYB` in `src/formats/asura/Chunks.cpp`
@@ -321,6 +321,25 @@ direction from the model and a colour scaled by 1 - distance / radius
 (0x4726D0); the vertex shader (stored as text in the executable) sums
 colour x max(0, normal . direction) with **no ambient term**. Nothing in the
 renderer reads the two header colours. Code: game/ModelLighting.
+
+## Level visibility (`MLIN`, version 1) — `src/formats/asura/Visibility.cpp`
+
+The original's loader is 0x4390D0. In our own words:
+
+| Field | Type | Meaning |
+|---|---|---|
+| count | u32 | number of lists; one per level object |
+| then per object: n | u32 | entries in this object's list |
+| then n indices | u32 each | other level objects to draw when the camera is in this object |
+
+The loader keeps the lists only when the count equals the level's object
+count (SP_02: 535, as its EMOD), and drops negative indices. ar_01 holds
+0xE5 lists; its object 0 has none and object 1 has 0x27. Our decoder
+refuses another version, lists that run past the end and leftover bytes.
+
+How the lists are used is in docs/EXECUTABLE.md, *The level renderer*. The
+report's "visibility" section prints the counts per level against the Env
+objects, and SP_00's first objects with their boxes and lists.
 
 ## FONT (v2, 2916 bytes)
 

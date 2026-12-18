@@ -16,6 +16,8 @@
 #include "game/CutscenePlayer.hpp"
 #include "game/ModelLighting.hpp"
 #include "game/Ambience.hpp"
+#include "game/LevelVisibility.hpp"
+#include "game/Particles.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
 #include "engine/GameHud.hpp"
@@ -35,6 +37,7 @@
 #include <array>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -99,7 +102,8 @@ private:
     SDL_Texture* uploadTexture(const image::Image& img);
     void renderTexture(float w, float h, float top);
     void renderModel(float w, float h, float top);
-    void renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ, bool levelTextured);
+    void renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ, bool levelTextured,
+                      const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView);
     void frameGeometry();
     void loadLevel(const asura::ResourceEntry& emodEntry);
     void loadMaterialTextures();
@@ -321,6 +325,28 @@ private:
     };
     std::vector<CutsceneModel> cutsceneModels_;
     std::unordered_map<std::uint32_t, std::size_t> cutsceneTriggers_; // trigger entity id -> cutscene
+    // Beams from cutscene events of type 9, shown while their cutscene
+    // plays (the original's beam pool, 0x41D6B0; drawn by 0x480720 with
+    // specialfx\beams.bmp).
+    struct ActiveBeam { std::size_t scene = 0; const asura::CutsceneEvent* event = nullptr; };
+    std::vector<ActiveBeam> beams_;
+    render::Texture beamTexture_;
+    bool beamTextureTried_ = false;
+    void queueBeams(const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView);
+    // Particle emitters (ENTI 0xA, docs/EFFECTS.md), stepped with the
+    // script and drawn from specialfx\partclfx.tga.
+    std::vector<game::ParticleEmitter> particles_;
+    std::unordered_map<std::uint32_t, std::size_t> particleById_;
+    render::Texture particleTexture_;
+    bool particleTextureTried_ = false;
+    void stepParticles(float dt);
+    void queueParticles(const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView);
+    // The menu's camera cycle (front end 0x490E87): every 5 s the current
+    // "cam N" trigger gets message 4 and the next one message 3.
+    std::size_t menuCamera_ = 0;
+    float menuCameraTimer_ = 0;
+    void stepMenuCameras(float dt);
+    void sendToCutsceneTrigger(std::string_view name, std::uint16_t message);
     std::string cutsceneInfo_;
     void loadCutscenes(const std::filesystem::path& container);
     void spawnCutsceneModels();
@@ -393,6 +419,26 @@ private:
     std::vector<bool> actorDropped_; // whether an actor's gun has been dropped
     std::vector<ActorDraw> actorDraws_;
     std::size_t levelTriangles_ = 0;
+    // The Env objects as drawn: their vertex and triangle ranges, for the
+    // original's per-object visibility (MLIN lists, game/LevelVisibility).
+    struct LevelObjectRange {
+        std::uint32_t firstVertex = 0, vertexCount = 0;
+        std::size_t firstTriangle = 0, triangleCount = 0;
+    };
+    std::vector<LevelObjectRange> levelObjects_;
+    game::LevelVisibility visibility_;
+    // +1 or -1: the winding (in engine space) that faces the way the Env
+    // normals point; the other one is culled, as the original's level pass
+    // draws with back-face culling on (0x4799A0 mode 1). 0 = no culling.
+    float frontWinding_ = 0;
+    bool cullObjects_ = true; // F8 toggles (ours, for comparing)
+    bool culling_ = false;    // this frame's level view culls
+    // Frame timing of the level view, logged every 5 s (ours, to measure).
+    struct FrameStats {
+        double transform = 0, queue = 0, raster = 0, present = 0; // seconds, summed
+        std::size_t frames = 0, triangles = 0;
+        std::uint64_t since = 0;
+    } frameStats_;
     game::Rules rules_;
     game::Player gamePlayer_;
     std::string actorInfo_, gameMessage_, gamePrompt_;

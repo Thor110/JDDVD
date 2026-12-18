@@ -20,6 +20,10 @@
 #include "game/CutscenePlayer.hpp"
 #include "game/ModelLighting.hpp"
 #include "game/Ambience.hpp"
+#include "game/LevelVisibility.hpp"
+#include "game/Particles.hpp"
+#include "formats/asura/Particles.hpp"
+#include "formats/asura/Visibility.hpp"
 #include "formats/asura/Logic.hpp"
 #include "formats/asura/SpriteAtlas.hpp"
 #include "game/Script.hpp"
@@ -601,6 +605,30 @@ void testRasterizer() {
             else CHECK(px == 102);
             CHECK(std::fabs(r.depthAt(32, 32) - 0.5f) < 1e-4f); // the glass wrote no depth
         }
+    }
+    {   // Additive (the beams): added to what is behind, no depth written.
+        image::Image img;
+        img.width = img.height = 4;
+        img.rgba.assign(4 * 4 * 4, 100);
+        for (std::size_t i = 3; i < img.rgba.size(); i += 4) img.rgba[i] = 255;
+        auto t = render::makeTexture(img);
+        t.additive = true;
+        r.clear(0xFF000000);
+        quad(2, 0.4f, nullptr);
+        quad(1, 1, &t);
+        r.flush(1);
+        CHECK((r.pixels()[32 * 64 + 32] & 0xFF) == 202);
+        CHECK(std::fabs(r.depthAt(32, 32) - 0.5f) < 1e-4f);
+        // Blend mode 5 is source alpha, one: a half-transparent texel adds half.
+        for (std::size_t i = 3; i < img.rgba.size(); i += 4) img.rgba[i] = 51;
+        t = render::makeTexture(img);
+        t.cutout = false;
+        t.additive = true;
+        r.clear(0xFF000000);
+        quad(2, 0.4f, nullptr);
+        quad(1, 1, &t);
+        r.flush(1);
+        CHECK((r.pixels()[32 * 64 + 32] & 0xFF) == 122);
     }
     {   // Mip levels per pixel: a tiled floor from beside the eye to far
         // away stays sharp up close (not one level for the whole triangle).
@@ -1885,6 +1913,22 @@ void testCutscene() {
         (void)zp.step(1.5f);
         CHECK(std::fabs(zp.fov() - 5 * rad) < 1e-4f);
     }
+    // CTEV type 9, a beam: from, to, a mode word, then 21 of the pool's
+    // parameters (the 22nd keeps its default).
+    std::vector<std::uint32_t> beam{9, f(0)};
+    str(beam, "");
+    beam.insert(beam.end(), {0xFFFFFFFF, f(1), f(2), f(3), f(4), f(5), f(6), 2, f(0.25f), f(0.1f), 0, 0, f(30)});
+    for (int i = 0; i < 16; ++i) beam.push_back(f(0.5f));
+    const auto bb = bytes(beam);
+    std::vector<asura::CutsceneChunk> bc{{"CUTS", 11, 0, zb0}, {"CTEV", 7, 0, bb}};
+    errors = 0;
+    const auto bs = asura::decodeCutscenes(bc, &errors);
+    CHECK(errors == 0 && bs.size() == 1 && bs[0].events.size() == 1);
+    if (bs.size() == 1 && bs[0].events.size() == 1) {
+        const auto& bev = bs[0].events[0];
+        CHECK(bev.type == 9 && bev.beamFrom[2] == 3 && bev.beamTo[0] == 4 && bev.beamMode == 2);
+        CHECK(bev.beam[0] == 0.25f && bev.beam[1] == 0.1f && bev.beam[4] == 30 && bev.beam[5] == 0.5f && bev.beam[20] == 0.5f && bev.beam[21] == 1.0f);
+    }
     // The cutscene trigger entity: version 4, name, flags 9 (autoplay, bit 3), time.
     std::vector<std::uint32_t> trig{100005, 3, 4};
     str(trig, "menu1");
@@ -1943,6 +1987,110 @@ void testAmbience() {
     r.flags |= asura::SoundEmitter::kBox;
     CHECK(near(game::ambientGain(r, {1, -7.5f, 6}), 0.5f) && game::ambientGain(r, {0, 0, 10.5f}) == 0.0f);
     CHECK(near(game::ambientRange(r), std::sqrt(300.0f)));
+}
+
+void testParticles() {
+    // A synthetic ENTI 0xA record, version 4: id, type, version, 64 words.
+    std::vector<std::uint32_t> w(3 + 64, 0);
+    auto f = [](float x) { return std::bit_cast<std::uint32_t>(x); };
+    w[0] = 100001;
+    w[1] = 0xA;
+    w[2] = 4;
+    auto p = [&](std::size_t i) -> std::uint32_t& { return w[3 + i]; };
+    p(0) = f(1); p(1) = f(2); p(2) = f(3);
+    p(4) = f(-1);                 // up in the data's space
+    p(6) = f(2);                  // speed
+    p(7) = f(10);                 // 10 a second
+    p(8) = f(1);                  // for 1 s
+    p(10) = 0x00010000;           // not endless, starts on
+    p(12) = f(0.5f); p(13) = f(0.25f); p(14) = f(0.75f); p(15) = f(0.5f);
+    p(16) = f(0.5f);              // lives 2 s
+    p(17) = f(1); p(18) = f(3);
+    p(19) = 5;
+    for (int i = 0; i < 4; ++i) { p(20 + i) = f(1); p(24 + i) = f(0); }
+    p(28) = 1;                    // colour fades
+    p(29) = 1;                    // collides: dropped for an inline template
+    p(33) = 1;                    // size fades
+    p(42) = 999;
+    p(62) = f(9.8f);
+    std::vector<std::byte> b(w.size() * 4);
+    std::memcpy(b.data(), w.data(), b.size());
+    const auto r = asura::decodeParticleEmitter(b);
+    CHECK(r.has_value());
+    if (!r) return;
+    CHECK(r->position[2] == 3 && r->direction[1] == -1 && r->speed == 2 && r->rate == 10 && r->lifetime == 1);
+    CHECK(!r->endless && r->startsOn && r->templ.blend == 5 && r->templ.uv[2] == 0.75f && r->attachTo == 999);
+    CHECK(r->templ.flags == (asura::ParticleTemplate::kColourFades | asura::ParticleTemplate::kSizeFades));
+    CHECK(r->gravity == 9.8f);
+    // Version 3 is one word shorter; other types and short records are refused.
+    w[2] = 3;
+    std::memcpy(b.data(), w.data(), b.size());
+    CHECK(asura::decodeParticleEmitter(std::span(b).first(b.size() - 4)).has_value());
+    w[1] = 0xB;
+    std::memcpy(b.data(), w.data(), b.size());
+    CHECK(!asura::decodeParticleEmitter(b).has_value());
+
+    game::ParticleEmitter e(*r, 7);
+    CHECK(e.on() && e.maxParticles() == 21);
+    for (int i = 0; i < 30; ++i) e.step(1.0f / 60.0f); // half a second: about five born
+    CHECK(e.particles().size() >= 4 && e.particles().size() <= 5);
+    bool rising = true, sized = true;
+    for (const auto& q : e.particles()) {
+        rising &= q.position[1] < 2;
+        sized &= q.size >= 1 && q.size <= 3;
+    }
+    CHECK(rising && sized);
+    for (int i = 0; i < 60 * 4; ++i) e.step(1.0f / 60.0f); // past its second of emitting and the particles' 2 s
+    CHECK(e.particles().empty() && !e.emitting());
+    e.step(1.0f / 60.0f);
+    CHECK(!e.on()); // not endless: off once done
+    e.turnOn();
+    for (int i = 0; i < 30; ++i) e.step(1.0f / 60.0f);
+    CHECK(!e.particles().empty());
+    e.turnOff();
+    const auto n = e.particles().size();
+    e.step(1.0f / 60.0f);
+    CHECK(e.particles().size() <= n);
+}
+
+void testLevelVisibility() {
+    // MLIN v1: object count, then per object a count and its indices.
+    auto bytes = [](std::vector<std::uint32_t> w) {
+        std::vector<std::byte> b(w.size() * 4);
+        std::memcpy(b.data(), w.data(), b.size());
+        return b;
+    };
+    const auto lists = asura::decodeMLIN(1, bytes({3, 1, 2, 0, 1, 0}));
+    CHECK(lists.size() == 3 && lists[0] == std::vector<std::uint32_t>{2} && lists[1].empty() && lists[2] == std::vector<std::uint32_t>{0});
+    bool threw = false;
+    try { (void)asura::decodeMLIN(1, bytes({2, 5, 1})); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { (void)asura::decodeMLIN(2, bytes({0})); } catch (const ParseError&) { threw = true; }
+    CHECK(threw);
+    // Three boxes along x; the camera in box 0 sees 0 and its list (2), not 1.
+    std::vector<game::VisObject> boxes{{{0, 0, 0}, {1, 1, 1}}, {{2, 0, 0}, {3, 1, 1}}, {{4, 0, 0}, {5, 1, 1}}};
+    game::LevelVisibility vis;
+    vis.set(boxes, lists);
+    CHECK(vis.hasLists() && vis.visibleCount() == 3);
+    auto all = [](const std::array<float, 3>&, float) { return true; };
+    CHECK(vis.mark({0.5f, 0.5f, 0.5f}));
+    vis.cull(all);
+    CHECK(vis.visible(0) && !vis.visible(1) && vis.visible(2) && vis.containing() == 1);
+    // Out of every box: the last marks stay (ours).
+    CHECK(!vis.mark({10, 10, 10}));
+    vis.cull(all);
+    CHECK(vis.visibleCount() == 2);
+    // The view test drops what it rejects (here: anything past x = 3).
+    CHECK(vis.mark({4.5f, 0.5f, 0.5f})); // box 2: itself and 0
+    vis.cull([](const std::array<float, 3>& c, float r) { return c[0] + r < 3; });
+    CHECK(vis.visible(0) && !vis.visible(1) && !vis.visible(2));
+    // Lists of the wrong count are not used: every object stays a candidate.
+    vis.set(boxes, {{1}});
+    CHECK(!vis.hasLists());
+    vis.mark({0.5f, 0.5f, 0.5f});
+    vis.cull(all);
+    CHECK(vis.visibleCount() == 3);
 }
 
 void testModelLighting() {
@@ -2303,6 +2451,8 @@ int main() {
         {"Cutscene", testCutscene},
         {"ModelLighting", testModelLighting},
         {"Ambience", testAmbience},
+        {"LevelVisibility", testLevelVisibility},
+        {"Particles", testParticles},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
         {"MusicCue", testMusicCue},

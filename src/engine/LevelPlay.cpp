@@ -856,6 +856,7 @@ void AssetBrowser::stepGame(float dt) {
     gameMessageTime_ = std::max(0.0f, gameMessageTime_ - dt);
     script_.step(dt);
     stepCutscenes(dt);
+    stepParticles(dt);
     updateActorGeometry();
     // Where the player is, in the data's space (as volumes are given), every 2 s.
     if (walkTicks_ % 120 == 0) {

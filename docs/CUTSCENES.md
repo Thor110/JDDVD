@@ -224,7 +224,7 @@ fired flags are cleared on every (re)play. **[R]**
 | 5 | 2×u32 **[I]** | **[?]** |
 | 6 / 7 | u32 attachmentId **[C]** | Enable / disable the actor's attachment with that id **[R]** |
 | 8 | none | **[?]** |
-| 9 | long block (~25 floats) **[I]** | **[?]** (allocates a render-list effect) |
+| 9 | vec3 from, vec3 to, u32 mode, then up to 22 f32 beam parameters **[C]** (SP_Menu 'efx': five at 0 s, see 7.6) | **Beam** in the beam pool (0x41D6B0, handle at +0x9C, freed on stop by 0x4675F0) **[R]** |
 | 1000/1001/1002 | game-specific | 1000 spawns something at the actor's "muzzle" bone; 1002 has a vec3 + string (default 1.0, 5.0 — likely a positional sound) **[I]** |
 
 ## 7. Runtime model
@@ -337,25 +337,46 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
   (0x41D000) halves the angle, takes its tangent and divides by the aspect
   for the other axis, so the angle is horizontal and the focal length is
   half the width over tan(fov / 2).
-* **Menu cameras "cam 1".."cam 5":** the names are in the executable's
-  front-end data (next to the loading screen names), and the front end has
-  a function (0x490DE0) that finds a level's type 3 trigger by exact name.
-  The code that calls it with those names is not in the export (no
-  decompiled caller), so which menu step starts which camera is not known
-  yet. Only SP_Menu's script start (list 4: message 3 to cam 1's trigger)
-  plays one now. SP_Menu's own data does not chain them: its two stores
-  hold 5 and 4 lists, its one logic record is the timer that sends list 4,
-  and none of the cam cutscenes sends a message. The floats beside the
-  names (0x5ECC90 = 5, 0x5ECC98 = 0.5) may be the front end's timings
-  (unconfirmed). The report's front-end section now lists every place in
-  the code that holds the names' addresses or calls 0x490DE0, with the
-  bytes around it, so the order can be decoded by hand.
+* **Menu cameras "cam 1".."cam 5"** (decoded by hand from the report's
+  bytes; the function is not in the export). When the menu level is set
+  up (code at 0x4908D1), the front end gives 'efx' and 'psi judge 1'
+  flag 8 (may autoplay), clears flag 4 (letterbox) on every cutscene,
+  and sets its camera index and timer to 0. SP_Menu's script then starts
+  cam 1 (list 4: message 3 to its trigger). Each frame (0x490E87, skipped
+  in front-end state 4 or with no backdrop) it adds the frame time to
+  the timer; past 5 s (0x5ECC90) it finds the trigger of the current
+  name (0x490DE0, a table of five name pointers at 0x6147D8) and sends
+  it message 4, steps the index (index + 1) mod 5, sends message 3 to
+  the next name's trigger, notes that cutscene's length (5 when it has
+  none) in a field whose use is not traced, and sets the timer to 0.
+  Ours does the same, with the table taken as cam 1..cam 5 in order
+  (inferred: the table is filled at run time) and message 4 stopping a
+  trigger's cutscene (inferred from this use).
 * Cutscene models are lit as the original lights models: the three
   strongest LITE lights in reach of the model's position, colour x
   max(0, normal . direction), no ambient (docs/FORMATS.md "Level lights").
   A skinned model's normals stay as in its bind pose (ours). The fixed grey
   used before made the props light grey: level colours are drawn doubled,
   as the pixel shader does.
+* **Beams (event 9).** The original keeps a pool of up to 256 beams
+  (0x623AD8, 0xF4 bytes each). Making one (0x41D6B0) takes the two ends
+  and a block of parameters: width at full life and at the end, a speed
+  for each end along the beam, a fade rate, a texture quarter (1 top
+  right, 2 bottom left, 3 bottom right, else top left of
+  specialfx\beams.bmp), and two colours (the start's and the end's), each
+  at full life and at the end. Each frame (0x41DE10) life falls by rate x
+  frame time from 1, the widths and colours are blended by life, the ends
+  move, and a beam at life 0 is removed. Drawing (0x480720, set up by
+  0x480660) makes a six-corner strip across the beam as the camera sees
+  it, with a cap at each end. SP_Menu's 'efx' holds five: four from the
+  room's corners to just above the central platform, and one straight up
+  out of it (the column of light).
+  Ours: the parameters are decoded as stored after the mode word (21 of
+  them; the 22nd keeps its default), and a beam stays at full life while
+  its cutscene plays (SP_Menu's fade 30 a second would end it in a frame;
+  the event's per-frame code is not in the export, so how it stays lit is
+  inferred). Drawn additively (the blend mode the original sets, 5, is
+  taken as additive: inferred).
 * **Ours / not yet:** no letterbox bars (the menu's cameras have flag bit
   2); the field of view blends linearly; in a level the camera is not
   taken over; speech is not played (the clock starts at play); layered

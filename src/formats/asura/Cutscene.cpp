@@ -190,6 +190,11 @@ CutsceneEvent readCTEV(const CutsceneChunk& c) {
         e.value = r.u32() & 0xFFFF;
     } else if (e.type == 6 || e.type == 7) {
         e.value = r.u32();
+    } else if (e.type == 9) {
+        for (auto& v : e.beamFrom) v = r.f32();
+        for (auto& v : e.beamTo) v = r.f32();
+        e.beamMode = r.u32();
+        for (std::size_t i = 0; i < e.beam.size() && r.left() >= 4; ++i) e.beam[i] = r.f32();
     }
     return e;
 }

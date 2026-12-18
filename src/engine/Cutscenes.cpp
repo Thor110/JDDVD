@@ -25,6 +25,7 @@
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <format>
 #include <unordered_map>
@@ -198,10 +199,107 @@ void AssetBrowser::stepCutscenes(float dt) {
             // A type 4 event sends a logic signal (id, sender 999) to the
             // level script: taken as sending that stored list (inferred).
             if (e->type == 4) script_.sendList(static_cast<std::uint16_t>(e->value), 999);
+            // A type 9 event makes a beam (0x41D6B0). The pool fades a
+            // beam by its rate (SP_Menu's: 30 a second); ours keeps it at
+            // full life while the cutscene plays (inferred: the event's
+            // tick is not in the export, and the event frees the beam when
+            // the cutscene stops, 0x4675F0).
+            if (e->type == 9 && std::none_of(beams_.begin(), beams_.end(), [&](const ActiveBeam& b) { return b.event == e; }))
+                beams_.push_back({i, e});
         }
         if (!p.playing()) log::info("cutscene '{}' ended", cutscenes_[i].name);
     }
+    std::erase_if(beams_, [&](const ActiveBeam& b) { return b.scene >= cutscenePlayers_.size() || !cutscenePlayers_[b.scene].playing(); });
     updateCutsceneGeometry();
+}
+
+void AssetBrowser::sendToCutsceneTrigger(std::string_view name, std::uint16_t message) {
+    // 0x490DE0: the level's type 3 trigger whose name is exactly `name`.
+    for (const auto& e : entities_)
+        if (e.cutsceneTrigger && e.cutsceneName == name) {
+            asura::StoredMessage m;
+            m.id = message;
+            m.target = e.id;
+            deliverMessage(m);
+            return;
+        }
+}
+
+void AssetBrowser::stepMenuCameras(float dt) {
+    // The front end's tick (0x490E87): the timer runs while the backdrop is
+    // up; past 5 s (0x5ECC90) it stops the current camera's trigger
+    // (message 4), moves to the next of the five names (0x6147D8, taken as
+    // cam 1..cam 5 in order: inferred) and starts it (message 3). It also
+    // notes the new cutscene's length (or 5 when it has none) in a field
+    // whose use is not traced.
+    static constexpr std::array<std::string_view, 5> kNames{"cam 1", "cam 2", "cam 3", "cam 4", "cam 5"};
+    menuCameraTimer_ += dt;
+    if (menuCameraTimer_ <= 5.0f) return;
+    sendToCutsceneTrigger(kNames[menuCamera_], 4);
+    menuCamera_ = (menuCamera_ + 1) % kNames.size();
+    sendToCutsceneTrigger(kNames[menuCamera_], 3);
+    menuCameraTimer_ = 0;
+}
+
+void AssetBrowser::queueBeams(const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView) {
+    if (beams_.empty()) return;
+    if (!beamTextureTried_) {
+        beamTextureTried_ = true;
+        if (const auto* e = index_.find("specialfx\\beams.bmp"))
+            if (auto data = asura::ResourceIndex::readData(*e)) {
+                try {
+                    beamTexture_ = render::makeTexture(image::decodeAuto(*data));
+                    beamTexture_.cutout = false;
+                    beamTexture_.alphaBlend = false;
+                    beamTexture_.additive = true;
+                    beamTexture_.clampEdges = true;
+                } catch (const std::exception& ex) {
+                    log::info("beams: specialfx\\beams.bmp: {}", ex.what());
+                }
+            }
+        log::info("beams: texture {}", beamTexture_.width > 0 ? std::format("{}x{}", beamTexture_.width, beamTexture_.height) : std::string("not found"));
+    }
+    if (beamTexture_.width <= 0) return;
+    for (const auto& b : beams_) {
+        const auto& ev = *b.event;
+        const auto& p = ev.beam;
+        // In view space (eye at the origin): the side vector is across the
+        // beam as seen, and the caps run along it (0x480720 builds the same
+        // six-corner strip from the camera's axes).
+        const auto s = toView(world::fromData(ev.beamFrom)), t = toView(world::fromData(ev.beamTo));
+        std::array<float, 3> d{t[0] - s[0], t[1] - s[1], t[2] - s[2]};
+        const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (len < 1e-5f) continue; // the pool refuses a beam of no length
+        for (auto& c : d) c /= len;
+        // across = d x (eye - start), flattened to the screen
+        std::array<float, 3> across{d[1] * -s[2] - d[2] * -s[1], d[2] * -s[0] - d[0] * -s[2], d[0] * -s[1] - d[1] * -s[0]};
+        across[2] = 0;
+        float al = std::sqrt(across[0] * across[0] + across[1] * across[1]);
+        if (al < 1e-6f) { across = {1, 0, 0}; al = 1; }
+        for (auto& c : across) c /= al;
+        const std::array<float, 3> along{across[1], -across[0], 0}; // in the screen plane
+        const float sign = along[0] * d[0] + along[1] * d[1] < 0 ? 1.0f : -1.0f; // caps point outward
+        const float w0 = p[0], w1 = p[0]; // full life: both ends take the first width (0x41DE10 at life 1)
+        auto at = [](const std::array<float, 3>& o, const std::array<float, 3>& v, float k) {
+            return std::array<float, 3>{o[0] + v[0] * k, o[1] + v[1] * k, o[2] + v[2] * k};
+        };
+        // The texture quarter (0x41D6B0): 1 top right, 2 bottom left,
+        // 3 bottom right, anything else top left.
+        const auto mode = std::bit_cast<std::uint32_t>(p[5]);
+        const float du = mode == 1 || mode == 3 ? 0.5f : 0.0f, dv = mode == 2 || mode == 3 ? 0.5f : 0.0f;
+        struct Corner { std::array<float, 3> pos; float u, v; bool end; };
+        const Corner c[6] = {
+            {at(s, along, sign * w0), 0.0f, 0.0f, false},  {at(s, across, -w0), 0.0f, 0.5f, false}, {at(s, across, w0), 0.5f, 0.0f, false},
+            {at(t, across, -w1), 0.5f, 1.0f, true},        {at(t, across, w1), 1.0f, 0.5f, true},    {at(t, along, -sign * w1), 1.0f, 1.0f, true},
+        };
+        auto vert = [&](const Corner& k) {
+            // colour at full life: the start's (p[6..8]) or the end's (p[10..12]), times its alpha
+            const float* col = k.end ? &p[10] : &p[6];
+            const float a = std::clamp(col[3], 0.0f, 1.0f);
+            return render::Vertex{k.pos[0], k.pos[1], k.pos[2], k.u * 0.5f + du, k.v * 0.5f + dv, col[0] * a, col[1] * a, col[2] * a};
+        };
+        for (int i = 0; i + 2 < 6; ++i) rasterizer_.draw(vert(c[i]), vert(c[i + 1]), vert(c[i + 2]), &beamTexture_);
+    }
 }
 
 // A clip by name for a model, loaded once; -1 when the data has none that
@@ -440,6 +538,74 @@ bool AssetBrowser::cutsceneCamera() {
         return true;
     }
     return false;
+}
+
+// Particle emitters (game/Particles, docs/EFFECTS.md).
+void AssetBrowser::stepParticles(float dt) {
+    for (auto& e : particles_) e.step(dt);
+}
+
+// Each particle is a quad facing the camera (0x476AE0): its centre plus and
+// minus its size along the camera's right and up, turned by a random angle
+// each frame with template flag 0x100, textured from the template's
+// rectangle of specialfx\partclfx.tga in the particle's colour. Blend mode
+// 5 (source alpha, one) is the only one drawn; flag 0x20 (stretched along
+// the motion) is drawn unstretched for now.
+void AssetBrowser::queueParticles(const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView) {
+    if (particles_.empty()) return;
+    if (!particleTextureTried_) {
+        particleTextureTried_ = true;
+        if (const auto* e = index_.find("specialfx\\partclfx.tga"))
+            if (auto data = asura::ResourceIndex::readData(*e)) {
+                try {
+                    particleTexture_ = render::makeTexture(image::decodeAuto(*data));
+                    particleTexture_.cutout = false;
+                    particleTexture_.alphaBlend = false;
+                    particleTexture_.additive = true;
+                } catch (const std::exception& ex) {
+                    log::info("particles: specialfx\\partclfx.tga: {}", ex.what());
+                }
+            }
+        std::size_t on = 0;
+        for (const auto& e : particles_) on += e.on() ? 1 : 0;
+        log::info("particles: {} emitters ({} on at the start), texture {}", particles_.size(), on,
+                  particleTexture_.width > 0 ? std::format("{}x{}", particleTexture_.width, particleTexture_.height) : std::string("not found"));
+        for (const auto& e : particles_) {
+            const auto& r = e.record();
+            log::info("  emitter at data ({:.2f} {:.2f} {:.2f}) dir ({:.2f} {:.2f} {:.2f}) speed {:g} rate {:g}/s for {:g}s{} spread {:g}, "
+                      "life rate {:g}, size {:g}..{:g}, blend {}, flags 0x{:X}, gravity {:g}, max {}{}{}{}",
+                      r.position[0], r.position[1], r.position[2], r.direction[0], r.direction[1], r.direction[2], r.speed, r.rate, r.lifetime,
+                      r.endless ? " (endless)" : "", r.spread, r.templ.lifeRate, r.templ.startSize, r.templ.endSize, r.templ.blend,
+                      r.templ.flags, r.gravity, e.maxParticles(), e.on() ? ", on" : ", off", r.named ? ", named template '" + r.templateName + "' (not loaded: its inline one is used)" : "",
+                      r.attachTo != 999 ? std::format(", follows {} (not yet)", r.attachTo) : "");
+        }
+    }
+    if (particleTexture_.width <= 0) return;
+    for (auto& e : particles_) {
+        const auto& t = e.record().templ;
+        if (t.blend != 5) continue;
+        for (const auto& p : e.particles()) {
+            const auto c = toView(world::fromData(p.position));
+            if (c[2] <= 0.05f) continue;
+            float cs = 1, sn = 0;
+            if (t.flags & asura::ParticleTemplate::kRandomSpin) {
+                const float a = e.random() * 6.2831853f; // the angle's scale (0x5E854C) is taken as a full turn: inferred
+                cs = std::cos(a);
+                sn = std::sin(a);
+            }
+            const float s = p.size;
+            const std::array<float, 2> right{cs * s, sn * s}, up{-sn * s, cs * s};
+            const float a = std::clamp(p.colour[3], 0.0f, 1.0f);
+            auto vert = [&](float kr, float ku, float u, float v) {
+                return render::Vertex{c[0] + right[0] * kr + up[0] * ku, c[1] + right[1] * kr + up[1] * ku, c[2], u, v,
+                                      p.colour[0] * a, p.colour[1] * a, p.colour[2] * a};
+            };
+            const auto v0 = vert(-1, 1, t.uv[0], t.uv[1]), v1 = vert(1, 1, t.uv[2], t.uv[1]), v2 = vert(1, -1, t.uv[2], t.uv[3]),
+                       v3 = vert(-1, -1, t.uv[0], t.uv[3]);
+            rasterizer_.draw(v0, v1, v2, &particleTexture_);
+            rasterizer_.draw(v0, v2, v3, &particleTexture_);
+        }
+    }
 }
 
 } // namespace jddvd

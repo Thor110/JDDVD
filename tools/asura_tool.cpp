@@ -31,6 +31,7 @@
 #include "formats/asura/Animation.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Particles.hpp"
 #include "formats/asura/Cutscene.hpp"
 #include "formats/asura/Logic.hpp"
 #include "game/Script.hpp"
@@ -41,6 +42,7 @@
 #include "game/Music.hpp"
 #include "game/Skinning.hpp"
 #include "formats/asura/Lights.hpp"
+#include "formats/asura/Visibility.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -561,6 +563,7 @@ int cmdValidate(const stdfs::path& root) {
                     skyNotes.push_back(std::move(n));
                 }
                 else if (tag == "LITE") (void)asura::decodeLITE(c.version, c.payload);
+                else if (tag == "MLIN") (void)asura::decodeMLIN(c.version, c.payload);
                 else if (tag == "TXFL") (void)asura::decodeTXFL(c);
                 else if (tag == "MTRL") (void)asura::decodeMTRL(c);
                 else if (tag == "HSBB") (void)asura::decodeHSBB(c);
@@ -1014,6 +1017,135 @@ void ambienceReport(const stdfs::path& root) {
                                   e.boxInner[1], e.boxInner[2], e.boxOuter[0], e.boxOuter[1], e.boxOuter[2],
                                   switches.contains(e.uniqueId) ? ";" + switches[e.uniqueId] : std::string()));
             }
+        }
+    }
+}
+
+void beamReport(const stdfs::path& root) {
+    // Cutscene events of type 9 (beams, 0x41D6B0) per level, as decoded,
+    // and whether the beam texture resolves.
+    asura::ResourceIndex index;
+    index.build(root);
+    const auto* tex = index.find("specialfx\\beams.bmp");
+    print(std::format("specialfx\\beams.bmp: {}\n", tex ? std::format("{} in {}", tex->name, tex->container.filename().string()) : std::string("not found")));
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "CUTS") levels.insert(c.container);
+    for (const auto& level : levels) {
+        std::vector<std::vector<std::byte>> keep;
+        std::vector<asura::CutsceneChunk> chunks;
+        const auto entries = index.chunksIn(level, {"CUTS", "CTAC", "CTTR", "CTAT", "CTEV"});
+        keep.reserve(entries.size());
+        for (const auto* c : entries)
+            if (auto d = asura::ResourceIndex::readData(*c)) {
+                keep.push_back(std::move(*d));
+                chunks.push_back({c->chunkTag, c->chunkVersion, c->chunkFlags, keep.back()});
+            }
+        std::size_t errors = 0;
+        for (const auto& sc : asura::decodeCutscenes(chunks, &errors))
+            for (const auto& e : sc.events) {
+                if (e.type != 9) continue;
+                std::string params;
+                for (float v : e.beam) params += std::format(" {:g}", v);
+                print(std::format("{} '{}' at {:g} s: from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}, mode {}, params{}\n", level.filename().string(), sc.name,
+                                  e.time, e.beamFrom[0], e.beamFrom[1], e.beamFrom[2], e.beamTo[0], e.beamTo[1], e.beamTo[2], e.beamMode, params));
+            }
+    }
+}
+
+void particleReport(const stdfs::path& root) {
+    // ENTI type 0xA emitters per level, as asura::decodeParticleEmitter
+    // reads them: levels, blend modes and template flags in use, named
+    // templates (PCLT chunks), and the first few records in full.
+    asura::ResourceIndex index;
+    index.build(root);
+    const auto* tex = index.find("specialfx\\partclfx.tga");
+    print(std::format("specialfx\\partclfx.tga: {}\n", tex ? std::format("{} in {}", tex->name, tex->container.filename().string()) : std::string("not found")));
+    std::size_t pclt = 0;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "PCLT") ++pclt;
+    print(std::format("PCLT chunks (named templates): {}\n", pclt));
+    std::map<std::uint32_t, std::size_t> blends, flags;
+    std::map<std::string, std::size_t> names;
+    std::size_t total = 0, endless = 0, on = 0, attached = 0, wind = 0, chance = 0, full = 0;
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "ENTI" && fs::toLower(c.container.filename().string()).find("save") == std::string::npos) levels.insert(c.container);
+    for (const auto& level : levels) {
+        std::size_t here = 0;
+        for (const auto* c : index.chunksIn(level, "ENTI")) {
+            auto d = asura::ResourceIndex::readData(*c);
+            if (!d) continue;
+            const auto r = asura::decodeParticleEmitter(*d);
+            if (!r) continue;
+            ++here;
+            ++total;
+            ++blends[r->templ.blend];
+            ++flags[r->templ.flags];
+            endless += r->endless ? 1 : 0;
+            on += r->startsOn ? 1 : 0;
+            attached += r->attachTo != 999 ? 1 : 0;
+            wind += r->wind ? 1 : 0;
+            chance += r->byChance ? 1 : 0;
+            if (r->named) ++names[r->templateName];
+            if (full < 24 || fs::toLower(level.filename().string()).find("menu") != std::string::npos) {
+                ++full;
+                const auto& t = r->templ;
+                print(std::format("{} v{}: at {:.2f} {:.2f} {:.2f} dir {:.2f} {:.2f} {:.2f} speed {:g} rate {:g} for {:g}{}{} spread {:g}; uv {:g} {:g} {:g} {:g}, "
+                                  "life rate {:g}, size {:g}..{:g}, blend {}, colour {:.2f} {:.2f} {:.2f} {:.2f} -> {:.2f} {:.2f} {:.2f} {:.2f}, flags 0x{:X}; "
+                                  "wind {} ({:.2f} {:.2f} {:.2f} speed {:g}..{:g}{}{}), follows {}, chance {} {:g}, gravity {:g}, start age {:g}{}\n",
+                                  level.filename().string(), r->version, r->position[0], r->position[1], r->position[2], r->direction[0], r->direction[1],
+                                  r->direction[2], r->speed, r->rate, r->lifetime, r->endless ? " endless" : "", r->startsOn ? " on" : " off", r->spread,
+                                  t.uv[0], t.uv[1], t.uv[2], t.uv[3], t.lifeRate, t.startSize, t.endSize, t.blend, t.startColour[0], t.startColour[1],
+                                  t.startColour[2], t.startColour[3], t.endColour[0], t.endColour[1], t.endColour[2], t.endColour[3], t.flags,
+                                  r->wind ? "on" : "off", r->windDirection[0], r->windDirection[1], r->windDirection[2], r->windSpeed, r->windSpeedMax,
+                                  r->gusts ? " gusts" : "", r->turbulence ? " turbulent" : "", r->attachTo, r->byChance ? "on" : "off", r->chance,
+                                  r->gravity, r->startAge, r->named ? " named '" + r->templateName + "'" : ""));
+            }
+        }
+        if (here) print(std::format("  {}: {} emitters\n", level.filename().string(), here));
+    }
+    print(std::format("total {}: {} endless, {} start on, {} follow an object, {} with wind, {} by chance\n", total, endless, on, attached, wind, chance));
+    for (const auto& [b, n] : blends) print(std::format("  blend mode {}: {}\n", b, n));
+    for (const auto& [f, n] : flags) print(std::format("  template flags 0x{:X}: {}\n", f, n));
+    for (const auto& [nm, n] : names) print(std::format("  named template '{}': {}\n", nm, n));
+}
+
+void visibilityReport(const stdfs::path& root) {
+    // MLIN against the Env objects: the counts must agree for the lists to be
+    // used; the first objects' boxes and lists show how they line up.
+    asura::ResourceIndex index;
+    index.build(root);
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "MLIN") levels.insert(c.container);
+    for (const auto& level : levels) {
+        std::vector<std::vector<std::uint32_t>> lists;
+        std::string err;
+        for (const auto* c : index.chunksIn(level, "MLIN"))
+            if (auto d = asura::ResourceIndex::readData(*c)) try { lists = asura::decodeMLIN(c->chunkVersion, *d); } catch (const std::exception& e) { err = e.what(); }
+        std::optional<asura::LevelMesh> mesh;
+        for (const auto* c : index.chunksIn(level, "Env"))
+            if (auto d = asura::ResourceIndex::readData(*c)) try { mesh = asura::decodeLevelMesh(*d); } catch (const std::exception&) {}
+        std::size_t entries = 0, self = 0, maxList = 0;
+        for (std::size_t i = 0; i < lists.size(); ++i) {
+            entries += lists[i].size();
+            maxList = std::max(maxList, lists[i].size());
+            if (std::find(lists[i].begin(), lists[i].end(), i) != lists[i].end()) ++self;
+        }
+        print(std::format("{}: MLIN {} lists, {} entries (longest {}, {} list themselves){}; Env {} objects, {} groups\n", level.filename().string(),
+                          lists.size(), entries, maxList, self, err.empty() ? "" : " error " + err, mesh ? mesh->objects.size() : 0,
+                          mesh ? mesh->groups.size() : 0));
+        if (!mesh || fs::toLower(level.stem().string()) != "sp_00") continue;
+        for (std::size_t i = 0; i < mesh->objects.size() && i < 24; ++i) {
+            std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+            for (const auto& v : mesh->objects[i].vertices)
+                for (std::size_t k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], v.pos[k]); hi[k] = std::max(hi[k], v.pos[k]); }
+            std::string l;
+            if (i < lists.size())
+                for (std::size_t k = 0; k < lists[i].size() && k < 16; ++k) l += std::format(" {}", lists[i][k]);
+            print(std::format("  object {}: {} verts, box {:.1f} {:.1f} {:.1f} .. {:.1f} {:.1f} {:.1f}, list{}\n", i, mesh->objects[i].vertices.size(),
+                              lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], l));
         }
     }
 }
@@ -3709,6 +3841,12 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
         try { fn(); } catch (const std::exception& e) { print(std::format("ERROR: {}\n", e.what())); }
     };
 
+    // The small sections about current questions come first, so a report
+    // cut short in an upload still holds them.
+    guarded("visibility: MLIN lists against the Env objects", [&] { visibilityReport(root); });
+    guarded("beams: cutscene events of type 9", [&] { beamReport(root); });
+    guarded("particles: ENTI 0xA emitters", [&] { particleReport(root); });
+    guarded("ambience: PHON emitters of SP_00, SP_01 and SP_Menu, flags and switches", [&] { ambienceReport(root); });
     guarded("front end: string table, menu tables from Dredd.exe", [&] { frontendReport(root); });
     guarded("executable: Dredd.exe header, sections, imports, RTTI class names, gameplay strings", [&] { executableReport(root); });
     guarded("entities: ENTI types, plrd", [&] { entityReport(root); });
@@ -3724,7 +3862,6 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });
-    guarded("ambience: PHON emitters of SP_00, SP_01 and SP_Menu, flags and switches", [&] { ambienceReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
     guarded("placed meshes: the copy, TEXT and texture alpha the game view uses (SP_00, SP_01)", [&] { placedMeshTextureReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });

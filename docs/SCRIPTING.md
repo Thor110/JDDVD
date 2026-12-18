@@ -234,6 +234,7 @@ Methods that can be seen:
 cutscene allows it.
 
 ### Type 10 (`FUN_00454670`, vtable 0x5E6310, 0xB0 bytes): particle or effect emitter, not logic
+Decoded and run: [EFFECTS.md](EFFECTS.md).
 Root entity, not the logic base. `version` (4: 0x40 words; 3: 0x3F words, last word = 0).
 The block holds:
 * position, a direction or rotation and several floats;

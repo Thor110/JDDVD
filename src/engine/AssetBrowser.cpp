@@ -5,6 +5,8 @@
 
 #include "core/FileSystem.hpp"
 #include "formats/asura/Chunks.hpp"
+#include "formats/asura/Particles.hpp"
+#include "formats/asura/Visibility.hpp"
 #include "game/WorldSpace.hpp"
 
 #include <utility>
@@ -94,6 +96,9 @@ void AssetBrowser::clearLoaded() {
     positions_.clear();
     uvs_.clear();
     triangles_.clear();
+    levelObjects_.clear();
+    visibility_.clear();
+    frontWinding_ = 0;
     triangleColors_.clear();
     modelTextureName_.clear();
     stopAmbience();
@@ -107,6 +112,9 @@ void AssetBrowser::clearLoaded() {
     entities_.clear();
     logic_.clear();
     cutscenePlayers_.clear();
+    beams_.clear();
+    particles_.clear();
+    particleById_.clear();
     cutscenes_.clear();
     cutsceneModels_.clear();
     cutsceneTriggers_.clear();
@@ -239,6 +247,10 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
             if (auto data = asura::ResourceIndex::readData(*c)) {
                 if (auto L = asura::decodeLogic(*data)) logic_.push_back(std::move(*L));
                 auto e = asura::decodeENTI(*data);
+                if (auto pr = asura::decodeParticleEmitter(*data)) {
+                    particleById_[e.id] = particles_.size();
+                    particles_.emplace_back(*pr, e.id);
+                }
                 e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
                 entities_.push_back(std::move(e));
             }
@@ -505,12 +517,22 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
             actorMessage(m.target, m);
             return;
         }
+    // A particle emitter (type 0xA): 3 on, 4 off, as its constructor posts
+    // them and its proxy takes them (0x453890).
+    if (auto it = particleById_.find(m.target); it != particleById_.end()) {
+        const auto type = m.id & 0x7FFF;
+        if (type == 3) particles_[it->second].turnOn();
+        if (type == 4) particles_[it->second].turnOff();
+        return;
+    }
     // A cutscene trigger (type 3). Its message handler is not in the export;
     // SP_Menu's script sends 3 to one at 0 s, so 3 (enable) and 5 (trigger)
-    // play its cutscene: inferred.
+    // play its cutscene: inferred. The front end's camera cycle sends 4 to
+    // the camera it leaves before 3 to the next, so 4 stops it (inferred).
     if (auto it = cutsceneTriggers_.find(m.target); it != cutsceneTriggers_.end()) {
         const auto type = m.id & 0x7FFF;
         if (type == 3 || type == 5) playCutscene(it->second, std::format("message 0x{:X} to {}", m.id, m.target));
+        if (type == 4 && it->second < cutscenePlayers_.size()) cutscenePlayers_[it->second].stop();
         return;
     }
     if ((m.id & 0x7FFF) == 0x35 && m.payload.size() >= 6) {
@@ -641,8 +663,16 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         }
     }
     if (levelMesh_) {
+        std::vector<game::VisObject> boxes;
+        double winding = 0;
         for (const auto& o : levelMesh_->objects) {
             const auto base = static_cast<std::uint32_t>(positions_.size());
+            LevelObjectRange range{base, static_cast<std::uint32_t>(o.vertices.size()), triangles_.size(), 0};
+            game::VisObject box{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+            for (const auto& v : o.vertices) {
+                const auto p = world::fromData(v.pos);
+                for (std::size_t i = 0; i < 3; ++i) { box.lo[i] = std::min(box.lo[i], p[i]); box.hi[i] = std::max(box.hi[i], p[i]); }
+            }
             for (const auto& v : o.vertices) {
                 positions_.push_back(world::fromData(v.pos));
                 uvs_.push_back(v.uv);
@@ -653,8 +683,41 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
             for (const auto& t : o.triangles()) {
                 triangles_.push_back({t.v[0] + base, t.v[1] + base, t.v[2] + base});
                 triangleMaterials_.push_back(t.material);
+                // Which winding agrees with the stored normals (engine space).
+                const auto a = world::fromData(o.vertices[t.v[0]].pos), b = world::fromData(o.vertices[t.v[1]].pos),
+                           c = world::fromData(o.vertices[t.v[2]].pos);
+                const std::array<float, 3> e1{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+                const std::array<float, 3> g{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+                std::array<float, 3> n{};
+                for (auto k : t.v) {
+                    const auto nk = world::fromData(o.vertices[k].normal);
+                    for (std::size_t i = 0; i < 3; ++i) n[i] += nk[i];
+                }
+                const float d = g[0] * n[0] + g[1] * n[1] + g[2] * n[2];
+                winding += d > 0 ? 1.0 : d < 0 ? -1.0 : 0.0;
             }
+            range.triangleCount = triangles_.size() - range.firstTriangle;
+            levelObjects_.push_back(range);
+            boxes.push_back(box);
         }
+        frontWinding_ = winding > 0 ? 1.0f : winding < 0 ? -1.0f : 0.0f;
+        std::vector<std::vector<std::uint32_t>> lists;
+        std::string visInfo = "no MLIN";
+        for (const auto* c : index_.chunksIn(emodEntry.container, "MLIN"))
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                try {
+                    lists = asura::decodeMLIN(c->chunkVersion, *data);
+                    std::size_t entries = 0;
+                    for (const auto& l : lists) entries += l.size();
+                    visInfo = std::format("MLIN {} lists, {} entries{}", lists.size(), entries,
+                                          lists.size() == boxes.size() ? "" : std::format(" (not used: the level has {} objects)", boxes.size()));
+                } catch (const std::exception& ex) {
+                    visInfo = std::string("MLIN: ") + ex.what();
+                }
+            }
+        visibility_.set(std::move(boxes), std::move(lists));
+        log::info("level visibility: {} objects, {}; back faces {} (winding agreement {:+.0f})", levelObjects_.size(), visInfo,
+                  frontWinding_ != 0 ? "culled" : "kept", winding);
         loadMaterialTextures();
         propMeshes_.clear(); // their materials belong to the previous level
         movers_.clear();
@@ -907,7 +970,9 @@ void AssetBrowser::updateFlyCamera() {
         // camera actor shows the view (the menu backdrop's own slow pan is
         // ours, for levels without one).
         script_.step(dt);
+        stepMenuCameras(dt);
         stepCutscenes(dt);
+        stepParticles(dt);
         if (cutsceneCamera()) return;
         backdropTime_ += dt;
         camYaw_ = backdropYaw_ + 0.35f * std::sin(backdropTime_ * 0.08f);
@@ -1211,6 +1276,10 @@ void AssetBrowser::handleKey(SDL_Keycode key, bool repeat) {
             showWeapon_ = !showWeapon_;
             status_ = showWeapon_ ? "first-person weapon shown" : "first-person weapon hidden";
             break;
+        case SDLK_F8: // ours, for comparing: the original's level culling on or off
+            cullObjects_ = !cullObjects_;
+            status_ = cullObjects_ ? "level culling on (visibility lists, view test, back faces)" : "level culling off: everything drawn";
+            break;
         case SDLK_F:
             raster_ = !raster_;
             status_ = raster_ ? "renderer: depth buffer" : "renderer: painter's sort (old)";
@@ -1284,15 +1353,49 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     std::vector<std::array<float, 3>> view(positions_.size());
     const bool perspective = fly_ && mode_ == Mode::Levels;
     const float fcy = std::cos(camYaw_), fsy = std::sin(camYaw_), fcp = std::cos(camPitch_), fsp = std::sin(camPitch_);
+    auto toView = [&](const std::array<float, 3>& p) -> std::array<float, 3> {
+        float x = p[0], y = p[1], z = p[2];
+        if (zUp_) { const float t = y; y = z; z = -t; }
+        x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
+        const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;   // undo yaw
+        const float ry = y * fcp - rz * fsp, rz2 = y * fsp + rz * fcp; // undo pitch
+        return {rx, ry, rz2};
+    };
+    const float areaH0 = h - top - 16;
+    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f;
+    const float focal = backdrop_ && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH0) * 0.9f;
+    // The original's level pass (0x474E00) draws an Env object only when the
+    // visibility pass (0x41A8F0) left it marked: the objects whose box holds
+    // the camera and their MLIN lists, less those whose bounding sphere is
+    // out of the view (0x41D180). Hidden objects are not transformed at all.
+    culling_ = perspective && cullObjects_ && !visibility_.empty();
+    if (culling_) {
+        std::array<float, 3> eye = camPos_;
+        if (zUp_) eye = {camPos_[0], -camPos_[2], camPos_[1]};
+        visibility_.mark(eye);
+        const float tx = w * 0.5f / focal, ty = areaH0 * 0.5f / focal;
+        const float kx = std::sqrt(1 + tx * tx), ky = std::sqrt(1 + ty * ty);
+        visibility_.cull([&](const std::array<float, 3>& centre, float r) {
+            const auto c = toView(centre);
+            if (c[2] + r < nearZ) return false;
+            if (c[0] - tx * c[2] > r * kx || -c[0] - tx * c[2] > r * kx) return false;
+            if (c[1] - ty * c[2] > r * ky || -c[1] - ty * c[2] > r * ky) return false;
+            return true;
+        });
+    }
+    const auto tStart = SDL_GetPerformanceCounter();
+    std::size_t nextObject = 0;
     for (std::size_t i = 0; i < view.size(); ++i) {
+        if (culling_) {
+            while (nextObject < levelObjects_.size() && i >= levelObjects_[nextObject].firstVertex + levelObjects_[nextObject].vertexCount) ++nextObject;
+            if (nextObject < levelObjects_.size() && i >= levelObjects_[nextObject].firstVertex && !visibility_.visible(nextObject)) {
+                i = levelObjects_[nextObject].firstVertex + levelObjects_[nextObject].vertexCount - 1;
+                continue;
+            }
+        }
         const auto& p = positions_[i];
         if (perspective) {
-            float x = p[0], y = p[1], z = p[2];
-            if (zUp_) { const float t = y; y = z; z = -t; }
-            x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
-            const float rx = x * fcy - z * fsy, rz = x * fsy + z * fcy;   // undo yaw
-            const float ry = y * fcp - rz * fsp, rz2 = y * fsp + rz * fcp; // undo pitch
-            view[i] = {rx, ry, rz2};
+            view[i] = toView(p);
             continue;
         }
         float x = p[0] - center_[0], y = p[1] - center_[1], z = p[2] - center_[2];
@@ -1307,8 +1410,6 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     // A cutscene camera on the menu backdrop sets the field of view as the
     // original does (0x41D000): the full horizontal angle, so the focal
     // length is half the width over tan(fov / 2). Ours otherwise.
-    const float nearZ = walk_ ? 0.05f : radius_ * 0.002f;
-    const float focal = backdrop_ && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH) * 0.9f;
     auto project = [&](const std::array<float, 3>& v) -> SDL_FPoint {
         if (perspective) return {ox + v[0] / v[2] * focal, oy - v[1] / v[2] * focal};
         return {ox + v[0] * scale, oy - v[1] * scale};
@@ -1316,7 +1417,8 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     const bool levelTextured = useTexture_ && !materialTextures_.empty();
     const bool textured = levelTextured || (useTexture_ && modelTexture_ && triangleColors_.empty());
     if (perspective && raster_) {
-        renderRaster(view, w, h, top, focal, nearZ, levelTextured);
+        frameStats_.transform += static_cast<double>(SDL_GetPerformanceCounter() - tStart) / static_cast<double>(SDL_GetPerformanceFrequency());
+        renderRaster(view, w, h, top, focal, nearZ, levelTextured, toView);
     } else {
     std::vector<std::size_t> order;
     order.reserve(triangles_.size());
@@ -1504,7 +1606,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
 // The level through the depth-buffered rasterizer: at most 720 lines
 // (scaled up to the window), every core drawing its share of the rows.
 void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ,
-                                bool levelTextured) {
+                                bool levelTextured, const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView) {
     const float areaH = h - top - 16; // as renderModel lays out the view
     const float s = std::min(1.0f, 720.0f / std::max(areaH, 1.0f));
     const int rw = std::max(1, static_cast<int>(w * s)), rh = std::max(1, static_cast<int>(areaH * s));
@@ -1519,6 +1621,7 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     // the same projection as the painter's path, scaled to the target
     const float oy = top + (h - top - 16) / 2;
     rasterizer_.setProjection(focal * s, static_cast<float>(rw) / 2, (oy - top) * s, nearZ);
+    const auto tQueue = SDL_GetPerformanceCounter();
     rasterizer_.clear(gameView_ ? 0xFF000000u : 0xFF28282Eu);
     if (sky_ && showSky_ && !zUp_)
         drawSky(std::cos(camYaw_), std::sin(camYaw_), std::cos(camPitch_), std::sin(camPitch_));
@@ -1556,7 +1659,29 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
         const auto& v = view[actorDraws_[i].firstVertex];
         return v[2] < -3.0f || v[0] * v[0] + v[2] * v[2] > 90.0f * 90.0f;
     };
+    // Env objects the visibility pass hid are skipped whole; the rest are
+    // drawn with back faces culled, as the original's level pass sets its
+    // cull mode (0x4799A0 mode 1) before drawing them. Props and characters
+    // keep both faces here (ours: their passes are not mapped yet).
+    std::size_t nextObject = 0;
+    const std::size_t envEnd = levelObjects_.empty() ? 0 : levelObjects_.back().firstTriangle + levelObjects_.back().triangleCount;
+    const bool cullBack = culling_ && frontWinding_ != 0;
     for (std::size_t t = 0; t < triangles_.size(); ++t) {
+        if (culling_ && t < envEnd) {
+            while (nextObject < levelObjects_.size() && t >= levelObjects_[nextObject].firstTriangle + levelObjects_[nextObject].triangleCount) ++nextObject;
+            if (nextObject < levelObjects_.size() && t >= levelObjects_[nextObject].firstTriangle && !visibility_.visible(nextObject)) {
+                t = levelObjects_[nextObject].firstTriangle + levelObjects_[nextObject].triangleCount - 1;
+                continue;
+            }
+            if (cullBack) {
+                const auto& tri = triangles_[t];
+                const auto &a = view[tri[0]], &b = view[tri[1]], &c = view[tri[2]];
+                const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+                const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+                const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                if (frontWinding_ * (nx * a[0] + ny * a[1] + nz * a[2]) >= 0) continue; // facing away
+            }
+        }
         while (nextActor < actorDraws_.size() && t >= actorDraws_[nextActor].firstTriangle + actorDraws_[nextActor].triangleCount) ++nextActor;
         if (nextActor < actorDraws_.size() && t >= actorDraws_[nextActor].firstTriangle && actorHidden(nextActor)) {
             t = actorDraws_[nextActor].firstTriangle + actorDraws_[nextActor].triangleCount - 1;
@@ -1576,15 +1701,37 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     }
     std::sort(blended.begin(), blended.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
     for (const auto& [depth, t] : blended) drawTriangle(t, &rasterTextures_[triangleMaterials_[t]]);
+    queueBeams(toView);
+    queueParticles(toView);
     if (walk_) {
         queuePickups();
         queueViewWeapon();
     }
     static const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
+    const auto tQueued = SDL_GetPerformanceCounter();
+    frameStats_.queue += static_cast<double>(tQueued - tQueue) / freq;
+    frameStats_.triangles += rasterizer_.queued();
     rasterizer_.flush(threads);
+    const auto tRaster = SDL_GetPerformanceCounter();
+    frameStats_.raster += static_cast<double>(tRaster - tQueued) / freq;
     SDL_UpdateTexture(rasterTarget_, nullptr, rasterizer_.pixels(), rw * 4);
     const SDL_FRect dst{0, top, w, areaH};
     SDL_RenderTexture(renderer_, rasterTarget_, nullptr, &dst);
+    frameStats_.present += static_cast<double>(SDL_GetPerformanceCounter() - tRaster) / freq;
+    ++frameStats_.frames;
+    const auto now = SDL_GetTicks();
+    if (frameStats_.since == 0) frameStats_.since = now;
+    if (now - frameStats_.since >= 5000 && frameStats_.frames > 0) {
+        const double n = static_cast<double>(frameStats_.frames), secs = static_cast<double>(now - frameStats_.since) / 1000.0;
+        log::info("frame: {:.0f} fps over {:.0f} s; per frame: transform {:.1f} ms, queue {:.1f} ms, draw {:.1f} ms, upload {:.1f} ms; "
+                  "{:.0f} triangles queued, {} x {} pixels, {} threads{}",
+                  n / secs, secs, frameStats_.transform / n * 1000, frameStats_.queue / n * 1000, frameStats_.raster / n * 1000,
+                  frameStats_.present / n * 1000, static_cast<double>(frameStats_.triangles) / n, rw, rh, threads,
+                  culling_ ? std::format(", {} of {} objects drawn", visibility_.visibleCount(), visibility_.size()) : std::string());
+        frameStats_ = {};
+        frameStats_.since = now;
+    }
 }
 
 void AssetBrowser::render(float w, float h) {
@@ -1660,8 +1807,10 @@ void AssetBrowser::render(float w, float h) {
     if (mode_ == Mode::Levels && level_)
         detail += std::format("  |  EMOD '{}': {} objects, {} verts, {} tris (structure)", level_->levelName,
                               level_->objects.size(), positions_.size(), triangles_.size());
-    if (mode_ == Mode::Levels && levelMesh_)
+    if (mode_ == Mode::Levels && levelMesh_) {
         detail += std::format("  |  Env: {} objects, {} verts, {} tris", levelMesh_->objects.size(), positions_.size(), triangles_.size());
+        if (culling_) detail += std::format("  |  {} of {} objects drawn (F8)", visibility_.visibleCount(), visibility_.size());
+    }
     SDL_RenderDebugText(renderer_, 8, 32, detail.c_str());
     if (mode_ == Mode::Levels) {
         static const char* lightNames[] = {"off", "as stored", "doubled"};
@@ -1766,6 +1915,8 @@ bool AssetBrowser::showLevel(std::string_view level) {
     fly_ = true;
     backdrop_ = true;
     backdropTime_ = 0;
+    menuCamera_ = 0;
+    menuCameraTimer_ = 0;
     camPitch_ = 0;
     if (const auto* sp = playerStart()) {
         camPos_ = {sp->position[0], sp->position[1] + 1.65f, sp->position[2]};

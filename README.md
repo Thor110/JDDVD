@@ -63,6 +63,11 @@ ctest --preset release
 Binaries end up in `build/release/bin/`. On Windows with Visual Studio's
 multi-config generator they are in `build/release/bin/Release/`.
 
+Play a Release build. Visual Studio opening the folder picks the first
+preset, Debug; choose "Release" in its configuration list. The drawing and video code is optimised in Debug builds too, but the
+rest of the engine is not, and the log's first lines say which build is
+running.
+
 On Linux, SDL needs the X11, Wayland and audio development headers. The list is
 in `.github/workflows/build.yml`. To build only the tools without SDL, use the
 `tools-only` preset.

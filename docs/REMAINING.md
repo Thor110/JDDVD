@@ -16,13 +16,15 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Level collision | done | Static triangles; doors and lifts push bodies out of their boxes (ours) | Lifts carrying the player |
 | Doors and lifts (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
-| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/2/3/4), model actors (skinned, and multi-part props bone by bone) drawn while playing, camera field of view, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Which menu step starts cam 2..5 (front end 0x490DE0 finds a trigger by name; its caller is not in the export); letterbox; camera in levels; speech; attachments; layered clips |
+| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/2/3/4), model actors (skinned, and multi-part props bone by bone) drawn while playing, beams (event 9), the menu's 5 s camera cycle (0x490E87), camera field of view, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Letterbox; camera in levels; speech; attachments; layered clips |
 | Stored messages (SMSG) | partial | Loaded in game since report 622456b4's log showed none were (the resource index skipped SMSG); two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene events 1000-1002 (CTEV) |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
-| Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play (SP_Menu's four ENTI 0xA emitters are the containment chamber's steam) |
+| Lights (0x11), particles, esfx | partial | esfx decoded in the browser; particle emitters (ENTI 0xA) decoded, run and drawn as the original, turned on and off by messages 3 and 4 (docs/EFFECTS.md) | Lights in play; emitters that follow an object; stretched particles (flag 0x20); blend modes other than 5; named templates (PCLT); the size of the particle array (inferred) |
 | Weather (WTHR) | missing | | Decode and draw rain/fog |
-| Navigation (NAV1, MLIN) | missing | Dumped by the report | Decode; AI paths on it |
+| Level culling (MLIN, 0x41A8F0) | partial | MLIN decoded; objects drawn only when the camera's box lists them and their sphere is in view; back faces of the level culled (docs/EXECUTABLE.md, *The level renderer*) | The shape record's own centre and radius; the tree callback 0x419750 (inferred); props' and characters' cull modes |
+| Drawing speed | partial | Ours: the level is drawn by our own multithreaded software rasterizer (the original uses Direct3D 8). The pixel loop samples textures in integer maths, draws only each row's covered span, and is optimised even in Debug builds. The log reports frame times every 5 s and the build type | A GPU path |
+| Navigation (NAV1) | missing | Dumped by the report | Decode; AI paths on it |
 
 ## Player
 

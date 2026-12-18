@@ -73,6 +73,15 @@ struct CutsceneEvent {
     float speed = 1, duration = 0;   // type 3
     std::uint32_t value = 0;         // type 4 signal id, types 6/7 attachment id
     float fovBlend = 0, fovDegrees = 0; // type 2: the camera's field of view (full horizontal angle) over fovBlend seconds
+    // Type 9, a beam (the original's beam pool, 0x41D6B0; docs/CUTSCENES.md):
+    // from and to in data space, a mode word (meaning unknown), then the
+    // beam's parameters as the pool takes them: width at full life and at
+    // the end, speeds of the two ends along the beam, fade rate, texture
+    // quarter, then colours (start and end of the beam, at full life and
+    // at the end). Unread entries keep the original's defaults.
+    std::array<float, 3> beamFrom{}, beamTo{};
+    std::uint32_t beamMode = 0;
+    std::array<float, 22> beam{0.1f, 0.1f, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 };
 
 struct Cutscene {

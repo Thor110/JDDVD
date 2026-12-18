@@ -51,6 +51,8 @@ add_library(jddvd_core STATIC
     src/formats/asura/Entity.cpp
     src/formats/asura/Cutscene.cpp
     src/formats/asura/Lights.cpp
+    src/formats/asura/Particles.cpp
+    src/formats/asura/Visibility.cpp
     src/formats/asura/Logic.cpp
     src/formats/asura/SpriteAtlas.cpp
     src/formats/asura/Npc.cpp
@@ -64,6 +66,8 @@ add_library(jddvd_core STATIC
     src/game/CutscenePlayer.cpp
     src/game/ModelLighting.cpp
     src/game/Ambience.cpp
+    src/game/LevelVisibility.cpp
+    src/game/Particles.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp
@@ -78,6 +82,20 @@ add_library(jddvd_core STATIC
 target_include_directories(jddvd_core PUBLIC src)
 find_package(Threads REQUIRED)
 target_link_libraries(jddvd_core PUBLIC ZLIB::ZLIB Threads::Threads PRIVATE jddvd_warnings)
+
+# The per-pixel and per-sample code is optimised in every configuration: an
+# unoptimised software rasterizer or video decoder is too slow to play with,
+# and Visual Studio opens a folder in its Debug configuration by default.
+set(JDDVD_HOT_SOURCES src/render/Rasterizer.cpp src/game/Skinning.cpp)
+file(GLOB JDDVD_BINK_SOURCES CONFIGURE_DEPENDS src/formats/bink/*.cpp)
+list(APPEND JDDVD_HOT_SOURCES ${JDDVD_BINK_SOURCES})
+if(MSVC)
+    # /O2 cannot be combined with the run-time checks Debug adds (/RTC1).
+    string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+    set_source_files_properties(${JDDVD_HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:/O2;/Ob2>")
+else()
+    set_source_files_properties(${JDDVD_HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+endif()
 
 # ---------------------------------------------------------------------------
 # Engine executable.
