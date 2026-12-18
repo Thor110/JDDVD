@@ -66,7 +66,7 @@ public:
     // id 2) too, with chunkTag "RIGD": levels each keep their own copies of
     // props under the same names.
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
-    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL", "npct"};
+    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL", "npct", "SMSG"};
     // Chunks of `tag` from the same container as `e`, in file order.
     [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::string_view tag) const;
 

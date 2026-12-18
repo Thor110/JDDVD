@@ -265,7 +265,9 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 chunk.tag = {'S', 'M', 'S', 'G'};
                 chunk.version = c->chunkVersion;
                 chunk.payload = *data;
-                script_.setStore(asura::decodeSMSG(chunk));
+                const auto sm = asura::decodeSMSG(chunk);
+                log::info("stored messages: store {} with {} lists", sm.flag, sm.lists.size());
+                script_.setStore(sm);
             }
         } catch (const std::exception&) {
             ++failed;

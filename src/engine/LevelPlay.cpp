@@ -297,15 +297,20 @@ AssetBrowser::UseHit AssetBrowser::useRay() const {
     return best;
 }
 
-// The prompt index an object shows (its "use kind"). The getters are not in
-// the export: doors 5 open / 6 close / 12 "Door Locked" and 7 arrest for a
-// perp who gave up are our reading of the table and the strings.
+// The prompt index an object shows (its "use kind"), as the original's
+// getters decide it (doors 0x4B5250, NPCs 0x4CF560; docs/SCRIPTING.md 8).
 int AssetBrowser::useKind(const UseHit& h) const {
     if (h.kind == UseHit::Kind::Mover) {
         const auto& d = movers_[h.index];
         return (d.flags & 1) ? 12 : (d.flags & 2) ? 6 : 5;
     }
-    if (h.kind == UseHit::Kind::Actor) return actors_[h.index].state == game::Actor::State::Surrender ? 7 : 0;
+    if (h.kind == UseHit::Kind::Actor) {
+        // 0x4CF560: nothing unless active and alive; followers 3/4 and
+        // medics 8/13/14 (orders not done yet); a perp who gave up 7.
+        const auto& a = actors_[h.index];
+        if (!a.active || a.health <= 0) return 0;
+        return a.state == game::Actor::State::Surrender ? 7 : 0;
+    }
     return 0;
 }
 

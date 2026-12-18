@@ -457,16 +457,18 @@ objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
 * The getters (vtable slot 7), read from report ec6f61cc's code bytes:
   * Door 0x4B5250: 0 unless the wrapper's "usable" bit (+0x28 bit 0) is set;
     then 12 "Door Locked" when locked, 6 "close" when open, else 5 "open".
-  * NPC 0x4CF560: 0 unless active (+0x5D4 bit 2) and alive; a follower
-    (order 0xE, not released) gives 3 "follow" or 4 "stay" when following;
-    then 0x548010 gives 14, 0x547FF0 (medic) gives 8; the rest is in the
-    next report. Its use method 0x4D1420 runs the same tests: follower →
-    toggle follow (0x547F30), medic → medical aid (0x548040), ...
+  * NPC 0x4CF560 (report 622456b4): 0 unless active (+0x5D4 bit 2) and
+    alive; a follower (order 0xE, not released) gives 3 "follow", or 4
+    "stay" while following; 0x548010 gives 14 and a medic (0x547FF0) 8 and
+    a one-shot service order (0x5480A0, order 0x27) 13, all "get medical
+    attention"; a perp who gave up or is held (0x546E70 / 0x546DF0) gives
+    7 "arrest" unless +0x338 bit 4 is set; else 0. **No NPC ever offers
+    "speak"**: what an NPC says comes from the level script (0x8008/0x8009).
+    Its use method 0x4D1420 runs the same tests: follower → toggle follow
+    (0x547F30), medic → medical aid (0x548040), ...
   * One placed-object family (vtable 0x5EF640): kind = bit 0 of a byte in
     its component (1 "use"); use calls 0x452FB0. The other placed-object
     vtables have empty use methods.
-  * Ours: a perp who gave up gives 7 (the NPC getter's later branches are
-    not read yet).
 * NPC reply lines (0x535930..0x535F40, the speech ids the decompiler lost;
   each call picks one at random): {0x280 0x283} {0x26F 0x101 0x273}
   {0x101 0x102} {0x101 0x102 0x260} {0x299 0x29A 0x29B}

@@ -380,6 +380,7 @@ void testResourceIndex() {
     a.raw("Asura   ");
     a.chunk("RSCF", 0, rscf(2, "\\graphics\\Chars\\Dredd.tga", "DDS payload"));
     a.chunk("TEXT", 3, "skip");
+    a.chunk("SMSG", 2, "lists");
     a.chunk("RSCF", 1, rscf(3, "\\sounds\\x.wav", "RIFF....WAVE"));
     a.out.insert(a.out.end(), 16, std::byte{0});
     CHECK(fs::writeFile(root / "envs" / "l1.pc", a.out));
@@ -400,6 +401,9 @@ void testResourceIndex() {
     }
     CHECK(index.find("\\sounds\\X.WAV") != nullptr);
     CHECK(index.find("\\nope") == nullptr);
+    // The level script's stored lists are indexed (the game loaded none
+    // before they were).
+    CHECK(index.chunksIn(root / "envs" / "l1.pc", "SMSG").size() == 1);
     stdfs::remove_all(root);
 }
 
