@@ -12,6 +12,8 @@
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Cutscene.hpp"
+#include "game/CutscenePlayer.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
 #include "engine/GameHud.hpp"
@@ -248,6 +250,7 @@ private:
         using ClipSet = game::ClipSet;
         ClipSet unarmed, armed;                           // HANDS EMPTY; ONE HANDED WEAPON NEUTRAL
         std::string clipSource;                           // the ATBL table the clips came from, if any
+        std::unordered_map<std::string, int> clipByName;  // cutscene clips loaded by name (-1: not usable)
     };
     struct ActorDraw {
         const ActorMesh* mesh = nullptr;
@@ -284,11 +287,33 @@ private:
         float time = 0;              // seconds for a full trip
         float open = 0;              // 0 closed .. 1 open
         std::uint32_t flags = 0;     // 1 locked, 2 open, 4 moving, 8 denied
+        bool usable = false;         // object flags bit 0: Action opens and closes it
         std::array<std::uint32_t, 9> sounds{};
         std::vector<std::uint32_t> linked;
         std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
     };
     std::unordered_map<std::uint32_t, std::size_t> moverById_;
+    // Cutscenes (src/engine/Cutscenes.cpp, docs/SCRIPTING.md "Cutscenes"):
+    // the level's CUTS chunks, one player each, the models of their model
+    // actors (drawn only while their cutscene plays) and the type 3
+    // triggers that start them.
+    std::vector<asura::Cutscene> cutscenes_;
+    std::vector<game::CutscenePlayer> cutscenePlayers_;
+    struct CutsceneModel {
+        std::size_t scene = 0, actor = 0;
+        ActorMesh* mesh = nullptr;
+        std::uint32_t firstVertex = 0;
+    };
+    std::vector<CutsceneModel> cutsceneModels_;
+    std::unordered_map<std::uint32_t, std::size_t> cutsceneTriggers_; // trigger entity id -> cutscene
+    std::string cutsceneInfo_;
+    void loadCutscenes(const std::filesystem::path& container);
+    void spawnCutsceneModels();
+    void playCutscene(std::size_t scene, std::string_view why);
+    void stepCutscenes(float dt);
+    void updateCutsceneGeometry();
+    bool cutsceneCamera();
+    int cutsceneClip(ActorMesh& mesh, const std::string& anim);
     void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
     void pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const;
     // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye

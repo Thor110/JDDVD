@@ -74,6 +74,16 @@ Entity decodeENTI(std::span<const std::byte> p) {
         if (version >= 3) list(e.moverPortals);
         if (version < 3) e.moverFlags = (e.moverFlags | 0x10) & ~0x20u;
         if (version == 3) e.moverPortals.clear(); // read and dropped, as the original
+        // Object flags (0x4B7510): u32 count; a flags word if count >= 1;
+        // with flags bit 0 an 11-word block follows. Bit 0 is the wrapper's
+        // "usable" bit (+0x28): a count of 0 clears it. In every SP_00 and
+        // SP_02 door the words before the placement leave no room for the
+        // 11-word block, so none of them is usable: the level script drives
+        // them, as in the original.
+        if (ok && e.placed && at + 4 <= e.placementOffset) {
+            if (u32(p, at) >= 1 && at + 8 <= e.placementOffset) e.objectFlags = u32(p, at + 4);
+            e.usable = (e.objectFlags & 1) != 0;
+        }
         e.mover = ok;
     }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
@@ -83,6 +93,34 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.musicFade = f32(p, 24);
         e.musicLoop = (version > 0 && p.size() >= 32) ? (u32(p, 28) & 0xFF) != 0 : true;
         e.musicCue = std::isfinite(e.musicFade) && e.musicTrack < 256;
+    }
+    if (e.type == kCutsceneEntity) {
+        for (std::size_t at = 8; at <= 16 && at + 8 <= p.size() && !e.cutsceneTrigger; at += 4) {
+            const auto version = u32(p, at);
+            if (version > 4) continue;
+            std::string name;
+            std::size_t k = at + 4;
+            for (; k < p.size() && p[k] != std::byte{0}; ++k) {
+                const auto ch = static_cast<unsigned char>(p[k]);
+                if (ch < 32 || ch >= 127) { name.clear(); break; }
+                name += static_cast<char>(ch);
+            }
+            if (name.empty() || k >= p.size()) continue;
+            std::size_t next = at + 4 + ((name.size() + 4) & ~std::size_t{3});
+            std::uint32_t flags = 1;
+            if (version >= 1) {
+                if (next + 4 > p.size()) continue;
+                flags = u32(p, next);
+                next += 4;
+                if (version == 1) flags &= 1;
+                if (version == 2) flags &= ~4u;
+            }
+            if (version >= 4 && next + 4 <= p.size()) e.cutsceneTime = f32(p, next);
+            flags = (flags & ~0x10u) | ((flags & 8) << 1); // bit 4 follows bit 3
+            e.cutsceneTrigger = true;
+            e.cutsceneName = name;
+            e.cutsceneFlags = flags;
+        }
     }
     // Every placed object carries a 40-byte block after its placement that
     // opens with its model hash: hash, 0, 0, 0, 1, -1, 64 or 65, 2, 0, count

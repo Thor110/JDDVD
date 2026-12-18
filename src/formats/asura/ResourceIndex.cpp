@@ -44,8 +44,9 @@ void ResourceIndex::build(const std::filesystem::path& root) {
         return false;
     };
     auto addChunk = [&](const std::filesystem::path& path, std::string tag, std::uint32_t version, std::uint64_t offset,
-                        std::uint32_t size, std::shared_ptr<const std::vector<std::byte>> memory) {
+                        std::uint32_t size, std::shared_ptr<const std::vector<std::byte>> memory, std::uint32_t flags = 0) {
         ResourceEntry e;
+        e.chunkFlags = flags;
         e.name = path.filename().string() + " " + tag;
         e.chunkTag = std::move(tag);
         e.chunkVersion = version;
@@ -79,7 +80,7 @@ void ResourceIndex::build(const std::filesystem::path& root) {
                     if (wantChunk(c.tagString()))
                         addChunk(path, c.tagString(), c.version,
                                  static_cast<std::uint64_t>(c.payload.data() - archive->data.data()),
-                                 static_cast<std::uint32_t>(c.payload.size()), memory);
+                                 static_cast<std::uint32_t>(c.payload.size()), memory, c.unknown);
                     if (c.tagString() != "RSCF") continue;
                     auto res = parseResource(c);
                     if (!res.resource) continue;
@@ -118,12 +119,13 @@ void ResourceIndex::build(const std::filesystem::path& root) {
             const auto tag = h.fixedString(4);
             const auto size = h.u32();
             const auto version = h.u32();
+            const auto flags = h.u32();
             if (tag.empty() || size == 0) break;
             if (size < kChunkHeaderSize || pos + size > fileSize) {
                 errors_.push_back(std::format("{}: bad chunk at 0x{:X}", path.filename().string(), pos));
                 break;
             }
-            if (wantChunk(tag)) addChunk(path, tag, version, pos + kChunkHeaderSize, size - static_cast<std::uint32_t>(kChunkHeaderSize), nullptr);
+            if (wantChunk(tag)) addChunk(path, tag, version, pos + kChunkHeaderSize, size - static_cast<std::uint32_t>(kChunkHeaderSize), nullptr, flags);
             if (tag == "RSCF") {
                 // type, id, dataSize, then the name: read enough to cover it.
                 const std::size_t peek = std::min<std::size_t>(size - kChunkHeaderSize, 1024);
@@ -161,6 +163,17 @@ std::vector<const ResourceEntry*> ResourceIndex::chunksIn(const std::filesystem:
     std::vector<const ResourceEntry*> out;
     for (const auto& c : chunks_)
         if (c.chunkTag == tag && c.container == container) out.push_back(&c);
+    return out;
+}
+
+std::vector<const ResourceEntry*> ResourceIndex::chunksIn(const std::filesystem::path& container,
+                                                          std::initializer_list<std::string_view> tags) const {
+    std::vector<const ResourceEntry*> out;
+    for (const auto& c : chunks_) {
+        if (c.container != container) continue;
+        for (const auto t : tags)
+            if (c.chunkTag == t) { out.push_back(&c); break; }
+    }
     return out;
 }
 

@@ -16,8 +16,8 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Level collision | done | Static triangles; doors and lifts push bodies out of their boxes (ours) | Lifts carrying the player |
 | Doors and lifts (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
-| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | missing | They are cutscene data (camera, actors, events), not level triggers | Decode; play cutscenes in the engine |
-| Stored messages (SMSG) | partial | Loaded in game since report 622456b4's log showed none were (the resource index skipped SMSG); two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene triggers (type 3) and events (CTEV 1001) |
+| Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/3/4), model actors drawn while playing, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Check against the report's SP_Menu dump; camera in levels with FOV and letterbox; speech; attachments; props |
+| Stored messages (SMSG) | partial | Loaded in game since report 622456b4's log showed none were (the resource index skipped SMSG); two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Player 1 (1000) and objectives; character orders other than speech; cutscene events 1000-1002 (CTEV) |
 | Props (type 7) | done | Drawn and solid | Breakable props |
 | Glass (type 6) | missing | | Shatter on hit |
 | Lights (0x11), particles, esfx | partial | esfx decoded in the browser | Draw lights and particle effects in play |
@@ -67,7 +67,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | HUD | partial | The original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, rap sheet, objective markers, message queues; real law, shield, medi-pack and grenade values |
 | Objectives (objs) | missing | 24 chunks found | Decode, show and complete objectives |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
-| Cutscenes (CUTS) | missing | | Play in-engine cutscenes |
+| Cutscenes (CUTS) | partial | See "Cutscene tracks" above | Camera takeover in levels, speech, skipping |
 | Level end and level order | missing | | Exits, next level, scoring screen |
 | Save and load | missing | Save files found | Decode the save format; write it |
 | Multiplayer | missing | Per-level music table found (FUN_00484ba0) | Modes, bots, split screen |

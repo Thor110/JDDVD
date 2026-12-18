@@ -58,7 +58,8 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `EMOD` | 38 | 38 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **29/38 levels decode** (3,393 objects); 9 fail part-way, and the next report shows the failing object. Layout below. |
 | `NAV1` | 37 | 37 | Navigation mesh |
 | `LITE`, `SKYB`, `WTHR`, `MLIN`, `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, ?, reverb, ?, level info, sound effects, player data |
-| `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR`, `CRNA` | | 28–30 | Cutscenes: actors, attachments, events, tracks |
+| `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR` | | 28–30 | Cutscenes: actors, attachments, events, tracks ([CUTSCENES.md](CUTSCENES.md)) |
+| `CRNA` | | 31 | Coronas (light flares), not cutscene data ([CUTSCENES.md](CUTSCENES.md) section 8) |
 | `ATBL` | 274 | 54 | Animation tables (see *Animation tables* below) |
 | `FRAG` | 62 | 16 | Fragments (breakables?) |
 | `STPS` | 290 | 36 | Footsteps (?) |
@@ -84,8 +85,10 @@ ar_01 (304 bytes) and ar_02 (328) match it exactly, and 5 levels carry the
 | … | u32 flag (1 on both samples) |
 
 The engine draws the six faces as a cube around the eye. Which way each face
-is turned is a guess (Quake-style naming, +z forward, +y up) until a
-screenshot from the original says otherwise.
+is turned is a guess (Quake-style naming) until a screenshot from the
+original says otherwise. When the level became a mirror in y of the data
+(it had been a half turn about x), the faces' z changed sign with it, so the
+sky stands where it stood against the level.
 
 ### RSCF resources (confirmed, GOG 2.0.0.11: 8805/8805 chunks)
 
@@ -642,12 +645,14 @@ when it gets message 5 while enabled (EXECUTABLE_MAP.md, Music). Decoded
 by `decodeENTI` (`musicCue`); the report lists all 106.
 
 **Movers (type 0x13).** Doors and lifts. After the header the record holds
-the words 1, 0 or 1, 4, then from +20 the start position (3 floats, equal to
-the placement), from +32 the end position, at +44 the speed (f32), at +48
-flags, and from +52 six sound ids (for example 500 501 502 500 501 502: the
-first two are taken as start and stop). Report 30 found 224 of the 233 with
-a known mesh. What sets a mover going (likely the type 0x14 volumes and the
-CT* event chunks) is not decoded.
+the words 1, 0 or 1, the version (4), then from +20 the start position (3
+floats, equal to the placement), from +32 the end position, at +44 the time
+for a full trip, at +48 flags (masked with 0x3F), nine sound ids, the linked
+movers (u32 count and ids) and the portals (u32 count and ids). Then come
+the object flags (reader 0x4B7510): a u32 count and, when it is 1 or more, a
+flags word whose bit 0 lets the player use the door (with that bit an
+11-word block follows). Then the placement block. The level script sets
+movers going (docs/SCRIPTING.md section 5).
 
 **Type 0x8016** (263 placed) was taken for pickups. The records are:
 version 3 or 4, an id (51..334), two pairs of floats such as 15/45 and

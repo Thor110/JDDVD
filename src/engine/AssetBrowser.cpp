@@ -105,6 +105,10 @@ void AssetBrowser::clearLoaded() {
     walk_ = false;
     entities_.clear();
     logic_.clear();
+    cutscenePlayers_.clear();
+    cutscenes_.clear();
+    cutsceneModels_.clear();
+    cutsceneTriggers_.clear();
     entityTypes_.clear();
     entityCursor_ = 0;
     startPoints_.clear();
@@ -483,6 +487,14 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m) {
             actorMessage(m.target, m);
             return;
         }
+    // A cutscene trigger (type 3). Its message handler is not in the export;
+    // SP_Menu's script sends 3 to one at 0 s, so 3 (enable) and 5 (trigger)
+    // play its cutscene: inferred.
+    if (auto it = cutsceneTriggers_.find(m.target); it != cutsceneTriggers_.end()) {
+        const auto type = m.id & 0x7FFF;
+        if (type == 3 || type == 5) playCutscene(it->second, std::format("message 0x{:X} to {}", m.id, m.target));
+        return;
+    }
     if ((m.id & 0x7FFF) == 0x35 && m.payload.size() >= 6) {
         float fade = 0;
         std::memcpy(&fade, m.payload.data(), 4);
@@ -560,6 +572,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     if (!hud_.loaded()) hud_.load(renderer_, index_);
     loadLevelSounds(emodEntry.container);
     loadLevelEntities(emodEntry.container);
+    loadCutscenes(emodEntry.container);
     loadSky(emodEntry.container);
     const auto envs = index_.chunksIn(emodEntry.container, "Env");
     std::string envError;
@@ -594,6 +607,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         levelTriangles_ = triangles_.size();
         spawnProps(false);
         spawnActors();
+        spawnCutsceneModels();
         frameGeometry();
         return;
     }
@@ -657,18 +671,22 @@ void AssetBrowser::loadSky(const std::filesystem::path& container) {
 }
 
 // The sky cube, centred on the eye (rotation only), far enough out that all
-// level geometry is nearer. Face frames assume the Quake/Half-Life naming
-// with +z forward, +x right, +y up; corners are given as the viewer sees the
-// face from inside: centre, right, up. Unconfirmed against the original.
+// level geometry is nearer. Face frames follow the Quake/Half-Life naming
+// (ft forward, rt right, up up), drawn as the viewer sees each face from
+// inside: centre, right, up. They were set up while the level was turned
+// 180 degrees about x; since world::fromData became a mirror in y, the
+// level's z no longer changes sign, so every frame's z changes sign here to
+// keep the sky where it was against the level, mirrored with it.
+// Unconfirmed against the original.
 void AssetBrowser::drawSky(float cy, float sy, float cp, float sp) {
     struct Frame { float c[3], r[3], u[3]; };
     static constexpr Frame kFrames[asura::SkyBox::FaceCount] = {
-        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},  // dn: top edge meets ft
-        {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  // rt
-        {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}}, // bk
-        {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},  // lf
-        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},   // ft
-        {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},  // up: bottom edge meets ft
+        {{0, -1, 0}, {1, 0, 0}, {0, 0, -1}}, // dn: top edge meets ft
+        {{1, 0, 0}, {0, 0, 1}, {0, 1, 0}},   // rt
+        {{0, 0, 1}, {-1, 0, 0}, {0, 1, 0}},  // bk
+        {{-1, 0, 0}, {0, 0, -1}, {0, 1, 0}}, // lf
+        {{0, 0, -1}, {1, 0, 0}, {0, 1, 0}},  // ft
+        {{0, 1, 0}, {1, 0, 0}, {0, 0, 1}},   // up: bottom edge meets ft
     };
     constexpr float kSize = 1.0e5f;
     auto toView = [&](float x, float y, float z) -> std::array<float, 3> {
@@ -825,6 +843,12 @@ void AssetBrowser::updateFlyCamera() {
     lastFrameTicks_ = now;
     if (!fly_) return;
     if (backdrop_) {
+        // The menu level runs its script and cutscenes; a cutscene with a
+        // camera actor shows the view (the menu backdrop's own slow pan is
+        // ours, for levels without one).
+        script_.step(dt);
+        stepCutscenes(dt);
+        if (cutsceneCamera()) return;
         backdropTime_ += dt;
         camYaw_ = backdropYaw_ + 0.35f * std::sin(backdropTime_ * 0.08f);
         return;

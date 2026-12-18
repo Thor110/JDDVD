@@ -225,7 +225,10 @@ Methods that can be seen:
   * Then sets bit3 and stores the time.
 * `FUN_00445830(bool)`: set → bits1 and 2 on. Clear → if bit2, bits 1 and 2 off.
 * `FUN_00445870`: before saving, drops bit3 when the cutscene has ended (`FUN_00463d10`).
-* The message handler is *(missing)*. Assume msg 5 (trigger) → play(1,0). *inferred*
+* The message handler is *(missing)*. SP_Menu's script sends 3 to its trigger 100005 at
+  0 s, so messages 3 and 5 play the cutscene. *inferred*
+* The cutscenes themselves (CUTS, CTAC, CTTR, CTAT, CTEV) and their playback:
+  [CUTSCENES.md](CUTSCENES.md).
 
 **Level start:** bit0 entities autoplay an intro cutscene on the first update, when the
 cutscene allows it.
@@ -412,10 +415,17 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   7 unlock, 8 denied; 3D, range 30. The loops are not played yet.
 * Solid: the original moves the door's own collision; ours pushes bodies out
   of the door's box as it stands.
-* The player opens and closes doors with Action (section 8).
-* Not yet: portals (a closed door hiding the rooms behind it); whether every
-  door is usable (the use method acts only when bit 0 of a wrapper word is
-  set; the object-flags block may clear it for some doors: unverified).
+* The player opens and closes a door with Action (section 8) only when the
+  door is usable: bit 0 of its object flags (wrapper +0x28). The constructor
+  (0x4B4E60) sets the bit; the object-flags reader (0x4B7510) then reads a
+  u32 count from the record, right after the portal list, and a flags word
+  when the count is 1 or more. A count of 0 clears the bit, and flags with
+  bit 0 set bring an 11-word block after them. No door in SP_00 or SP_02 has
+  room for that block (their placements follow two or three words later),
+  so none of them is usable: the level script opens and closes them (in
+  SP_00, door 100011 closes and locks behind the player, list 18). The test
+  sample (count 2, flags 0x12F720) shows the shape.
+* Not yet: portals (a closed door hiding the rooms behind it).
 
 ## 6. Characters (ENTI 0x8001), handler 0x4D0830
 
@@ -455,8 +465,9 @@ objectives, inferred ("Objective Complete" 0x269, "Objective Failed"
   prompt or not; the object's use method runs. Doors: 0x4B51F0, close if
   open, else open (locked: the denied sound).
 * The getters (vtable slot 7), read from report ec6f61cc's code bytes:
-  * Door 0x4B5250: 0 unless the wrapper's "usable" bit (+0x28 bit 0) is set;
-    then 12 "Door Locked" when locked, 6 "close" when open, else 5 "open".
+  * Door 0x4B5250: 0 unless the wrapper's "usable" bit (+0x28 bit 0) is set
+    (section 5: none of SP_00's doors has it); then 12 "Door Locked" when
+    locked, 6 "close" when open, else 5 "open".
   * NPC 0x4CF560 (report 622456b4): 0 unless active (+0x5D4 bit 2) and
     alive; a follower (order 0xE, not released) gives 3 "follow", or 4
     "stay" while following; 0x548010 gives 14 and a medic (0x547FF0) 8 and

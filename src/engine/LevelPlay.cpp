@@ -177,6 +177,7 @@ void AssetBrowser::spawnProps(bool solid) {
             d.path = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
             d.time = e.moverTime;
             d.flags = e.moverFlags;
+            d.usable = e.usable;
             d.sounds = e.moverSounds;
             d.linked = e.moverLinked;
             // Not moving: at the open end if it starts open (flag 2).
@@ -302,6 +303,7 @@ AssetBrowser::UseHit AssetBrowser::useRay() const {
 int AssetBrowser::useKind(const UseHit& h) const {
     if (h.kind == UseHit::Kind::Mover) {
         const auto& d = movers_[h.index];
+        if (!d.usable) return 0;
         return (d.flags & 1) ? 12 : (d.flags & 2) ? 6 : 5;
     }
     if (h.kind == UseHit::Kind::Actor) {
@@ -761,9 +763,12 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Mover) {
             // The door's use (0x4B51F0): close if open, else open; a locked
             // one only records the try and plays its "denied" sound.
+            // Only a usable door (object flags bit 0) reacts.
             const auto& d = movers_[hit.index];
-            log::info("use: mover {} ({})", d.id, (d.flags & 2) ? "close" : "open");
-            moverMessage(d.id, (d.flags & 2) ? 4 : 3, false);
+            if (d.usable) {
+                log::info("use: mover {} ({})", d.id, (d.flags & 2) ? "close" : "open");
+                moverMessage(d.id, (d.flags & 2) ? 4 : 3, false);
+            }
         } else if (hit.kind == UseHit::Kind::Actor) {
             (void)rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
         }
@@ -850,6 +855,7 @@ void AssetBrowser::stepGame(float dt) {
     muzzleFlash_ = std::max(0.0f, muzzleFlash_ - dt);
     gameMessageTime_ = std::max(0.0f, gameMessageTime_ - dt);
     script_.step(dt);
+    stepCutscenes(dt);
     updateActorGeometry();
     // Where the player is, in the data's space (as volumes are given), every 2 s.
     if (walkTicks_ % 120 == 0) {

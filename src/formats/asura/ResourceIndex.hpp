@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,6 +40,7 @@ struct ResourceEntry {
     // tag and version; the data is the chunk payload.
     std::string chunkTag;
     std::uint32_t chunkVersion = 0;
+    std::uint32_t chunkFlags = 0;  // the header's fourth word (a CTTR's bit 0: holds stored)
 
     [[nodiscard]] bool isSound() const { return type == 3 || (type == 0 && id == 4); }
     [[nodiscard]] bool isTexture() const { return type == 2; }
@@ -66,9 +68,13 @@ public:
     // id 2) too, with chunkTag "RIGD": levels each keep their own copies of
     // props under the same names.
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
-    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL", "npct", "SMSG"};
+    static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL", "npct", "SMSG",
+                                                     "CUTS", "CTAC", "CTTR", "CTAT", "CTEV"};
     // Chunks of `tag` from the same container as `e`, in file order.
     [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::string_view tag) const;
+    // Chunks of any of `tags` from that container, in file order (the
+    // cutscene chunks belong to the CUTS before them).
+    [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::initializer_list<std::string_view> tags) const;
 
     // Case-insensitive, slash-agnostic lookup. Texture names referenced by
     // TEXT chunks omit the leading "\graphics", so that prefix is tried too.

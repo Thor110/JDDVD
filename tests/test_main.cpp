@@ -15,6 +15,8 @@
 #include "formats/bink/BinkVideo.hpp"
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
+#include "formats/asura/Cutscene.hpp"
+#include "game/CutscenePlayer.hpp"
 #include "formats/asura/Logic.hpp"
 #include "formats/asura/SpriteAtlas.hpp"
 #include "game/Script.hpp"
@@ -1709,6 +1711,125 @@ void testMover() {
     CHECK(e.moverSounds[0] == 500 && e.moverSounds[5] == 502 && e.moverSounds[8] == 503);
     CHECK(e.moverLinked.size() == 1 && e.moverLinked[0] == 100019u && e.moverPortals.size() == 2);
     CHECK(e.events.size() == 2 && e.events[0].first == 5 && e.events[0].second == 7 && e.events[1].second == 9);
+    // The two words after the portals are the object flags (count 2, flags
+    // 0x12F720): bit 0 clear, so the player cannot use this door.
+    CHECK(e.objectFlags == 1242912u && !e.usable);
+    // Flags with bit 0 set make it usable; a count of 0 never does.
+    auto again = [&](std::uint32_t count, std::uint32_t flags) {
+        auto v = w;
+        v[27] = count;
+        v[28] = flags;
+        std::memcpy(p.data(), v.data(), p.size());
+        return asura::decodeENTI(p);
+    };
+    CHECK(again(1, 1).usable);
+    CHECK(!again(0, 1).usable);
+}
+
+// Synthetic cutscene chunks laid out as the original's readers take them:
+// one cutscene with a camera, a model actor with two keys and an event.
+void testCutscene() {
+    auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
+    auto str = [](std::vector<std::uint32_t>& w, const std::string& s) {
+        std::vector<char> b(s.begin(), s.end());
+        b.resize((s.size() + 4) & ~std::size_t{3}, '\0');
+        for (std::size_t i = 0; i < b.size(); i += 4) {
+            std::uint32_t v;
+            std::memcpy(&v, b.data() + i, 4);
+            w.push_back(v);
+        }
+    };
+    auto bytes = [](const std::vector<std::uint32_t>& w) {
+        std::vector<std::byte> p(w.size() * 4);
+        std::memcpy(p.data(), w.data(), p.size());
+        return p;
+    };
+    // CUTS v11: 2 actors, 1 event, vec3, name, class, flag, folder, audio,
+    // length, four tables, flags, word, fov, no hashes.
+    std::vector<std::uint32_t> cuts{2, 1, f(0), f(0), f(0)};
+    str(cuts, "menu1");
+    cuts.insert(cuts.end(), {0, 0});
+    str(cuts, "");
+    str(cuts, "");
+    cuts.push_back(f(4.0f));
+    auto tbl = [&](const std::string& v) { cuts.insert(cuts.end(), {1, 0, 0}); str(cuts, v); };
+    tbl("judge_dredd");
+    tbl("Characters\\judge_dredd\\judge_dredd.asr");
+    tbl("judge_dredd_walk");
+    tbl("");
+    cuts.insert(cuts.end(), {2, 0xFFFF, f(1.309f), 0}); // loop
+    // CTAC v9: the camera, then a model actor (char 0, anim 0, loop).
+    std::vector<std::uint32_t> cam{0, 1};
+    str(cam, "Camera");
+    cam.push_back(0x249F2);
+    std::vector<std::uint32_t> act{2, 1};
+    str(act, "dredd1");
+    act.insert(act.end(), {0x249F3, 0, 0, 1, 0, 0, 0});
+    // CTTR v6: the camera's one key; the actor's two keys 2 s apart, the
+    // first held 1 s, linear, rotations only (flag 2).
+    std::vector<std::uint32_t> camTr{1};
+    str(camTr, "Camera");
+    camTr.insert(camTr.end(), {f(1), f(2), f(3), f(0), 0, 0, f(0), f(0), f(0), f(1)});
+    std::vector<std::uint32_t> actTr{2};
+    str(actTr, "dredd1");
+    actTr.insert(actTr.end(), {f(0), f(0), f(0), f(10), f(0), f(0), f(0), f(3), 1, 1, f(1), f(0), 2,
+                               f(0), f(0), f(0), f(1), f(0), f(0.7071068f), f(0), f(0.7071068f)});
+    // CTEV v7: at 2.5 s dredd1 plays anim 0 without looping (flags 0, blend 0.2).
+    std::vector<std::uint32_t> ev{0, f(2.5f)};
+    str(ev, "DREDD1");
+    ev.insert(ev.end(), {0xFFFFFFFF, 0, f(0.2f), 0, 0, 0});
+    const auto b0 = bytes(cuts), b1 = bytes(cam), b2 = bytes(camTr), b3 = bytes(act), b4 = bytes(actTr), b5 = bytes(ev);
+    std::vector<asura::CutsceneChunk> chunks{{"CUTS", 11, 0, b0}, {"CTAC", 9, 0, b1}, {"CTTR", 6, 0, b2},
+                                             {"CTAC", 9, 0, b3}, {"CTTR", 6, 1, b4}, {"CTEV", 7, 0, b5},
+                                             {"CUTS", 11, 0, b0}}; // a second "menu1" is skipped
+    std::size_t errors = 99;
+    const auto scenes = asura::decodeCutscenes(chunks, &errors);
+    CHECK(errors == 0 && scenes.size() == 1);
+    if (scenes.size() != 1) return;
+    const auto& s = scenes[0];
+    CHECK(s.name == "menu1" && s.length == 4.0f && s.flags == 6 && std::fabs(s.fov - 1.309f) < 1e-6f);
+    CHECK(s.charNames.size() == 1 && s.charNames[0] == "judge_dredd" && s.animNames[0] == "judge_dredd_walk" && s.animPaths[0].empty());
+    CHECK(s.actors.size() == 2 && s.actors[0].type == 0 && s.actors[1].type == 2 && s.actors[1].animFlags == 1 && s.actors[1].charIndex == 0);
+    CHECK(s.actors[1].tracks.size() == 1 && s.actors[1].tracks[0].holds.size() == 2 && s.actors[1].tracks[0].flags == 2);
+    CHECK(s.events.size() == 1 && s.events[0].time == 2.5f && s.events[0].actor == "DREDD1" && s.actor("dredd1") == &s.actors[1]);
+    // The track: still during the hold, halfway at 2 s, slerped rotation.
+    const auto& tr = s.actors[1].tracks[0];
+    CHECK(std::fabs(game::evaluateTrack(tr, 0.5f).position[0]) < 1e-5f);
+    const auto mid = game::evaluateTrack(tr, 2.0f);
+    CHECK(std::fabs(mid.position[0] - 5.0f) < 1e-4f);
+    CHECK(std::fabs(mid.rotation[1] - std::sin(0.3926991f)) < 1e-3f); // 45 degrees about y
+    CHECK(std::fabs(game::evaluateTrack(tr, 9.0f).position[0] - 10.0f) < 1e-5f);
+    // Catmull-Rom through evenly spaced keys on a line stays on the line.
+    asura::CutsceneTrack cr;
+    cr.positions = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+    cr.times = {0, 1, 2};
+    cr.keyFlags = {0, 0, 0};
+    cr.rotations.assign(3, asura::Quat{0, 0, 0, 1});
+    const auto c = game::evaluateTrack(cr, 0.5f);
+    CHECK(std::fabs(c.position[0] - 0.5f) < 1e-5f);
+    // Looking along +x: forward is +x, level.
+    const auto fwd = game::forwardOf(c.rotation);
+    CHECK(std::fabs(fwd[0] - 1) < 1e-4f && std::fabs(fwd[1]) < 1e-4f && std::fabs(fwd[2]) < 1e-4f);
+    // The player: the default clip loops; the event fires once at 2.5 s and
+    // switches the clip; at the length (4 s) the loop restarts it all.
+    game::CutscenePlayer p(s);
+    p.play();
+    CHECK(p.playing() && p.actors()[1].clip == 0 && p.actors()[1].loopClip);
+    CHECK(p.step(2.0f).empty());
+    const auto fired = p.step(1.0f);
+    CHECK(fired.size() == 1 && !p.actors()[1].loopClip && p.actors()[1].clipStart == 2.5f);
+    CHECK(p.step(0.5f).empty());
+    (void)p.step(1.0f); // 4.5 s: wrapped to 0.5 s
+    CHECK(p.playing() && std::fabs(p.time() - 0.5f) < 1e-4f && p.actors()[1].loopClip);
+    game::CutscenePose camPose;
+    CHECK(p.camera(camPose) && camPose.position[0] == 1.0f && camPose.position[2] == 3.0f);
+    // The cutscene trigger entity: version 4, name, flags 9 (autoplay, bit 3), time.
+    std::vector<std::uint32_t> trig{100005, 3, 4};
+    str(trig, "menu1");
+    trig.insert(trig.end(), {9, f(0)});
+    const auto tb = bytes(trig);
+    const auto e = asura::decodeENTI(tb);
+    CHECK(e.cutsceneTrigger && e.cutsceneName == "menu1" && e.cutsceneFlags == (9u | 0x10u));
 }
 
 void testMusicCue() {
@@ -2030,6 +2151,7 @@ int main() {
         {"Actors", testActors},
         {"EntityModelHash", testEntityModelHash},
         {"Mover", testMover},
+        {"Cutscene", testCutscene},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
         {"MusicCue", testMusicCue},
