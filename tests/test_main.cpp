@@ -19,6 +19,7 @@
 #include "formats/asura/Lights.hpp"
 #include "game/CutscenePlayer.hpp"
 #include "game/ModelLighting.hpp"
+#include "game/Ambience.hpp"
 #include "formats/asura/Logic.hpp"
 #include "formats/asura/SpriteAtlas.hpp"
 #include "game/Script.hpp"
@@ -1355,8 +1356,10 @@ void testSound() {
     Builder p;
     p.u32(1);
     p.u32(12);
-    for (float f : {-60.0f, -5.0f, -47.0f, 200.0f, 300.0f, 0.0f, 0.0f, 0.0f, 0.12f, 0.12f, 1.0f, 1.0f, 492.0f, 5.0f, 5.0f, 5.0f, 10.0f, 10.0f, 10.0f})
+    for (float f : {-60.0f, -5.0f, -47.0f, 200.0f, 300.0f, 2.0f, 4.0f, 1.0f, 0.12f, 0.12f, 1.0f, 1.0f})
         putF(p, f);
+    p.u32(0x41000011); // flags with the leftover high bytes the data holds
+    for (float f : {5.0f, 5.0f, 5.0f, 10.0f, 10.0f, 10.0f}) putF(p, f);
     p.u32(100000);
     CHECK(p.out.size() == 4 + 84);
     auto e = asura::decodePHON(p.out);
@@ -1373,7 +1376,8 @@ void testSound() {
     sm.u32(1);
     try { (void)asura::decodeSoundMappings(sm.out); } catch (const ParseError&) { bad = true; }
     CHECK(bad);
-    CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].delays[5] == 10.0f);
+    CHECK(e.size() == 1 && e[0].soundId == 12 && e[0].maxDistance == 300.0f && e[0].uniqueId == 100000 && e[0].boxOuter[2] == 10.0f);
+    CHECK(e[0].intervalMin == 2.0f && e[0].intervalMax == 4.0f && e[0].startDelay == 1.0f && e[0].flags == 0x11);
     // esfx: v2 short, v3 short, v3 with points and extras (exact size required).
     Builder f2;
     f2.u32(0); putF(f2, 0.2f);
@@ -1890,6 +1894,57 @@ void testCutscene() {
     CHECK(e.cutsceneTrigger && e.cutsceneName == "menu1" && e.cutsceneFlags == (9u | 0x10u));
 }
 
+void testAmbience() {
+    auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+    auto zero = [] { return 0.0f; };
+    auto half = [] { return 0.5f; };
+    asura::SoundEmitter r;
+    r.minDistance = 2;
+    r.maxDistance = 10;
+    r.volume = {0.4f, 0.8f};
+    r.pitch = {1.0f, 1.0f};
+    r.boxInner = {5, 5, 5};
+    r.boxOuter = {10, 10, 10};
+    // Off unless flag bit 4: nothing happens in range.
+    auto off = game::makeAmbientEmitter(r);
+    CHECK(!off.on && game::stepAmbient(off, true, false, 0.1f, zero) == game::AmbientAction::None && !off.holding);
+    // Repeat, no interval: loops while in range, lets go out of range.
+    r.flags = asura::SoundEmitter::kStartsOn | asura::SoundEmitter::kRepeat;
+    auto loop = game::makeAmbientEmitter(r);
+    CHECK(game::stepAmbient(loop, false, false, 0.1f, zero) == game::AmbientAction::None);
+    CHECK(game::stepAmbient(loop, true, false, 0.1f, half) == game::AmbientAction::PlayLoop && loop.holding && near(loop.volume, 0.6f));
+    CHECK(game::stepAmbient(loop, true, true, 0.1f, zero) == game::AmbientAction::None);
+    CHECK(game::stepAmbient(loop, false, true, 0.1f, zero) == game::AmbientAction::Release && !loop.holding);
+    loop.on = false; // an ambient switch
+    CHECK(game::stepAmbient(loop, true, false, 0.1f, zero) == game::AmbientAction::None);
+    // No repeat: once after startDelay + intervalMin of in-range time, then never.
+    r.flags = asura::SoundEmitter::kStartsOn;
+    r.startDelay = 1.0f;
+    r.intervalMin = 0.5f;
+    auto once = game::makeAmbientEmitter(r);
+    CHECK(near(once.timer, 1.5f));
+    CHECK(game::stepAmbient(once, true, false, 1.0f, zero) == game::AmbientAction::None);
+    CHECK(game::stepAmbient(once, false, false, 5.0f, zero) == game::AmbientAction::Release); // out of range: the wait stops
+    CHECK(near(once.timer, 0.5f));
+    CHECK(game::stepAmbient(once, true, false, 0.5f, zero) == game::AmbientAction::PlayOnce);
+    CHECK(game::stepAmbient(once, true, false, 100.0f, zero) == game::AmbientAction::None);
+    // Repeat with an interval: a one-shot after each random wait.
+    r.flags = asura::SoundEmitter::kStartsOn | asura::SoundEmitter::kRepeat;
+    r.startDelay = 0;
+    r.intervalMin = 2;
+    r.intervalMax = 4;
+    auto timed = game::makeAmbientEmitter(r);
+    CHECK(game::stepAmbient(timed, true, false, 2.0f, half) == game::AmbientAction::PlayOnce && near(timed.timer, 3.0f));
+    CHECK(game::stepAmbient(timed, true, true, 2.0f, half) == game::AmbientAction::None && near(timed.timer, 3.0f)); // waits while it sounds
+    CHECK(game::stepAmbient(timed, true, false, 3.0f, half) == game::AmbientAction::PlayOnce);
+    // Fall-off: linear from min to max; the box takes the smallest axis.
+    CHECK(near(game::ambientGain(r, {1, 0, 0}), 1.0f) && near(game::ambientGain(r, {6, 0, 0}), 0.5f) && game::ambientGain(r, {0, 0, 11}) == 0.0f);
+    CHECK(near(game::ambientRange(r), 10.0f));
+    r.flags |= asura::SoundEmitter::kBox;
+    CHECK(near(game::ambientGain(r, {1, -7.5f, 6}), 0.5f) && game::ambientGain(r, {0, 0, 10.5f}) == 0.0f);
+    CHECK(near(game::ambientRange(r), std::sqrt(300.0f)));
+}
+
 void testModelLighting() {
     auto f = [](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); return u; };
     // LITE v4: two lights; the first lights models (flags 0x0C), the second
@@ -2247,6 +2302,7 @@ int main() {
         {"Mover", testMover},
         {"Cutscene", testCutscene},
         {"ModelLighting", testModelLighting},
+        {"Ambience", testAmbience},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
         {"MusicCue", testMusicCue},

@@ -13,7 +13,7 @@ Where an area's job is not known yet, it says "unknown". The names are ours.
 |---|---|---|
 | 401000–41C000 | Core: resource containers, maths, the material table (0x404xxx; each MTRL chunk replaces it, 0x404590) and texture table (each TEXT replaces it, 0x4067C0), collision and body physics (0x40E110, 0x40F870, 0x40FD70) | 420 |
 | 41C000–427000 | Particles and weather (particle templates, rain drops) | 220 |
-| 427000–433000 | Unknown | 252 |
+| 427000–433000 | Sound: level ambience emitters (PHON records, 0x427440–0x4278E0; per-frame pass 0x427480), the voice pool (0x428xxx: volume 0x428970, pitch 0x428A50, distances 0x428AD0, gain by distance and box 0x428C90/0x4280A0, occlusion 0x428B80, play 0x429720); the rest unknown | 252 |
 | 433000–43F000 | Level chunk loaders: a dispatcher at 0x438260; SKYB 0x43A190, TXFL 0x43A4B0, MTRL 0x438F90, ENTI 0x435F90, STPS 0x43A290, LITE 0x437DB0. Model lights: built from LITE (0x43B5D0), chosen per model (0x43C120, 0x43B880), dynamic ones added by effects (0x43C2F0) | 219 |
 | 43F000–459000 | Multiplayer administration and more; mostly unknown | 643 |
 | 459000–45C000 | Console: commands, variables, remote commands | 55 |

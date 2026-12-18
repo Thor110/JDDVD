@@ -15,6 +15,7 @@
 #include "formats/asura/Cutscene.hpp"
 #include "game/CutscenePlayer.hpp"
 #include "game/ModelLighting.hpp"
+#include "game/Ambience.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "engine/AudioMixer.hpp"
 #include "engine/GameHud.hpp"
@@ -189,8 +190,15 @@ private:
     void deliverMessage(const asura::StoredMessage& m);
     asura::SoundBank bank_; // speech ids, level sound ids and mappings
     std::vector<asura::SoundEmitter> emitters_;
-    std::vector<bool> emitterOff_; // switched off by the level script (ENTI 14)
-    std::vector<int> emitterVoices_;
+    // The emitters as the original runs them (game/Ambience.hpp): on/off
+    // (flag bit 4, ambient switches), timers, the voice each holds (-1 none).
+    std::vector<game::AmbientEmitter> ambient_;
+    std::vector<int> ambientVoices_;
+    std::vector<std::shared_ptr<const AudioClip>> ambientClips_;
+    std::vector<std::string> ambientNames_; // the sound each plays, for the log
+    std::vector<bool> ambientLogged_;
+    Uint64 ambienceTicks_ = 0;
+    std::uint32_t ambienceRandom_ = 0x2545F491;
     bool ambience_ = false;
     // The level's environment effect (esfx): its points, drawn with X.
     std::vector<std::array<float, 3>> effectPoints_;

@@ -623,10 +623,35 @@ room-sized level object.
 SNDN: u32 count, count x {u32 id, cstring path (pad 4)}   "sounds\environments\...\x.wav"
 PHON: u32 count, count x 84 bytes:                       ambient emitters placed in the level
   u32 soundId (SNDN id), f32 position[3], f32 minDistance, maxDistance,
-  f32 unknown[3] (0), f32 volume[2], f32 pitch[2], f32 unknown,
-  f32 delay[6] (5,5,5,10,10,10 in most), u32 uniqueId (100000 + index)
+  f32 intervalMin, intervalMax, startDelay, f32 volume[2] (min, max),
+  f32 pitch[2] (min, max), u32 flags, f32 boxInner[3], boxOuter[3],
+  u32 uniqueId (100000 + index)
 ```
 
+The loader (0x439B00, all 38 levels hold v6; v4 records are 0x38 bytes and
+v5 0x50, with defaults for what they lack) keeps only bits 0-4 of the flags
+word; the data has leftovers in the high bytes (0x41000011 in ar_01):
+
+| bit | meaning (from the code that reads it) |
+|---|---|
+| 0 | repeat |
+| 1 | panned by direction (0x428C90) |
+| 2 | box fall-off: per axis between boxInner and boxOuter, the smallest of the three (0x4280A0); its range is the length of boxOuter |
+| 3 | occlusion: 1.0 when the listener can see it, 0.2 when not (0x428B80) |
+| 4 | starts on (a v6 field; earlier versions start every emitter on). Ambient switches (ENTI 14) turn it on and off |
+
+Every frame (0x427480) an emitter that is on and within range of the
+listener holds a voice; out of range or off, it lets the voice go. While it
+holds one and nothing sounds: without repeat it waits startDelay +
+intervalMin seconds (counting only while held), plays once and never again;
+with repeat and intervalMax > 0 it plays one sound after each random wait in
+[intervalMin, intervalMax]; with repeat and intervalMax = 0 it loops. Volume
+and pitch are picked at random in their ranges when the voice is taken and
+before each timed sound. The gain is 1 inside minDistance, falling linearly
+to 0 at maxDistance (0x428C90). Ours: `game/Ambience.cpp`; panning and the
+occlusion test are not done.
+
+```
 Both fit the report-9 samples exactly (16 emitters x 84 + 4 = 1,348 bytes).
 
 ### Entities and player data (ENTI v0, plrd v3) — `src/formats/asura/Entity.cpp`

@@ -53,7 +53,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 
 | Item | Status | Now | Needed |
 |---|---|---|---|
-| Ambience (PHON emitters) | done | On in play, scaled by the profile's sound volume | |
+| Ambience (PHON emitters) | partial | As the original runs them (0x427480): flag bit 4 starts on, ambient switches, play once / timed repeats / loops, random volume and pitch, linear and box fall-off, scaled by the profile's sound volume | Panning (flag bit 1) and the occlusion test (bit 3) |
 | Door sounds | partial | Start, stop, lock, unlock and denied from the mover's nine sounds | The loops |
 | Weapon, impact, footstep sounds | missing | | Find their ids (SMAP, exe) and play them |
 | Music | partial | Track table (42, numbering confirmed), streaming Bink player with the original's crossfade, credits music, menu music (track 24 on the title and menus, fade-out over 1 s when a game starts), level music from music cues (ENTI 0x18) fired by the level script | Check story levels in play (some start their music from cutscene events, not played yet). Results screen: track 41, no loop, fade 0.5, once it exists; Battle's level table once Battle exists |

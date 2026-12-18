@@ -63,6 +63,7 @@ add_library(jddvd_core STATIC
     src/game/Script.cpp
     src/game/CutscenePlayer.cpp
     src/game/ModelLighting.cpp
+    src/game/Ambience.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp
     src/formats/asura/ResourceIndex.cpp

@@ -343,7 +343,13 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
   The code that calls it with those names is not in the export (no
   decompiled caller), so which menu step starts which camera is not known
   yet. Only SP_Menu's script start (list 4: message 3 to cam 1's trigger)
-  plays one now.
+  plays one now. SP_Menu's own data does not chain them: its two stores
+  hold 5 and 4 lists, its one logic record is the timer that sends list 4,
+  and none of the cam cutscenes sends a message. The floats beside the
+  names (0x5ECC90 = 5, 0x5ECC98 = 0.5) may be the front end's timings
+  (unconfirmed). The report's front-end section now lists every place in
+  the code that holds the names' addresses or calls 0x490DE0, with the
+  bytes around it, so the order can be decoded by hand.
 * Cutscene models are lit as the original lights models: the three
   strongest LITE lights in reach of the model's position, colour x
   max(0, normal . direction), no ambient (docs/FORMATS.md "Level lights").

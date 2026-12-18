@@ -976,6 +976,48 @@ WavInfo wavInfo(std::span<const std::byte> d) {
     return w;
 }
 
+// Every ambient emitter of SP_00, SP_01 and SP_Menu as the original reads
+// the record (0x439B00): flags bit 0 repeat, 1 panned, 2 box, 3 occlusion,
+// 4 starts on; and the ambient switches (ENTI 14) that name each.
+void ambienceReport(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::set<stdfs::path> levels;
+    for (const auto& c : index.chunks())
+        if (c.chunkTag == "PHON") levels.insert(c.container);
+    for (const char* want : {"sp_00", "sp_01", "sp_menu"}) {
+        for (const auto& level : levels) {
+            if (fs::toLower(level.stem().string()) != want) continue;
+            std::vector<asura::SoundName> names;
+            std::vector<asura::SoundEmitter> emitters;
+            for (const auto* c : index.chunksIn(level, "SNDN"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try { for (auto& n : asura::decodeSNDN(*d)) names.push_back(n); } catch (const std::exception&) {}
+            for (const auto* c : index.chunksIn(level, "PHON"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try { for (auto& e : asura::decodePHON(*d)) emitters.push_back(e); } catch (const std::exception&) {}
+            std::map<std::uint32_t, std::string> switches;
+            for (const auto* c : index.chunksIn(level, "ENTI"))
+                if (auto d = asura::ResourceIndex::readData(*c)) try {
+                    if (auto L = asura::decodeLogic(*d); L && L->type == asura::logic::kAmbientSwitch)
+                        switches[L->ambientId] += std::format(" switch {} ({})", L->id, L->enabled ? "on" : "off");
+                } catch (const std::exception&) {}
+            print(std::format("{}: {} emitters\n", level.filename().string(), emitters.size()));
+            for (const auto& e : emitters) {
+                std::string name = "?";
+                for (const auto& n : names)
+                    if (n.id == e.soundId) name = n.path;
+                const bool repeat = e.flags & 1;
+                const char* how = !(e.flags & 0x10) ? "starts off" : !repeat ? "plays once" : e.intervalMax == 0 ? "loops" : "repeats";
+                print(std::format("  {} sound {} {}: at {:.2f} {:.2f} {:.2f}, distance {:g}..{:g}, flags 0x{:02X} ({}), interval {:g}..{:g}, delay {:g}, "
+                                  "volume {:g}..{:g}, pitch {:g}..{:g}, box {:g} {:g} {:g} / {:g} {:g} {:g}{}\n",
+                                  e.uniqueId, e.soundId, name, e.position[0], e.position[1], e.position[2], e.minDistance, e.maxDistance, e.flags, how,
+                                  e.intervalMin, e.intervalMax, e.startDelay, e.volume[0], e.volume[1], e.pitch[0], e.pitch[1], e.boxInner[0],
+                                  e.boxInner[1], e.boxInner[2], e.boxOuter[0], e.boxOuter[1], e.boxOuter[2],
+                                  switches.contains(e.uniqueId) ? ";" + switches[e.uniqueId] : std::string()));
+            }
+        }
+    }
+}
+
 void audioReport(const stdfs::path& root) {
     std::error_code ec;
     // --- Bink: every packet of every file parsed (no transform); one line per failure.
@@ -3605,6 +3647,52 @@ void frontendReport(const stdfs::path& root) {
         const float f = f32(va);
         if (f != 0 && std::isfinite(f) && std::fabs(f) > 1e-6f && std::fabs(f) < 1e6f) print(std::format("  0x{:08X} {}\n", va, f));
     }
+
+    // The menu's camera cutscenes are named "cam 1".."cam 5" in .rdata and
+    // found by name with 0x490DE0, from code the export does not hold. Every
+    // place in the code that holds one of those addresses (or the floats
+    // next to them, or calls 0x490DE0), with the bytes around it, for
+    // decoding the original's camera order by hand (docs/CUTSCENES.md 9).
+    print("\n-- menu cameras: code referring to the 'cam N' names, 0x5ECC90/0x5ECC98, calls to 0x490DE0 --\n");
+    std::vector<std::pair<std::uint32_t, std::string>> wanted;
+    for (const char* name : {"cam 1", "cam 2", "cam 3", "cam 4", "cam 5", "psi judge 1", "efx"}) {
+        const std::string n(name);
+        for (const auto& sc : secs) {
+            for (std::size_t o = sc.raw; o + n.size() + 1 <= std::min<std::size_t>(b.size(), std::size_t(sc.raw) + sc.rawSize); ++o) {
+                if (std::memcmp(b.data() + o, n.data(), n.size()) != 0 || b[o + n.size()] != std::byte{0}) continue;
+                if (o > 0 && std::isprint(static_cast<unsigned char>(b[o - 1])) && b[o - 1] != std::byte{'?'} && b[o - 1] != std::byte{'B'}) continue;
+                wanted.push_back({static_cast<std::uint32_t>(o - sc.raw + sc.va + imageBase), "'" + n + "'"});
+            }
+        }
+    }
+    wanted.push_back({0x5ECC90u, "float 0x5ECC90"});
+    wanted.push_back({0x5ECC98u, "float 0x5ECC98"});
+    for (const auto& [va, what] : wanted) print(std::format("  {} at 0x{:08X}\n", what, va));
+    auto dump = [&](std::size_t at, std::uint32_t siteVa) {
+        const std::size_t from = at >= 96 ? at - 96 : 0, to = std::min(b.size(), at + 160);
+        for (std::size_t row = from; row < to; row += 16) {
+            std::string line = std::format("      0x{:08X}", static_cast<std::uint32_t>(siteVa - (at - row)));
+            for (std::size_t k = row; k < std::min(to, row + 16); ++k) line += std::format(" {:02X}", static_cast<unsigned>(b[k]));
+            print(line + "\n");
+        }
+    };
+    const auto& text0 = secs.front(); // .text
+    std::size_t hits = 0;
+    for (std::size_t o = text0.raw; o + 5 <= std::min<std::size_t>(b.size(), std::size_t(text0.raw) + text0.rawSize) && hits < 40; ++o) {
+        const std::uint32_t site = static_cast<std::uint32_t>(o - text0.raw + text0.va + imageBase);
+        std::string what;
+        const auto v = pe::u32(b, o);
+        for (const auto& [va, name] : wanted)
+            if (v == va) what = name;
+        if (what.empty() && static_cast<unsigned char>(b[o]) == 0xE8 &&
+            static_cast<std::uint32_t>(site + 5 + static_cast<std::int32_t>(pe::u32(b, o + 1))) == 0x490DE0u)
+            what = "call 0x490DE0";
+        if (what.empty()) continue;
+        ++hits;
+        print(std::format("  {} at 0x{:08X}:\n", what, site));
+        dump(o, site);
+    }
+    if (hits == 0) print("  none in .text\n");
 }
 
 // Runs every analysis in one pass and writes a single text file to share.
@@ -3636,6 +3724,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("music cues: ENTI 0x18 decoded, the stored messages aimed at each", [&] { musicCueReport(root); });
     guarded("music sources: 0x35 records outside SMSG, cutscene events by type", [&] { musicSourceReport(root); });
     guarded("menu music: the menu level and front-end files, music strings everywhere", [&] { menuMusicReport(root); });
+    guarded("ambience: PHON emitters of SP_00, SP_01 and SP_Menu, flags and switches", [&] { ambienceReport(root); });
     guarded("movers: ENTI 0x13 paths, speeds, sounds, mesh bounds", [&] { moverReport(root); });
     guarded("placed meshes: the copy, TEXT and texture alpha the game view uses (SP_00, SP_01)", [&] { placedMeshTextureReport(root); });
     guarded("pickups and other placed objects: every record of ENTI 0x8016, 0x8004, 0x8009, 0x8010, 0x15", [&] { pickupReport(root); });

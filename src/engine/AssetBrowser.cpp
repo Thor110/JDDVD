@@ -98,6 +98,7 @@ void AssetBrowser::clearLoaded() {
     modelTextureName_.clear();
     stopAmbience();
     emitters_.clear();
+    ambient_.clear();
     effectPoints_.clear();
     effectInfo_.clear();
     bank_.setLevel({}, {}, {});
@@ -227,7 +228,8 @@ void AssetBrowser::loadLevelSounds(const std::filesystem::path& container) {
     for (const auto& e : emitters_) found += bank_.ambience(index_, e.soundId) ? 1 : 0;
     soundInfo_ = std::format("sounds: {} names, {} mappings, {} emitters ({} with a sound){}", names.size(), mappings.size(),
                              emitters_.size(), found, error.empty() ? "" : "  [" + error + "]");
-    if (ambience_) startAmbience();
+    // The voices start once the level's entities are in (loadLevelEntities):
+    // ambient switches decide which emitters are on.
 }
 
 void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
@@ -284,14 +286,17 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
     // Ambient switches (type 14) name a PHON emitter by its unique id: the
     // emitter starts on when its switch starts enabled, off when not
     // (the switch's proxy, 0x4466F0); scripts turn it on and off.
-    emitterOff_.assign(emitters_.size(), false);
+    // Emitters without a switch keep their record's flag bit 4 (starts on).
+    ambient_.clear();
+    for (const auto& e : emitters_) ambient_.push_back(game::makeAmbientEmitter(e));
     auto setEmitter = [this](std::uint32_t ambient, bool on) {
-        for (std::size_t i = 0; i < emitters_.size() && i < emitterOff_.size(); ++i)
-            if (emitters_[i].uniqueId == ambient) emitterOff_[i] = !on;
+        for (auto& a : ambient_)
+            if (a.rec.uniqueId == ambient) a.on = on;
     };
     for (const auto& L : logic_)
         if (L.type == asura::logic::kAmbientSwitch) setEmitter(L.ambientId, L.enabled);
     script_.ambient = setEmitter;
+    if (ambience_) startAmbience();
     // Trigger volumes test the player (bits 0 and 2: one or all players;
     // there is one) and, for bit 1, any character too. Bit 3 (one named
     // entity) tests the character placed with that id. Box: min <= p < max, in data space.
@@ -398,17 +403,30 @@ void AssetBrowser::startAmbience() {
     if (!mixer_) mixer_ = std::make_unique<AudioMixer>();
     if (!mixer_->ok()) { status_ = std::string("audio device failed: ") + SDL_GetError(); return; }
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> clips;
-    emitterVoices_.assign(emitters_.size(), -1);
+    ambientClips_.assign(emitters_.size(), nullptr);
+    ambientVoices_.assign(emitters_.size(), -1);
+    ambientNames_.assign(emitters_.size(), std::string());
+    ambientLogged_.assign(emitters_.size(), false);
+    std::size_t on = 0, loops = 0, repeats = 0, once = 0;
+    for (const auto& a : ambient_) {
+        if (!a.on) continue;
+        ++on;
+        const bool repeat = a.rec.flags & asura::SoundEmitter::kRepeat;
+        (repeat && a.rec.intervalMax == 0 ? loops : repeat ? repeats : once) += 1;
+    }
+    log::info("ambience: {} emitters, {} on at the start ({} loop, {} repeat, {} play once)", emitters_.size(), on, loops, repeats, once);
     for (std::size_t i = 0; i < emitters_.size(); ++i) {
         const auto* entry = bank_.ambience(index_, emitters_[i].soundId);
         if (!entry) continue;
+        ambientNames_[i] = entry->name;
         auto& clip = clips[std::format("{}|{}", entry->container.generic_string(), entry->dataOffset)];
         if (!clip) {
             if (auto data = asura::ResourceIndex::readData(*entry)) clip = AudioMixer::loadWav(*data);
             if (!clip) continue;
         }
-        emitterVoices_[i] = mixer_->play(clip, true, 0.0f);
+        ambientClips_[i] = clip;
     }
+    ambienceTicks_ = 0;
     updateAmbience();
 }
 
@@ -546,23 +564,62 @@ void AssetBrowser::playerMessage(const asura::StoredMessage& m) { (void)m; }
 
 void AssetBrowser::stopAmbience() {
     if (mixer_) mixer_->stopAll();
-    emitterVoices_.clear();
+    ambientVoices_.clear();
+    for (auto& a : ambient_) a.holding = false;
 }
 
+// The original's per-frame emitter pass (0x427480, game/Ambience.hpp): an
+// emitter takes a voice in range, loops or plays timed one-shots, and lets
+// the voice go out of range or when switched off. The voice's gain follows
+// the distance every frame (0x428C90). Not done: panning (flag bit 1) and
+// the occlusion test (bit 3: 0.2 when out of sight).
 void AssetBrowser::updateAmbience() {
-    if (!mixer_ || emitterVoices_.empty()) return;
+    const Uint64 now = SDL_GetTicks();
+    const float dt = ambienceTicks_ ? std::min(static_cast<float>(now - ambienceTicks_) / 1000.0f, 0.25f) : 0.0f;
+    ambienceTicks_ = now;
+    if (!mixer_ || ambientVoices_.empty()) return;
     // Listener: the fly camera, or the centre of the orbit view.
     const auto listener = fly_ ? camPos_ : center_;
-    for (std::size_t i = 0; i < emitters_.size() && i < emitterVoices_.size(); ++i) {
-        if (emitterVoices_[i] < 0) continue;
-        const auto& e = emitters_[i];
-        const float dx = e.position[0] - listener[0], dy = e.position[1] - listener[1], dz = e.position[2] - listener[2];
-        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-        float g = 1.0f;
-        if (d >= e.maxDistance || (i < emitterOff_.size() && emitterOff_[i])) g = 0.0f;
-        else if (d > e.minDistance && e.maxDistance > e.minDistance) g = 1.0f - (d - e.minDistance) / (e.maxDistance - e.minDistance);
-        const float volume = e.volume[0] > 0 ? std::min(e.volume[0], 1.0f) : 1.0f;
-        mixer_->setGain(emitterVoices_[i], g * volume * sfxVolume());
+    auto roll = [this] {
+        // Ours: a 32-bit xorshift (the original has its own generator, 0x404A70).
+        ambienceRandom_ ^= ambienceRandom_ << 13;
+        ambienceRandom_ ^= ambienceRandom_ >> 17;
+        ambienceRandom_ ^= ambienceRandom_ << 5;
+        return static_cast<float>(ambienceRandom_ >> 8) / 16777216.0f;
+    };
+    for (std::size_t i = 0; i < ambient_.size() && i < ambientVoices_.size(); ++i) {
+        auto& a = ambient_[i];
+        int& voice = ambientVoices_[i];
+        if (!ambientClips_[i]) continue;
+        // The offset in level-data axes (the box sizes are per data axis);
+        // the record's position is already in engine space.
+        const auto& pos = a.rec.position;
+        const auto off = world::fromData({listener[0] - pos[0], listener[1] - pos[1], listener[2] - pos[2]});
+        const float d = std::sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+        const bool playing = mixer_->playing(voice);
+        const auto act = game::stepAmbient(a, d < game::ambientRange(a.rec), playing, dt, roll);
+        switch (act) {
+        case game::AmbientAction::Release:
+            mixer_->stop(voice);
+            voice = -1;
+            break;
+        case game::AmbientAction::PlayOnce:
+        case game::AmbientAction::PlayLoop:
+            mixer_->stop(voice);
+            voice = mixer_->play(ambientClips_[i], act == game::AmbientAction::PlayLoop, 0.0f);
+            mixer_->setPitch(voice, a.pitch);
+            if (!ambientLogged_[i]) {
+                ambientLogged_[i] = true;
+                log::info("ambience: emitter {} {} '{}' (flags 0x{:02X}, interval {:g}..{:g}, distance {:g}..{:g}) at data ({:.2f} {:.2f} {:.2f}), "
+                          "listener {:.1f} away",
+                          a.rec.uniqueId, act == game::AmbientAction::PlayLoop ? "loops" : "plays", ambientNames_[i], a.rec.flags, a.rec.intervalMin,
+                          a.rec.intervalMax, a.rec.minDistance, a.rec.maxDistance, world::fromData(pos)[0], world::fromData(pos)[1],
+                          world::fromData(pos)[2], d);
+            }
+            break;
+        case game::AmbientAction::None: break;
+        }
+        if (voice >= 0) mixer_->setGain(voice, game::ambientGain(a.rec, off) * std::clamp(a.volume, 0.0f, 1.0f) * sfxVolume());
     }
     mixer_->update();
 }
@@ -1400,7 +1457,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
         for (std::size_t i = 0; i < emitters_.size(); ++i) {
             SDL_FPoint q;
             if (!toScreen(emitters_[i].position, q)) continue;
-            const bool audible = i < emitterVoices_.size() && emitterVoices_[i] >= 0;
+            const bool audible = i < ambientVoices_.size() && mixer_ && mixer_->playing(ambientVoices_[i]);
             SDL_SetRenderDrawColor(renderer_, 255, audible ? 220 : 120, 0, 255);
             const SDL_FRect box{q.x - 3, q.y - 3, 6, 6};
             SDL_RenderFillRect(renderer_, &box);
