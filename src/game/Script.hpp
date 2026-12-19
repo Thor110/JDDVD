@@ -269,6 +269,8 @@ public:
     std::function<void(const ScriptMessage&)> trace;
     // Is a volume's subject inside its box (data space)?
     std::function<bool(const asura::LogicRecord&)> volumeTest;
+    // Told when a trigger volume's subject goes in (true) or out (false).
+    std::function<void(std::uint32_t volume, bool in)> traceVolume;
     // A follower zone's test (0x4DD0A0): true when it released a follower
     // standing in the box.
     std::function<bool(const asura::LogicRecord&)> followerTest;

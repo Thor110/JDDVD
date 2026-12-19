@@ -331,3 +331,12 @@ armed, and so a perp that attacked the player. The Dark Judges
 (Judge_Fear, Judge_Mortis, Judge_Fire, Judge_Death) count as undead.
 Factions read from names stay ours until the template's own fields are
 traced (docs/REMAINING.md).
+
+## Followers run (round 62, ours)
+
+A character on a follow order (Bellis in SP_00) plays its table's "_run" row
+(else "_jog") while it moves after the player, at 4 units a second (the
+player's sideways speed, 0x5EFF24); the original's follow update is not in
+the export, and the user's play-test shows Bellis running with his arms
+going where ours walked.
+

@@ -59,6 +59,12 @@ public:
     void stop() { playing_ = false; }
     // Advances the clock; returns the events that fired.
     std::vector<const asura::CutsceneEvent*> step(float dt);
+    // The original's skip (vtable +0x10): a cutscene with no length, or a
+    // looping one, stops; any other runs on to its end (seeks to length +
+    // 1 and ticks), so the events it had left fire now, and it stops on
+    // the next step.
+    std::vector<const asura::CutsceneEvent*> skip();
+    [[nodiscard]] bool hasCamera() const;
 
     [[nodiscard]] bool playing() const { return playing_; }
     [[nodiscard]] float time() const { return time_; }

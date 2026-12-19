@@ -18,6 +18,7 @@
 #include "formats/asura/Cutscene.hpp"
 #include "formats/asura/Lights.hpp"
 #include "game/CutscenePlayer.hpp"
+#include "game/Campaign.hpp"
 #include "game/RapSheet.hpp"
 #include "game/ViewArms.hpp"
 #include "game/Objectives.hpp"
@@ -1968,7 +1969,21 @@ void testCutscene() {
         CHECK(std::fabs(zp.fov() - 27.5f * rad) < 1e-4f);
         (void)zp.step(1.5f);
         CHECK(std::fabs(zp.fov() - 5 * rad) < 1e-4f);
+        // Skipping a cutscene with a length runs it to its end: the event
+        // it had left fires now, and it stops on the next step.
+        game::CutscenePlayer sp(zs[0]);
+        sp.play();
+        (void)sp.step(1.5f);
+        const auto rest = sp.skip();
+        CHECK(rest.size() == 1 && rest[0]->type == 2 && sp.time() == sp.length());
+        CHECK(sp.step(0.01f).empty() && !sp.playing());
     }
+    // A looping cutscene just stops when skipped.
+    p.play();
+    CHECK(p.hasCamera() && p.skip().empty() && !p.playing());
+    // The story's order (FUN_00565170's table, sp_02end after sp_02).
+    CHECK(game::nextStoryLevel("sp_00") == "sp_01" && game::nextStoryLevel("sp_02") == "sp_02end" && game::nextStoryLevel("sp_02end") == "sp_03");
+    CHECK(game::nextStoryLevel("sp_11") == "epilogue" && game::nextStoryLevel("epilogue").empty() && game::nextStoryLevel("ar_01").empty());
     // CTEV type 9, a beam: from, to, a mode word, then 21 of the pool's
     // parameters (the 22nd keeps its default).
     std::vector<std::uint32_t> beam{9, f(0)};
@@ -2670,6 +2685,30 @@ void testPickupAndPlayerData() {
     CHECK(game::pickupWeapon(1) == game::Weapon::Lawgiver && game::pickupWeapon(4) == game::Weapon::None);
     CHECK(game::pickupWeapon(0x12) == game::Weapon::LasPistol && game::pickupWeapon(0xC) == game::Weapon::StumpGun);
     CHECK(game::weaponFromId(3) == game::Weapon::None && game::weaponFromId(7) == game::Weapon::Lawgiver && game::weaponFromId(11) == game::Weapon::JudgeShotgun);
+    // An item spawner (0x801C, 68 bytes, as SP_00's shotgun one): the item
+    // block from byte 8 (version 1, kind 3, one word), the unidentified
+    // words, then the position.
+    b.clear();
+    w(4244); w(0x801C); w(1); w(3); w(2); w(1); w(7); w(0); w(0); w(1); w(0); w(9); f(1); w(0); f(-33.6f); f(12.1f); f(-0.3f);
+    e = asura::decodeENTI(b);
+    CHECK(b.size() == 68 && e.spawner && e.spawnerKind == 3 && !e.placed && e.position[0] == -33.6f && e.position[1] == 12.1f);
+    CHECK(game::pickupWeapon(e.spawnerKind) == game::Weapon::JudgeShotgun);
+    // The pickup reach (the original's check against 0x61572C): nearer
+    // than 1.25 across the floor, from 0.1 below the feet to 2.5 above.
+    {
+        game::Rules rules;
+        game::Player pl;
+        const game::Vec3 feet{0, 0, 0};
+        auto reach = [&](game::Vec3 at) {
+            std::vector<game::Pickup> one{{at, game::Weapon::Lawgiver, 64, false}};
+            return rules.offer(one, pl, feet) != game::Rules::Offer::Nothing;
+        };
+        CHECK(reach({0.5f, 1.96f, 0.5f}) && reach({1.2f, 0, 0}) && reach({0, -0.05f, 0}));
+        CHECK(!reach({0, 2.5f, 0}) && !reach({1.25f, 0, 0}) && !reach({0, -0.1f, 0}));
+    }
+    // Clip sizes as 0x4EEF60 reads them.
+    CHECK(game::clipSize(game::Weapon::Lawgiver) == 64 && game::clipSize(game::Weapon::LawRod) == 32 && game::clipSize(game::Weapon::StumpGun) == 4 &&
+          game::clipSize(game::Weapon::None) == 0);
     // plrd: health, meter, lives, count, player, flags 0x1F, two weapons,
     // then the flag-4 word (52 bytes, as SP_00's).
     b.clear();

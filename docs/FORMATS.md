@@ -707,6 +707,18 @@ Both fit the report-9 samples exactly (16 emitters x 84 + 4 = 1,348 bytes).
 
 ### Entities and player data (ENTI v0, plrd v3) — `src/formats/asura/Entity.cpp`
 
+**Item spawners (ENTI 0x801C, 68 bytes, 332 records in 24 files).** Built
+by 0x4DA960 (vtable 0x5F0C08) on the placed-object base 0x455740. After the
+id and type word: the item block (0x4520E0: u32 version 0..2, u32 item
+kind, one or two words), then u32 1, a word (a hash in two of SP_00's, a
+leftover in the third), u32 0, u32 0, u32 1, u32 0, a word, f32 1.0, u32 0
+(none identified), and the position (data space) in the last 12 bytes.
+The kinds are the pickups' (ENTI 8): SP_00's three stand by the weapon
+table's markers with kinds 1, 3 and 8, the Lawgiver, shotgun and Law Rod
+the tannoys name. Lists 87 and 90 send message 3 to the shotgun and Law
+Rod spawners as they open those stages of the range; nothing sends one to
+the Lawgiver spawner (engine use: docs/SCRIPTING.md 5b).
+
 ENTI holds one entity per chunk: 10,890 chunks in 40 files, including the
 two save games (report 23).
 
@@ -734,8 +746,7 @@ holds two points, a box (a trigger volume?). 0x8000 and 0x8006 appear once
 in each save game and in no level: probably the live player and the game
 state (report 24: no player position in them). 0x8005 (64..236 bytes) names
 AI spawn groups ("Hoods_subway", "Zombies", ...) with a box. 0x801C (68
-bytes, in deathmatch and arcade levels) ends with a position; the word
-before 30.0 looks like a yaw in degrees.
+bytes) is the item spawner: see *Item spawners* below.
 
 Every placed object ends in the same 40-byte tail, which opens with a
 32-bit **model hash**: the hash a rigid mesh (RSCF type 0 id 2) starts with,

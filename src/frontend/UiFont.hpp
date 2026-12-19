@@ -88,11 +88,17 @@ public:
     // Width of the widest line of `utf8`, in pixels.
     [[nodiscard]] float measure(std::string_view utf8, float scale, unsigned flags = 0) const;
     // The height draw() would return, drawing nothing.
-    [[nodiscard]] float height(std::string_view utf8, float scale, unsigned flags = 0, float wrapWidth = 0) const;
+    [[nodiscard]] float height(std::string_view utf8, float scale, unsigned flags = 0, float wrapWidth = 0, float lineStep = 1.0f) const;
     // Draws at pixel position (x, y), aligned by `flags`. `wrapWidth` > 0
-    // with kTextWrap breaks lines at spaces. Returns the height drawn.
+    // with kTextWrap breaks lines at spaces. Each line after the first
+    // starts `lineStep` line heights below the one before (the original's
+    // FUN_00418930 takes this as a parameter: 0.8 for the HUD text queues,
+    // 1 elsewhere). A line wholly above `clipTop` is not drawn (the
+    // original draws only the lines that reach into its text rectangle).
+    // Returns the height laid out: one line height plus a step for each
+    // further line.
     float draw(SDL_Renderer* r, std::string_view utf8, float x, float y, float scale, SDL_FColor colour,
-               unsigned flags = 0, float wrapWidth = 0) const;
+               unsigned flags = 0, float wrapWidth = 0, float lineStep = 1.0f, float clipTop = -1e30f) const;
 
 private:
     [[nodiscard]] const asura::Glyph* glyph(char32_t c, unsigned flags) const;

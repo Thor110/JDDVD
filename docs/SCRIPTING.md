@@ -688,6 +688,28 @@ every 0x8011 read both ways. 0x8014 and 0x803D are not acted on yet.
   collision (engine/NpcOrders.cpp; inferred). The report dumps 0x5EF59C and
   0x5EF58C for the death's own code.
 
+### Item spawners (ENTI 0x801C)
+
+Each puts its item (a gun, by the pickups' kind table) at its position.
+Inferred from SP_00, where only the shotgun and Law Rod spawners receive
+message 3 (lists 87 and 90, which also play the stage's tannoy line, open
+its range gate and show its marker) while the Lawgiver spawner receives
+nothing: a spawner that some stored list sends 3 waits for it, any other
+places its item when the level starts; 3 makes a waiting item appear. The
+engine draws the item by the multi-part model in the gun's own file that
+is not the first-person one, else as a box (ours). Respawning after the
+item is taken (the 30.0 the constructor sets, likely seconds, used in the
+deathmatch levels) is not done.
+
+The point is above the table (SP_00's Lawgiver 0.8 above the marker on the
+table top), and the user's play-test of the original shows the gun lying on
+it: ours drops each spawned item onto the first surface below its point,
+within 3 m, once the level's collision is built, and moves its model so its
+lowest point rests there (`restSpawnedItems`). Taking it uses the original's
+reach (the 0x802C handler and its player twin): nearer than 1.25 (0x61572C)
+across the floor, and no more than 0.1 below the feet (0x5EFF0C) or 2.5
+(2 x 1.25) above them.
+
 ## 7a. Tannoys (ENTI 0x8016), Control's voice
 
 The 0x8016 entity (constructor 0x4B8370, reader 0x4B86B0, handler

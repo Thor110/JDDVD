@@ -21,6 +21,7 @@
 #include <cmath>
 #include <format>
 #include <numbers>
+#include <string>
 
 namespace jddvd {
 
@@ -111,6 +112,10 @@ const AssetBrowser::PropMesh* AssetBrowser::propMesh(std::uint32_t hash) {
 void AssetBrowser::spawnProps(bool solid) {
     std::size_t placed = 0;
     for (const auto& e : entities_) {
+        if (!solid && e.spawner) {
+            spawnItemSpawner(e);
+            continue;
+        }
         if (!e.placed || e.modelHash == 0 || e.type == kCharacterEntity) continue;
         if ((e.type == kPropEntity) != solid) continue;
         // A pickup (ENTI 8): a gun on the floor, drawn by its model (a
@@ -125,9 +130,8 @@ void AssetBrowser::spawnProps(bool solid) {
             game::Pickup pk;
             pk.position = e.position;
             pk.weapon = weapon;
-            // Its rounds; without them the gun's clip (ours: the magazine
-            // size until the clip sizes, 0x4EEF60, are read).
-            pk.ammo = e.pickupRounds >= 0 ? e.pickupRounds : rules_.tuning.magazineSize;
+            // Its rounds; without them the gun's clip (0x4EEF60).
+            pk.ammo = e.pickupRounds >= 0 ? e.pickupRounds : game::clipSize(weapon);
             pk.entityId = modelled ? e.id : 0;
             pickups_.push_back(pk);
             log::info("pickup {}: {} with {} rounds (kind {}, version {}){}", e.id, game::weaponName(weapon), pk.ammo, e.pickupKind, e.pickupVersion,
@@ -284,13 +288,99 @@ void AssetBrowser::spawnProps(bool solid) {
         }
         movers_.push_back(std::move(d));
     }
-    if (!solid) updatePlacedAnims(0); // posed before the first step
+    if (!solid) {
+        syncPickupModels(); // spawners that wait for their message are hidden
+        updatePlacedAnims(0); // posed before the first step
+    }
     if (solid) propsSolid_ = placed;
     else
         propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model ({} movers){}", propsSolid_,
                                 propsMissing_ ? std::format(", {} props without a mesh", propsMissing_) : std::string(), movers_.size(), moverById_.size(),
                                 worldSpaceMeshes_ ? std::format(", {} meshes in level space", worldSpaceMeshes_) : std::string());
     if (!solid) log::info("{}", propInfo_);
+}
+
+// Item spawners (ENTI 0x801C; formats/asura/Entity.hpp): the item of its
+// kind (a gun, as pickupWeapon maps the kinds) appears at its position.
+// Inferred from SP_00: its Lawgiver spawner gets no message and its
+// shotgun and Law Rod spawners get message 3 from the lists that start
+// those stages of the weapon training (87 and 90, with their tannoy lines
+// and range gates), so a spawner that some list sends 3 waits for it and
+// any other places its item as the level starts. Ours: the item is drawn
+// by the multi-part model in the gun's own file that is not its
+// first-person model, else as a box; respawning (the 30.0 its constructor
+// sets, likely seconds, for the deathmatch levels) is not done.
+void AssetBrowser::spawnItemSpawner(const asura::Entity& e) {
+    const auto weapon = game::pickupWeapon(e.spawnerKind);
+    if (weapon == game::Weapon::None) {
+        log::info("item spawner {}: item kind {} is not a gun (its effect is not traced)", e.id, e.spawnerKind);
+        return;
+    }
+    bool modelled = false;
+    std::string model;
+    if (const auto* info = game::weaponInfo(weapon)) {
+        const auto file = fs::toLower(std::string(info->file));
+        for (const auto& r : index_.entries()) {
+            if (r.type != 0 || r.id != asura::kMeshIdMulti || lowerStem(r.container) != file) continue;
+            if (fs::toLower(r.name).starts_with("hud")) continue;
+            asura::Entity shown = e;
+            shown.modelHier = asura::textHash(r.name);
+            shown.modelAnim = 0;
+            shown.rotation = {0, 0, 0, 1};
+            modelled = spawnPlacedAnim(shown);
+            model = r.name;
+            break;
+        }
+    }
+    const bool waits = scriptEnables_.contains(e.id);
+    game::Pickup pk;
+    pk.position = e.position;
+    pk.weapon = weapon;
+    pk.ammo = game::clipSize(weapon);
+    pk.taken = waits;
+    pk.entityId = modelled ? e.id : 0;
+    pk.spawnerId = e.id;
+    pickups_.push_back(pk);
+    log::info("item spawner {}: {} ({} rounds){}, {}", e.id, game::weaponName(weapon), pk.ammo, waits ? ", waits for message 3" : ", placed now",
+              modelled ? "drawn by '" + model + "'" : std::string("drawn as a box (ours: no world model found)"));
+}
+
+// Ours (inferred from the play-test: the original's gun lies on the table,
+// the spawner's point is 0.8 above it): once the collision is built, each
+// spawned item rests on the first surface below its point, within 3 m,
+// its model moved so that its lowest point is there.
+void AssetBrowser::restSpawnedItems() {
+    for (auto& pk : pickups_) {
+        if (!pk.spawnerId) continue;
+        float hit = 0;
+        game::Vec3 n{};
+        const game::Vec3 from{pk.position[0], pk.position[1] + 0.05f, pk.position[2]};
+        if (!walkWorld_.raycast(from, {0, -1, 0}, 3.0f, hit, n)) continue;
+        pk.position[1] = from[1] - hit;
+        log::info("item spawner {}: rests {:.2f} lower, at y {:.2f}", pk.spawnerId, hit - 0.05f, pk.position[1]);
+        if (auto it = placedAnimById_.find(pk.spawnerId); pk.entityId && it != placedAnimById_.end()) {
+            auto& a = placedAnims_[it->second];
+            a.restOnY = pk.position[1];
+            a.rest = true;
+            a.dirty = true;
+        }
+    }
+}
+
+// Message 3 to an item spawner: its item appears, unless it is there
+// already (inferred, see spawnItemSpawner).
+bool AssetBrowser::spawnerMessage(std::uint32_t id, std::uint16_t type) {
+    bool found = false;
+    for (auto& p : pickups_) {
+        if (p.spawnerId != id) continue;
+        found = true;
+        if (type == 3 && p.taken) {
+            p.taken = false;
+            log::info("item spawner {}: {} appears", id, game::weaponName(p.weapon));
+        }
+    }
+    if (found) syncPickupModels();
+    return found;
 }
 
 // Glass panes (ENTI type 6, formats/asura/Entity.hpp): a quad from the
@@ -969,6 +1059,10 @@ void AssetBrowser::updateActorGeometry() {
                 if (set.arrested >= 0 && set.arrestLoop >= 0 && t >= clipLength(set.arrested)) { want = set.arrestLoop; once = false; }
             }
         }
+        // Following the player: the run clip (the user's play-test of the
+        // original: Bellis runs after Dredd, arms going; which clip the
+        // original's follow order picks is not traced).
+        else if (d.speed > 0.3f && a.following && set.run >= 0) want = set.run;
         else if (d.speed > 0.3f && set.walk >= 0) want = set.walk;
         // While it says a line: its talk clip (ours: the original's choice
         // of clip for a speaking character is not traced).
@@ -1203,8 +1297,7 @@ void AssetBrowser::loadPlayerData(const std::filesystem::path& container) {
 
 // The player as 0x4ABD80 makes it from the level's plrd (defaults
 // 0x4ABA90: a Lawgiver with {4, 64, 5}). A slot gets its gun, the clip's
-// rounds and clip size x spare clips besides (ours: the clip size is the
-// magazine size until 0x4EEF60's table is read).
+// rounds and clip size (0x4EEF60) x spare clips besides.
 game::Player AssetBrowser::startingPlayer() const {
     game::Player p;
     std::vector<asura::PlayerData::Slot> weapons{{4, 64, 5}, {3, 0, 0}};
@@ -1215,8 +1308,7 @@ game::Player AssetBrowser::startingPlayer() const {
     for (std::size_t i = 0; i < weapons.size() && i < p.slots.size(); ++i) {
         const auto w = game::weaponFromId(weapons[i].weapon);
         if (w == game::Weapon::None) continue;
-        p.slots[i] = {w, std::min(static_cast<int>(weapons[i].rounds), game::Player::kMagazine),
-                      static_cast<int>(weapons[i].clips) * game::Player::kMagazine};
+        p.slots[i] = {w, std::min(static_cast<int>(weapons[i].rounds), game::clipSize(w)), static_cast<int>(weapons[i].clips) * game::clipSize(w)};
     }
     p.select(0);
     return p;
@@ -1224,7 +1316,7 @@ game::Player AssetBrowser::startingPlayer() const {
 
 void AssetBrowser::syncPickupModels() {
     for (auto& a : placedAnims_) {
-        if (a.type != asura::kPickupEntity) continue;
+        if (a.type != asura::kPickupEntity && a.type != asura::kSpawnerEntity) continue;
         bool shown = false;
         for (const auto& p : pickups_) shown = shown || (p.entityId == a.id && !p.taken);
         if (shown == !a.hidden) continue;
@@ -1241,7 +1333,7 @@ void AssetBrowser::respawnPlayer() {
     // Message 0x8030 (0x4AC8B0): every gun goes, and in story play the
     // player is given a Lawgiver (slot 0).
     gamePlayer_ = {};
-    gamePlayer_.slots[0] = {game::Weapon::Lawgiver, game::Player::kMagazine, 0};
+    gamePlayer_.slots[0] = {game::Weapon::Lawgiver, game::clipSize(game::Weapon::Lawgiver), 0};
     gamePlayer_.select(0);
     gameMessage_.clear();
     gameMessageTime_ = 0;
@@ -1363,7 +1455,7 @@ void AssetBrowser::stepGame(float dt) {
                                                : (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
     game::Events ev;
     const bool wasDead = gamePlayer_.dead();
-    if (fire && !wasDead) {
+    if (fire && !wasDead && !cutsceneView_) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
         const int before = gamePlayer_.ammo;
         const float cooldown = gamePlayer_.fireCooldown;
@@ -1400,7 +1492,8 @@ void AssetBrowser::stepGame(float dt) {
     useTimer_ -= dt;
     if (useTimer_ <= 0) {
         useTimer_ = 0.1f;
-        usePrompt_ = gamePlayer_.dead() ? 0 : useKind(useRay());
+        useHit_ = gamePlayer_.dead() || cutsceneView_ ? UseHit{} : useRay();
+        usePrompt_ = useKind(useHit_);
     }
     // The game's own prompts (string table 0x26A and 0x360).
     gamePrompt_.clear();
@@ -1436,6 +1529,12 @@ void AssetBrowser::stepGame(float dt) {
     objectives_.start();
     script_.step(dt);
     objectives_.step();
+    // A complete level: the next one after 3 s (ours: the original's
+    // results page between them is not done).
+    if (missionState_ == 1) {
+        levelEndTimer_ += dt;
+        if (levelEndTimer_ >= 3.0f) finishLevel("objectives complete");
+    }
     stepCutscenes(dt);
     stepParticles(dt);
     updatePlacedAnims(dt);
@@ -1453,6 +1552,12 @@ void AssetBrowser::drawGameHud(float w, float h) {
         for (auto& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         return s;
     };
+    // While a camera cutscene plays: its letterbox, no HUD (the original
+    // draws the HUD only while 0x6214D0 is clear).
+    if (cutsceneView_) {
+        drawLetterbox(w, h);
+        return;
+    }
     const float cx = w / 2, cy = h / 2;
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     if (gamePlayer_.hurtFlash > 0 || gamePlayer_.dead()) {
@@ -1478,7 +1583,7 @@ void AssetBrowser::drawGameHud(float w, float h) {
         auto hudId = [](game::Weapon wpn) { return static_cast<int>(game::hudWeaponId(wpn)); };
         s.weaponId = hudId(gamePlayer_.weapon);
         s.clip = gamePlayer_.ammo;
-        s.clipSize = game::Player::kMagazine;
+        s.clipSize = game::clipSize(gamePlayer_.weapon);
         s.reserve = gamePlayer_.reserve;
         s.reloading = gamePlayer_.reloadTimer > 0;
         for (std::size_t i = 0; i < 2; ++i) {
@@ -1489,6 +1594,7 @@ void AssetBrowser::drawGameHud(float w, float h) {
         s.prompt = gamePrompt_;
         s.law = lawMeter_;
         hudMarkers(s);
+        hudUseBox(s);
         hud_.draw(renderer_, w, h, s, hudDt);
         drawRapSheet(w, h, hudDt);
         if (const auto snd = hud_.takeSound()) playHudSound(snd);

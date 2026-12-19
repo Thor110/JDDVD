@@ -57,6 +57,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace jddvd {
@@ -371,6 +372,8 @@ private:
         bool dirty = true;
         bool hidden = false;                       // a pickup that was taken
         bool sizeLogged = false;
+        bool rest = false;     // on its first pose, move so its lowest point is at restOnY
+        float restOnY = 0;
         bool button = false;
         std::uint32_t buttonFlags = 0, buttonSound = 0;
         std::uint16_t buttonList = 0xFFFF, buttonListOff = 0xFFFF;
@@ -430,6 +433,16 @@ private:
     void stepCutscenes(float dt);
     void updateCutsceneGeometry();
     bool cutsceneCamera();
+    // In a level: a playing cutscene with a camera takes the view and the
+    // player's controls (docs/CUTSCENES.md 7.1-7.2).
+    [[nodiscard]] bool cutsceneViewActive() const;
+    void cutsceneEvents(std::size_t scene, const std::vector<const asura::CutsceneEvent*>& events);
+    bool skipCutscenes();
+    void drawLetterbox(float w, float h) const;
+    bool cutsceneView_ = false, cutsceneLetterbox_ = false;
+    float viewYawBeforeCutscene_ = 0, viewPitchBeforeCutscene_ = 0;
+    std::unique_ptr<MusicPlayer> cutsceneSpeech_; // the cutscene's speech track (a Bink stream, as music)
+    std::size_t cutsceneSpeechScene_ = static_cast<std::size_t>(-1);
     int cutsceneClip(ActorMesh& mesh, const std::string& anim);
     // A multi-part model (mesh id 5) by name, with the skeleton named after
     // it in the same file; null when there is none.
@@ -488,6 +501,8 @@ private:
     asura::NavGraph navGraph_; // the level's NAV1
     int usePrompt_ = 0;      // the prompt index (0x5F10E4 table), 0 = none
     float useTimer_ = 0;     // the ray runs every 0.1 s
+    UseHit useHit_;          // what the last ray met (its box gets the HUD's corners)
+    void hudUseBox(HudState& s) const;
     void moverEvent(const MoverDraw& d, std::uint16_t event);
     void actorMessage(std::uint32_t id, const asura::StoredMessage& m);
     // NPC orders (engine/NpcOrders.cpp): the AI blocks of the level's
@@ -502,7 +517,7 @@ private:
     // One step towards `to`; false when a wall or a missing floor stops it.
     // With `drop`, a ledge is no stop: the character steps off onto the
     // floor below (within 8 units).
-    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop = false, const char** why = nullptr);
+    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop = false, const char** why = nullptr, float speed = 0);
     bool floorUnder(const game::Vec3& feet, float above, float below, float& y) const;
     // A follower's next point towards the player along the NAV1 graph.
     game::Vec3 followTarget(game::Actor& a, bool& drop);
@@ -547,6 +562,12 @@ private:
     std::unordered_map<std::uint32_t, std::size_t> markerById_;
     float lawMeter_ = 50;    // player +0xF8 (inferred), what objective rewards add to
     int missionState_ = 0;   // 1 complete, -1 failed (DAT_0066C3D8)
+    // The story's next level once this one is done (game/Campaign): set on
+    // the frame play decides it, loaded by updateFlyCamera after its steps.
+    float levelEndTimer_ = 0;
+    std::string pendingLevel_;
+    [[nodiscard]] std::string currentLevelStem() const;
+    void finishLevel(std::string_view why);
     std::array<float, 5> hudProj_{1, 0, 0, 1, 1}; // focal, centre x, centre y, screen w, h (pixels)
     void resetObjectives();
     void loadObjectives(const std::filesystem::path& container);
@@ -597,6 +618,10 @@ private:
     std::unordered_map<std::string, std::vector<const asura::ResourceEntry*>> skinnedByContainer_, texturesByContainer_;
     std::vector<game::Actor> actors_;
     std::vector<game::Pickup> pickups_;
+    void spawnItemSpawner(const asura::Entity& e);
+    void restSpawnedItems();
+    bool spawnerMessage(std::uint32_t id, std::uint16_t type);
+    std::unordered_set<std::uint32_t> scriptEnables_; // targets some stored list sends message 3
     std::vector<bool> actorDropped_; // whether an actor's gun has been dropped
     std::vector<ActorDraw> actorDraws_;
     std::size_t levelTriangles_ = 0;

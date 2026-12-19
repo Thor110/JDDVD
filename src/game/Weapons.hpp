@@ -85,6 +85,27 @@ inline constexpr std::array<std::string_view, 6> kLawgiverAmmo{"Standard", "Rico
     return Weapon::None;
 }
 
+// A gun's clip, as 0x4EEF60 reads it from each weapon's data (the words at
+// 0x5F2984 for the Lawgiver's ids 4..9, 0x5F2200 the pistol, 0x5F1D80 the
+// shotgun, 0x5F2104 the Law Rod's 12 and 13, 0x5F23B8 the Spit Gun, 0x5F2000
+// the Las Rifle, 0x5F2498 the Stump Gun, 0x5F1CA0 the grenade launcher,
+// 0x5F22E8 id 20, 0x5F1F18 the Las Pistol; read by the report tool).
+[[nodiscard]] constexpr int clipSize(Weapon w) {
+    switch (w) {
+    case Weapon::Lawgiver: return 64;
+    case Weapon::PerpPistol: return 12;
+    case Weapon::JudgeShotgun: return 12;
+    case Weapon::LawRod: return 32;
+    case Weapon::SpitGun: return 99;
+    case Weapon::LasRifle: return 50;
+    case Weapon::StumpGun: return 4;
+    case Weapon::GrenadeLauncher: return 1;
+    case Weapon::LasPistol: return 12;
+    case Weapon::None: return 0;
+    }
+    return 0;
+}
+
 // The gun a pickup's item kind gives (ENTI 8; the switch in 0x4B6320):
 // 1 the Lawgiver, 2 the pistol, 3 the Judge shotgun, 5 the grenade
 // launcher, 6 the Spit Gun, 7 the Las Rifle, 8 the Law Rod, 12 the Stump

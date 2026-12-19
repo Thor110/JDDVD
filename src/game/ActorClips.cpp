@@ -89,6 +89,8 @@ ActorClips findActorClips(const ClipLibrary& lib, const std::string& file, std::
         if (standRow < 0) standRow = 0;
         set.stand = clipFor(standRow);
         set.walk = clipFor(rowEnding("_walk"));
+        set.run = clipFor(rowEnding("_run"));
+        if (set.run < 0) set.run = clipFor(rowEnding("_jog"));
         set.death = clipFor(rowEnding("_death"));
         if (set.death < 0) set.death = clipFor(rowEnding("_crumple"));
         if (set.death < 0) set.death = clipFor(rowEnding("_die")); // Serving_Bot_Die
@@ -132,6 +134,7 @@ ActorClips findActorClips(const ClipLibrary& lib, const std::string& file, std::
     };
     out.unarmed.stand = find({"_stand", "idle", "fidget"}, {"hud", "crouch"});
     out.unarmed.walk = find({"_walk", "run"}, {"hud", "crouch", "back"});
+    out.unarmed.run = find({"_run", "_jog"}, {"hud", "crouch", "back"});
     out.unarmed.death = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
     out.unarmed.surrender = find({"surrender_fidget", "surrendered", "surrender"}, {"hud", "scared"});
     out.unarmed.arrested = find({"_arrested"}, {"hud"});

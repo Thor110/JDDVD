@@ -311,8 +311,15 @@ Rules::Offer Rules::offer(const std::vector<Pickup>& pickups, const Player& play
     float bestD = tuning.pickupRange;
     for (std::size_t i = 0; i < pickups.size(); ++i) {
         if (pickups[i].taken || pickups[i].weapon == Weapon::None) continue;
-        const float d = distance(pickups[i].position, feet);
-        if (d <= bestD) { bestD = d; best = i; }
+        // The original (the 0x802C handler and its player twin): the item
+        // must be no more than 0.1 below the feet and less than 2.5 above
+        // them (2 x 1.25 [0x61572C, 0x5E4964], 0x5EFF0C), and nearer than
+        // 1.25 across the floor; the height does not count.
+        const float up = pickups[i].position[1] - feet[1];
+        if (up <= -0.1f || up >= tuning.pickupRange * 2.0f) continue;
+        const float dx = pickups[i].position[0] - feet[0], dz = pickups[i].position[2] - feet[2];
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d < bestD) { bestD = d; best = i; }
     }
     if (best == pickups.size()) return Offer::Nothing;
     if (which) *which = best;
@@ -339,7 +346,7 @@ Rules::Offer Rules::collect(std::vector<Pickup>& pickups, Player& player, const 
         while (player.slots[static_cast<std::size_t>(slot)].weapon != Weapon::None) ++slot;
         auto& s = player.slots[static_cast<std::size_t>(slot)];
         s.weapon = p.weapon;
-        s.ammo = std::min(p.ammo, tuning.magazineSize);
+        s.ammo = std::min(p.ammo, clipSize(p.weapon));
         s.reserve = p.ammo - s.ammo;
         p.taken = true;
         player.current = slot;
@@ -347,7 +354,7 @@ Rules::Offer Rules::collect(std::vector<Pickup>& pickups, Player& player, const 
         auto& s = player.slots[static_cast<std::size_t>(player.current)];
         const Pickup dropped{p.position, s.weapon, s.ammo + s.reserve, false};
         s.weapon = p.weapon;
-        s.ammo = std::min(p.ammo, tuning.magazineSize);
+        s.ammo = std::min(p.ammo, clipSize(p.weapon));
         s.reserve = p.ammo - s.ammo;
         p = dropped;
     }
@@ -361,7 +368,7 @@ void Player::select(int slot) {
     weapon = s.weapon;
     ammo = s.ammo;
     reserve = s.reserve;
-    magazine = weapon == Weapon::None ? 0 : kMagazine;
+    magazine = clipSize(weapon);
 }
 
 void Player::store() {

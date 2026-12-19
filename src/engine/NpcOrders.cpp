@@ -72,6 +72,10 @@ void AssetBrowser::startingOrders(game::Actor& a) {
 
 namespace {
 constexpr float kFollowDistance = 3.0f;
+// Ours: a follower runs (see the run clip in LevelPlay) at the player's
+// sideways and backwards speed, 4 (0x5EFF24); the original's figure for
+// a running character is not traced.
+constexpr float kFollowRunSpeed = 4.0f;
 } // namespace
 
 void AssetBrowser::stepOrders(float dt) {
@@ -93,6 +97,7 @@ void AssetBrowser::stepOrders(float dt) {
             if (a.fallSpeed > 40.0f) { a.falling = false; a.fallSpeed = 0; } // nothing below: stop rather than fall for ever
         }
         auto* o = game::currentOrder(a);
+        a.following = o && o->type == asura::kFollowOrder && o->following;
         if (o && a.alive() && !o->route.empty()) {
             a.sayTime = 0;
             walkRoute(a, *o, dt);
@@ -114,7 +119,7 @@ void AssetBrowser::stepOrders(float dt) {
                     const auto to = followTarget(a, drop);
                     // For the log: where a follower is held up, every 2 s.
                     const char* why = "";
-                    o->time = stepTowards(a, to, dt, drop, &why) ? 0.0f : o->time + dt;
+                    o->time = stepTowards(a, to, dt, drop, &why, kFollowRunSpeed) ? 0.0f : o->time + dt;
                     if (o->time >= 2.0f) {
                         o->time = 0;
                         const auto at = world::fromData(a.position), goal = world::fromData(to);
@@ -248,7 +253,7 @@ bool AssetBrowser::floorUnder(const game::Vec3& feet, float above, float below, 
 // One walking step towards `to` (ours: the original's NPC movement is not
 // in the export). A wall met head on is slid along; a ledge stops the
 // character unless its way leads down (`drop`), when it steps off and falls.
-bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop, const char** why) {
+bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop, const char** why, float speed) {
     const float dx = to[0] - a.position[0], dz = to[2] - a.position[2];
     const float d = std::sqrt(dx * dx + dz * dz);
     if (d < 0.05f) {
@@ -256,7 +261,7 @@ bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt, b
         return false;
     }
     a.yaw = std::atan2(dx, dz);
-    const float stepLen = std::min(d, rules_.tuning.walkSpeed * dt);
+    const float stepLen = std::min(d, (speed > 0 ? speed : rules_.tuning.walkSpeed) * dt);
     game::Vec3 fwd{dx / d, 0, dz / d};
     if (walkWorld_.triangleCount() > 0) {
         float hit = 0;

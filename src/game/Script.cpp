@@ -161,12 +161,14 @@ void CounterEntity::onTrigger(Script& s) {
 bool VolumeEntity::condition1(Script& s, float) {
     if (inside_ || !s.volumeTest || !s.volumeTest(record_)) return false;
     inside_ = true;
+    if (s.traceVolume) s.traceVolume(id(), true);
     return true;
 }
 
 bool VolumeEntity::condition2(Script& s, float) {
     if (!inside_ || (s.volumeTest && s.volumeTest(record_))) return false;
     inside_ = false;
+    if (s.traceVolume) s.traceVolume(id(), false);
     return true;
 }
 

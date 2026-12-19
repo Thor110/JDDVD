@@ -2,6 +2,8 @@
 // 0x800B) and the objectives list on the Scores key (Tab). What is the
 // original's and what is ours: game/Objectives.hpp, docs/OBJECTIVES.md.
 #include "engine/AssetBrowser.hpp"
+#include "game/Campaign.hpp"
+#include "core/FileSystem.hpp"
 #include "core/Log.hpp"
 #include "frontend/UiFont.hpp"
 #include "game/WorldSpace.hpp"
@@ -16,6 +18,22 @@ void AssetBrowser::resetObjectives() {
     objectives_.clear();
     lawMeter_ = 50;
     missionState_ = 0;
+    levelEndTimer_ = 0;
+    pendingLevel_.clear();
+}
+
+std::string AssetBrowser::currentLevelStem() const {
+    return fs::toLower(walkContainer_.stem().string());
+}
+
+// Ours (the results page and the original's move to the next level are not
+// traced): the story goes on to its next level (game/Campaign).
+void AssetBrowser::finishLevel(std::string_view why) {
+    if (!pendingLevel_.empty()) return;
+    const auto stem = currentLevelStem();
+    const auto next = game::nextStoryLevel(stem);
+    log::info("level {} finished ({}): {}", stem, why, next.empty() ? std::string("no next level in the story") : "next " + next);
+    if (!next.empty()) pendingLevel_ = next;
 }
 
 // The level's objs chunk (one per level, owner 1000).
@@ -32,7 +50,7 @@ void AssetBrowser::loadObjectives(const std::filesystem::path& container) {
     };
     fx.levelComplete = [this] {
         if (missionState_ == 0) missionState_ = 1;
-        log::info("objectives: the level is complete (the results page is not done yet)");
+        log::info("objectives: the level is complete (the results page is not done yet; the next level loads after 3 s, ours)");
     };
     fx.missionFailed = [this] {
         if (missionState_ != 1) missionState_ = -1;
@@ -135,6 +153,53 @@ void AssetBrowser::hudMarkers(HudState& s) const {
     for (const auto* n : objectives_.listed())
         if (n->markerId != asura::kNoEntity && n->state == n->markerState)
             if (const auto p = entityPosition(n->markerId)) add(*p, hud_.colour);
+}
+
+// The use target's box for the HUD's corners (FUN_004E3000, called for a
+// target in line of sight): the box's eight corners projected, their least
+// and greatest screen x and y; nothing while any corner is behind the eye
+// (the original skips a target whose centre is behind). Boxes are ours
+// where the original's are not traced: a door's moved box, a button's posed
+// box, a character's collision radius up to its height.
+void AssetBrowser::hudUseBox(HudState& s) const {
+    if (usePrompt_ == 0 || useHit_.kind == UseHit::Kind::Nothing) return;
+    std::array<float, 3> lo{}, hi{};
+    if (useHit_.kind == UseHit::Kind::Mover && useHit_.index < movers_.size()) {
+        const auto& d = movers_[useHit_.index];
+        for (std::size_t i = 0; i < 3; ++i) {
+            lo[i] = d.lo[i] + d.path[i] * d.open;
+            hi[i] = d.hi[i] + d.path[i] * d.open;
+        }
+    } else if (useHit_.kind == UseHit::Kind::Object && useHit_.index < placedAnims_.size()) {
+        lo = placedAnims_[useHit_.index].lo;
+        hi = placedAnims_[useHit_.index].hi;
+    } else if (useHit_.kind == UseHit::Kind::Actor && useHit_.index < actors_.size()) {
+        const auto& a = actors_[useHit_.index];
+        lo = {a.position[0] - a.radius, a.position[1], a.position[2] - a.radius};
+        hi = {a.position[0] + a.radius, a.position[1] + a.height, a.position[2] + a.radius};
+    } else {
+        return;
+    }
+    if (lo[0] > hi[0]) return;
+    const float cyaw = std::cos(camYaw_), syaw = std::sin(camYaw_), cp = std::cos(camPitch_), sp = std::sin(camPitch_);
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    for (int c = 0; c < 8; ++c) {
+        const float x = ((c & 1) ? hi[0] : lo[0]) - camPos_[0], y = ((c & 2) ? hi[1] : lo[1]) - camPos_[1], z = ((c & 4) ? hi[2] : lo[2]) - camPos_[2];
+        const float rx = x * cyaw - z * syaw, rz = x * syaw + z * cyaw;
+        const float ry = y * cp - rz * sp, rz2 = y * sp + rz * cp;
+        if (rz2 <= 0.05f) return;
+        const float sx = (hudProj_[1] + rx / rz2 * hudProj_[0]) / std::max(1.0f, hudProj_[3]);
+        const float sy = (hudProj_[2] - ry / rz2 * hudProj_[0]) / std::max(1.0f, hudProj_[4]);
+        x0 = std::min(x0, sx);
+        x1 = std::max(x1, sx);
+        y0 = std::min(y0, sy);
+        y1 = std::max(y1, sy);
+    }
+    s.useBox = true;
+    s.useX0 = x0;
+    s.useY0 = y0;
+    s.useX1 = x1;
+    s.useY1 = y1;
 }
 
 // The objectives page (0x1D, opened by the Scores key, Tab), as its draw

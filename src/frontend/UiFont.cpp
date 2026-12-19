@@ -206,18 +206,18 @@ float UiFont::measure(std::string_view utf8, float scale, unsigned flags) const 
     return w;
 }
 
-float UiFont::height(std::string_view utf8, float scale, unsigned flags, float wrapWidth) const {
+float UiFont::height(std::string_view utf8, float scale, unsigned flags, float wrapWidth, float lineStep) const {
     const auto lines = layoutLines(decodeUtf8(utf8), (flags & kTextWrap) ? wrapWidth : 0,
                                    [&](const std::u32string& s) { return lineWidth(s, scale, flags); });
-    return lineHeight(scale) * static_cast<float>(lines.size());
+    return lineHeight(scale) * (1.0f + lineStep * static_cast<float>(lines.size() - 1));
 }
 
 float UiFont::draw(SDL_Renderer* r, std::string_view utf8, float x, float y, float scale, SDL_FColor colour,
-                   unsigned flags, float wrapWidth) const {
+                   unsigned flags, float wrapWidth, float lineStep, float clipTop) const {
     const float lh = lineHeight(scale);
     const auto lines = layoutLines(decodeUtf8(utf8), (flags & kTextWrap) ? wrapWidth : 0,
                                    [&](const std::u32string& s) { return lineWidth(s, scale, flags); });
-    const float total = lh * static_cast<float>(lines.size());
+    const float total = lh * (1.0f + lineStep * static_cast<float>(lines.size() - 1));
     if (flags & kTextBottom) y -= total;
     else if (flags & kTextVCentre) y -= total * 0.5f;
     if (!texture_ || font_.textureWidth == 0 || font_.textureHeight == 0) return total;
@@ -226,6 +226,10 @@ float UiFont::draw(SDL_Renderer* r, std::string_view utf8, float x, float y, flo
     std::vector<int> idx;
     const float tw = static_cast<float>(font_.textureWidth), th = static_cast<float>(font_.textureHeight);
     for (const auto& line : lines) {
+        if (y + lh < clipTop) {
+            y += lh * lineStep;
+            continue;
+        }
         float pen = x;
         const float w = lineWidth(line, scale, flags);
         if (flags & kTextCentre) pen -= w * 0.5f;
@@ -243,7 +247,7 @@ float UiFont::draw(SDL_Renderer* r, std::string_view utf8, float x, float y, flo
             for (int k : {0, 1, 2, 0, 2, 3}) idx.push_back(base + k);
             pen += gw;
         }
-        y += lh;
+        y += lh * lineStep;
     }
     if (!verts.empty())
         SDL_RenderGeometry(r, texture_, verts.data(), static_cast<int>(verts.size()), idx.data(), static_cast<int>(idx.size()));

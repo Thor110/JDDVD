@@ -73,6 +73,7 @@ struct Actor {
     // where they are.
     std::uint32_t speech = 0;
     float sayTime = 0;
+    bool following = false; // on a follow order and moving after the player (picks the run clip)
     float lookYaw = 0;
     // The order stack (the AI's list at +0x4AC, docs/SCRIPTING.md 6a): the
     // back is on top, the order the NPC carries out. The level's AI block
@@ -151,7 +152,6 @@ struct Player {
     [[nodiscard]] bool dead() const { return health <= 0; }
     // Whether the next press of fire is a punch: no gun, or no rounds left.
     [[nodiscard]] bool punching() const { return weapon == Weapon::None || (ammo <= 0 && reserve <= 0); }
-    static constexpr int kMagazine = 25; // ours: every gun's magazine for now
     // Puts the slot in hand into weapon/ammo/reserve, and back; switchTo
     // does both (the Weapon 1 and Weapon 2 keys).
     void select(int slot);
@@ -168,6 +168,7 @@ struct Pickup {
     int ammo = 0;
     bool taken = false;
     std::uint32_t entityId = 0;
+    std::uint32_t spawnerId = 0; // the item spawner (ENTI 0x801C) that made it
 };
 
 struct Tuning {
@@ -186,7 +187,6 @@ struct Tuning {
     // export does not hold.
     float meleeDamage = 10, meleeRange = 1.75f, meleeInterval = 1.0f;
     float punchDamage = 15, punchRange = 2.5f, punchInterval = 0.5f; // the player's fists
-    int magazineSize = Player::kMagazine;
     int dropAmmo = 12;              // rounds in a dropped gun
     float pickupRange = 1.25f;      // the original's pickup prompt radius (0x61572C)
     float walkSpeed = 2.2f;         // perps and undead closing in

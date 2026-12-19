@@ -182,6 +182,21 @@ Pose blendPose(const Pose& a, const Pose& b, float w) {
     return out;
 }
 
+std::vector<const asura::CutsceneEvent*> CutscenePlayer::skip() {
+    if (!playing_) return {};
+    if (length_ <= 0 || (s_->flags & 2)) {
+        playing_ = false;
+        return {};
+    }
+    return step(std::max(0.0f, length_ + 1.0f - time_));
+}
+
+bool CutscenePlayer::hasCamera() const {
+    for (const auto& a : s_->actors)
+        if (a.type == asura::CutsceneActor::Camera) return true;
+    return false;
+}
+
 std::vector<const asura::CutsceneEvent*> CutscenePlayer::step(float dt) {
     std::vector<const asura::CutsceneEvent*> out;
     if (!playing_) return out;

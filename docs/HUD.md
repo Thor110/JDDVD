@@ -404,6 +404,23 @@ Base B = ([D:615cc0], [D:615cc4]), measured from the top-right (0x1800).
 
 * So bit 2 is the unrotated sprite (front?) and bit 3 is the back.
 
+### 3.7b Use-target corners (`FUN_004e3000`, `FUN_004e1a80`)
+For a target in line of sight (the caller checks with a ray, export ~172100), `FUN_004e3000`
+projects the eight corners of the target's box (+0x84: min and max, turned by its orientation)
+to the screen and takes the least and greatest x and y; a target whose centre is behind the
+eye is skipped; without a box it uses (−0.25, −0.25, 0.25, 0.25) from 0x615CE8, divided by the
+distance. Each of the four corners is drawn by `FUN_004e1a80(x, y, index)` as two filled bars in
+hudcolour at the HUD's alpha, in units of de70 (width / 1280):
+
+* a bar **30 × 6** (0x5EE418, 0x5EE49C): from x at corners 0 and 2, ending 6 right of x at
+  corners 1 and 3 (x − 24); its top at y;
+* a bar **6 × 24** (0x5F173C) at x: below the first (y + 6) at corners 0 and 1, above y at
+  corners 2 and 3 (y − 24).
+
+Index 0 is top-left, 1 top-right, 2 bottom-left, 3 bottom-right. Ours: drawn around our use
+ray's target (a door's moved box, a button's posed box, a character's radius and height), in
+`GameHud::useCorners` and `AssetBrowser::hudUseBox`.
+
 ### 3.8 Messages, subtitles and prompts (`FUN_004e1360`, fed by `FUN_004e3b00`)
 `FUN_004e3b00(type, strId, table)` comes from entity message **0x8011** (scripts) and from the
 objective code: type 1 with 0x252 "Objectives Updated", 0x269 "Objective Complete", 0x3D7
@@ -434,6 +451,12 @@ Each frame, when the rap sheet is not shown:
   * Line spacing **0.8**, flags **0x1B0** (rect-relative, wrap, bottom-aligned, viewport).
   * Scale de70·**1.25** (1.67 widescreen); chat 0.75.
   * Colour (round(ha·alpha))<<24 | rgb.
+  * `FUN_00418930` draws only the lines that reach into the rect, so nothing goes above
+    **0.48** of the screen however many lines the four entries wrap to; wrapped lines advance
+    0.8 of the font's height (its `param_5`), the first line is a full height.
+  * Ours since this round: the 0.48 clip (queue B: 0.15, its rect 0x615CD8 is 0.2, 0.15, 0.8,
+    0.45) and the 0.8 line step (`UiFont::draw`'s `lineStep` and `clipTop`). Before, our lines
+    advanced a full height with no clip, which the user saw flood the screen.
 * **Mission failed** (`DAT_0066c3d8` == −1): queue B is not drawn.
   * A 2.5 s cycle timer (+0x14) plays sound **0x1788** each cycle.
   * While t > 0.75, draw **0x326 "Mission Failed"** at (0.5, 0.425), red 0xFFFF0000, scale

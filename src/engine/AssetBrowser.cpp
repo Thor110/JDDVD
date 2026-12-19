@@ -294,6 +294,7 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
     // The level script: its two stored list stores and the entities that
     // take part (game/Script.hpp).
     script_.clear();
+    scriptEnables_.clear();
     // The two stores' ranges, as the executable holds them at 0x5E577C
     // (report 38).
     script_.setRanges({0, 29999}, {30000, 59999});
@@ -306,6 +307,9 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 chunk.payload = *data;
                 const auto sm = asura::decodeSMSG(chunk);
                 log::info("stored messages: store {} with {} lists", sm.flag, sm.lists.size());
+                for (const auto& list : sm.lists)
+                    for (const auto& msg : list)
+                        if ((msg.id & 0x7FFF) == 3) scriptEnables_.insert(msg.target);
                 script_.setStore(sm);
             }
         } catch (const std::exception&) {
@@ -358,6 +362,13 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
         log::info("level {}: {} logic records, {} trigger volumes ({} on), {} entities", container.filename().string(), logic_.size(), volumes, on,
                   entities_.size());
     }
+    // Where the player stood as a volume saw them go in or out (the user
+    // heard an NPC's first line dropped when volume 100152 fired twice in
+    // 0.27 s).
+    script_.traceVolume = [this](std::uint32_t id, bool in) {
+        const auto d = world::fromData(player_.position);
+        log::info("volume {}: subject {} (player at data {:.2f} {:.2f} {:.2f})", id, in ? "in" : "out", d[0], d[1], d[2]);
+    };
     script_.followerTest = [this](const asura::LogicRecord& L) {
         for (auto& a : actors_) {
             auto* o = game::currentOrder(a);
@@ -535,6 +546,10 @@ void AssetBrowser::updateMusic() {
     if (!music_) return;
     music_->setVolume(gameView_ && controls_ ? controls_->musicVolume : 1.0f);
     music_->update(dt);
+    if (cutsceneSpeech_) {
+        cutsceneSpeech_->setVolume(sfxVolume());
+        cutsceneSpeech_->update(dt);
+    }
 }
 
 // Messages the level script sends to game objects: doors and lifts, the
@@ -553,6 +568,7 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
     if (markerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
     if (propMessage(m.target, static_cast<std::uint16_t>(m.id))) return;
     if (placedAnimMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
+    if (spawnerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
     for (const auto& a : actors_)
         if (a.entityId == m.target) {
             actorMessage(m.target, m);
@@ -1113,6 +1129,20 @@ void AssetBrowser::updateFlyCamera() {
             walkInput_.strafe = (k[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (k[SDL_SCANCODE_A] ? 1.0f : 0.0f);
             walkInput_.run = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
         }
+        // A camera cutscene holds the player still (the original's
+        // "cutscene camera active", 0x6214D0, stops the player's input).
+        const bool cutscene = cutsceneViewActive();
+        if (cutscene && !cutsceneView_) {
+            cutsceneView_ = true;
+            viewYawBeforeCutscene_ = camYaw_;
+            viewPitchBeforeCutscene_ = camPitch_;
+        }
+        if (cutsceneView_) {
+            camYaw_ = viewYawBeforeCutscene_;
+            camPitch_ = viewPitchBeforeCutscene_;
+            walkInput_.forward = walkInput_.strafe = 0;
+            walkInput_.jump = false;
+        }
         walkInput_.yaw = camYaw_;
         if (gamePlayer_.dead()) walkInput_.forward = walkInput_.strafe = 0;
         const float kStep = static_cast<float>(walkClock_.step);
@@ -1129,6 +1159,26 @@ void AssetBrowser::updateFlyCamera() {
         const auto eye = player_.eye();
         const float a = walkClock_.alpha();
         for (std::size_t i = 0; i < 3; ++i) camPos_[i] = prevEye_[i] + (eye[i] - prevEye_[i]) * a;
+        if (!pendingLevel_.empty()) {
+            const auto next = pendingLevel_;
+            pendingLevel_.clear();
+            cutsceneView_ = false;
+            cutsceneLetterbox_ = false;
+            cutsceneFov_ = 0;
+            hud_.clearText();
+            toggleWalk(); // off
+            if (!playLevel(next + ".")) log::warn("next level {}: not found or has no collision", next);
+            return;
+        }
+        if (cutsceneView_) {
+            if (cutsceneCamera()) return;
+            // Its end gives the view back where the player left it.
+            cutsceneView_ = false;
+            cutsceneLetterbox_ = false;
+            cutsceneFov_ = 0;
+            camYaw_ = viewYawBeforeCutscene_;
+            camPitch_ = viewPitchBeforeCutscene_;
+        }
         return;
     }
     const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
@@ -1160,6 +1210,11 @@ void AssetBrowser::handleGameEvent(const SDL_Event& e) {
     // Mouse look: the game turns by mouse movement times its sensitivity
     // (FUN_004ad5a0; profile +0x84 across, +0x80 up/down, invert +0x7C).
     constexpr float kRadiansPerPixel = 0.0025f; // ours: the game's mouse scale is not known yet
+    if (cutsceneView_) {
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) skipCutscenes();
+        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) skipCutscenes();
+        return;
+    }
     if (e.type == SDL_EVENT_MOUSE_MOTION) {
         camYaw_ += e.motion.xrel * kRadiansPerPixel * controls_->mouseSensitivityX;
         const float dy = e.motion.yrel * kRadiansPerPixel * controls_->mouseSensitivityY;
@@ -1202,6 +1257,7 @@ void AssetBrowser::toggleWalk() {
     const auto* e = list()[static_cast<std::size_t>(cursor_)];
     if (walkContainer_ != e->container) {
         rebuildCollision();
+        restSpawnedItems();
         if (walkWorld_.triangleCount() == 0) {
             for (const auto* c : index_.chunksIn(e->container, "EMOD"))
             if (auto data = asura::ResourceIndex::readData(*c)) {
@@ -1474,7 +1530,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     };
     const float areaH0 = h - top - 16;
     const float nearZ = walk_ ? 0.05f : radius_ * 0.002f;
-    const float focal = backdrop_ && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH0) * 0.9f;
+    const float focal = (backdrop_ || cutsceneView_) && cutsceneFov_ > 0.01f && cutsceneFov_ < 3.1f ? w * 0.5f / std::tan(cutsceneFov_ * 0.5f) : std::min(w, areaH0) * 0.9f;
     hudProj_ = {focal, w / 2, top + areaH0 / 2, w, h + 12}; // for the HUD's markers (drawGameHud gets h + 12)
     // The original's level pass (0x474E00) draws an Env object only when the
     // visibility pass (0x41A8F0) left it marked: the objects whose box holds

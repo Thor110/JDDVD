@@ -9,10 +9,11 @@
 // Props (crystal_containment and the like) are multi-part models posed bone
 // by bone, part i at bone i, as the original draws them (0x4726D0).
 //
-// Ours, not the original's: no letterbox bars; the field of view blends
-// linearly; in a level the camera is not taken over yet
-// (the player keeps control); cutscene speech is not played, so the clock
-// runs from play rather than from the speech stream's start.
+// In a level a camera cutscene takes the view and the player's controls,
+// draws the letterbox bars (flag 4), plays its speech track and can be
+// skipped after 2 s. Ours, not the original's: the field of view blends
+// linearly; the clock runs from play rather than from the speech stream's
+// start; the letterbox's cinematic aspect (16/9) is a guess.
 
 #include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
@@ -190,6 +191,91 @@ void AssetBrowser::playCutscene(std::size_t scene, std::string_view why) {
     if (scene >= cutscenePlayers_.size()) return;
     cutscenePlayers_[scene].play();
     log::info("cutscene '{}' plays: {}", cutscenes_[scene].name, why);
+    // Its speech (CUTS audio, "sounds\cutscene\cs02_2.wav"): the game puts
+    // "sounds\spch_<language>\" for the leading "sounds\" and plays the
+    // Bink stream (the PC files are Sounds/Spch_En/Cutscene/CS02_2.bik).
+    // Ours: English; the clock does not wait for the stream to start.
+    const auto& audio = cutscenes_[scene].audio;
+    if (audio.empty() || !gameView_) return;
+    auto want = fs::toLower(audio);
+    for (auto& ch : want)
+        if (ch == '\\') ch = '/';
+    if (want.starts_with("sounds/")) want = "sounds/spch_en/" + want.substr(7);
+    if (const auto dot = want.rfind('.'); dot != std::string::npos) want = want.substr(0, dot);
+    want += ".bik";
+    const auto file = asura::ResourceIndex::normalize(want);
+    for (const auto& e : looseFiles_) {
+        if (asura::ResourceIndex::normalize(e.name) != file) continue;
+        auto data = asura::ResourceIndex::readData(e);
+        if (!data) break;
+        if (!cutsceneSpeech_) cutsceneSpeech_ = std::make_unique<MusicPlayer>();
+        std::string error;
+        if (cutsceneSpeech_->play(static_cast<std::uint32_t>(scene) + 1, std::move(*data), false, 0, error)) {
+            cutsceneSpeechScene_ = scene;
+            log::info("cutscene '{}': speech {}", cutscenes_[scene].name, e.name);
+        } else {
+            log::warn("cutscene '{}': speech {}: {}", cutscenes_[scene].name, e.name, error);
+        }
+        return;
+    }
+    log::info("cutscene '{}': speech {} not found in the game folder", cutscenes_[scene].name, want);
+}
+
+bool AssetBrowser::cutsceneViewActive() const {
+    for (const auto& p : cutscenePlayers_)
+        if (p.playing() && p.hasCamera()) return true;
+    return false;
+}
+
+void AssetBrowser::cutsceneEvents(std::size_t i, const std::vector<const asura::CutsceneEvent*>& events) {
+    for (const auto* e : events) {
+        // A type 4 event sends a logic signal (id, sender 999) to the
+        // level script: taken as sending that stored list (inferred).
+        if (e->type == 4) script_.sendList(static_cast<std::uint16_t>(e->value), 999);
+        // A type 9 event makes a beam (0x41D6B0). The pool fades a
+        // beam by its rate (SP_Menu's: 30 a second); ours keeps it at
+        // full life while the cutscene plays (inferred: the event's
+        // tick is not in the export, and the event frees the beam when
+        // the cutscene stops, 0x4675F0).
+        if (e->type == 9 && std::none_of(beams_.begin(), beams_.end(), [&](const ActiveBeam& b) { return b.event == e; }))
+            beams_.push_back({i, e});
+    }
+}
+
+// The level's skip (FUN_00487800's cutscene part): with a camera cutscene
+// playing, a key skips every playing cutscene, unless one of them has
+// played less than 2 s (0x5EA00C). Which keys count (FUN_00408340) is not
+// traced: ours, any key or mouse button.
+bool AssetBrowser::skipCutscenes() {
+    if (!cutsceneViewActive()) return false;
+    for (const auto& p : cutscenePlayers_)
+        if (p.playing() && p.time() < 2.0f) return false;
+    for (std::size_t i = 0; i < cutscenePlayers_.size(); ++i) {
+        auto& p = cutscenePlayers_[i];
+        if (!p.playing()) continue;
+        log::info("cutscene '{}' skipped at {:.1f} s", cutscenes_[i].name, p.time());
+        cutsceneEvents(i, p.skip());
+    }
+    if (cutsceneSpeech_) cutsceneSpeech_->stop(0);
+    return true;
+}
+
+// FUN_00468330: black bars top and bottom, each e of the screen's height,
+// with b = (C / A - 1) / 2 and e = b / (2b + 1), A the screen's aspect
+// (0x613D14) and C the cinematic one (0x613E9C, whose value is not in the
+// export: ours 16/9, so a 4:3 screen gets bars of 1/8 and a 16:9 one none).
+// The field of view's correction 1 / (1 - 2e) (FUN_004682B0) is not applied.
+void AssetBrowser::drawLetterbox(float w, float h) const {
+    if (!cutsceneLetterbox_ || h <= 0) return;
+    constexpr float kCinema = 16.0f / 9.0f;
+    const float b = (kCinema / (w / h) - 1.0f) * 0.5f;
+    if (b <= 0) return;
+    const float e = b / (b + b + 1.0f);
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+    const SDL_FRect top{0, 0, w, h * e}, bottom{0, h * (1 - e), w, h * e};
+    SDL_RenderFillRect(renderer_, &top);
+    SDL_RenderFillRect(renderer_, &bottom);
 }
 
 void AssetBrowser::stepCutscenes(float dt) {
@@ -197,19 +283,15 @@ void AssetBrowser::stepCutscenes(float dt) {
     for (std::size_t i = 0; i < cutscenePlayers_.size(); ++i) {
         auto& p = cutscenePlayers_[i];
         if (!p.playing()) continue;
-        for (const auto* e : p.step(dt)) {
-            // A type 4 event sends a logic signal (id, sender 999) to the
-            // level script: taken as sending that stored list (inferred).
-            if (e->type == 4) script_.sendList(static_cast<std::uint16_t>(e->value), 999);
-            // A type 9 event makes a beam (0x41D6B0). The pool fades a
-            // beam by its rate (SP_Menu's: 30 a second); ours keeps it at
-            // full life while the cutscene plays (inferred: the event's
-            // tick is not in the export, and the event frees the beam when
-            // the cutscene stops, 0x4675F0).
-            if (e->type == 9 && std::none_of(beams_.begin(), beams_.end(), [&](const ActiveBeam& b) { return b.event == e; }))
-                beams_.push_back({i, e});
+        cutsceneEvents(i, p.step(dt));
+        if (!p.playing()) {
+            log::info("cutscene '{}' ended", cutscenes_[i].name);
+            // stop() stops its speech (0x463670).
+            if (cutsceneSpeech_ && cutsceneSpeechScene_ == i) cutsceneSpeech_->stop(0);
+            // A level that is only a cutscene (sp_02end) ends with it (ours:
+            // how the original moves on from it is not traced).
+            if (walk_ && currentLevelStem().ends_with("end") && !cutsceneViewActive()) finishLevel("its cutscene ended");
         }
-        if (!p.playing()) log::info("cutscene '{}' ended", cutscenes_[i].name);
     }
     std::erase_if(beams_, [&](const ActiveBeam& b) { return b.scene >= cutscenePlayers_.size() || !cutscenePlayers_[b.scene].playing(); });
     updateCutsceneGeometry();
@@ -585,7 +667,7 @@ std::uint32_t AssetBrowser::levelMaterialSlot(std::uint32_t material) {
     return slot;
 }
 
-// The view from a playing cutscene's camera, on the menu backdrop.
+// The view from a playing cutscene's camera (the menu backdrop, and levels).
 bool AssetBrowser::cutsceneCamera() {
     cutsceneFov_ = 0;
     for (const auto& p : cutscenePlayers_) {
@@ -596,6 +678,7 @@ bool AssetBrowser::cutsceneCamera() {
         camYaw_ = std::atan2(f[0], f[2]);
         camPitch_ = std::asin(std::clamp(f[1], -1.0f, 1.0f));
         cutsceneFov_ = p.fov();
+        cutsceneLetterbox_ = (p.cutscene().flags & 4) != 0;
         return true;
     }
     return false;

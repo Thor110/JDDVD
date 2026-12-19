@@ -178,7 +178,7 @@ what it is, where that is known.
 | 0x8016 | 0xAC | Tannoy (constructor 0x4B8370, reader 0x4B86B0, handler 0x4B8500): message 3 plays line n once (speech 22000 + n, "tannoy" text n) by posting 0x8067 to itself, 4 stops it (0x806C). 263 placed. Shares its base class 0x4B79D0 with type 0x17 (docs/SCRIPTING.md 7a) |
 | 0x800B | 0x34 | Objective marker point (record 0x4DD650, reader 0x4DD8D0, live object 0x4DD2E0 vtable 0x5F0F34, drawn by 0x4E7FB0): position, offset, attach, colour, flags (bit 0 visible, bit 2 own colour). docs/OBJECTIVES.md section 5 |
 | 0x801A | 0xAC | psi cage (`Psi_Cage_Closed`) |
-| 0x801C | 0x44 | team flag in deathmatch and arcade levels (`tag_b.asr` is loaded nearby) |
+| 0x801C | 0x44 | Item spawner (factory 0x4DA960, vtable 0x5F0C08, on the placed-object base 0x455740; +0x24 set to 30.0): the item block (0x4520E0) gives the item kind; SP_00's three hand out the weapon table's guns (Lawgiver, shotgun, Law Rod), the deathmatch and arcade levels hold 7..56 each. The neighbouring class 0x4DA180 (`tag_a`, `tag_b.asr`) is the deathmatch flag, not this |
 | 0x801F | 0xA4 | arcade spawn list |
 
 A character's constructor looks its model up in the character name table at
@@ -349,3 +349,19 @@ state is not traced; the report lists every table's rows and columns.
 0x561AB0, outcome 0x561280, HUD texts 0x55E4A0, own marker 0x560F90. The
 message handler (vtable 0x5EFF34 slot 1) and most per-kind methods are not in
 the export. Everything is in docs/OBJECTIVES.md.
+
+## Round 62 additions
+
+| Address | What |
+|---|---|
+| 0x4E3000 | HUD: the use target's corners. Projects the target's box (+0x84, min/max turned by its orientation) and draws the four corners at its screen bounds; without a box, (-0.25, -0.25, 0.25, 0.25) from 0x615CE8 over the distance (docs/HUD.md 3.7b) |
+| 0x4E1A80 | HUD: one corner, two filled bars in hudcolour: 30 x 6 and 6 x 24 in width/1280 units (0x5EE418, 0x5EE49C, 0x5F173C) |
+| 0x418930 | Text in a rect: line height = font +4 x scale (0x5E8464 = 1); wrapped lines advance param_5 times it (0.8 for the HUD's queues); only lines that reach into the rect are drawn |
+| 0x468330 | Cutscene letterbox: black bars top and bottom, e = b / (2b + 1) of the height each, b = (C / A - 1) / 2, A = 0x613D14 (screen aspect), C = 0x613E9C (cinematic aspect, value not in the export) |
+| 0x4682B0 | Cutscene FOV correction for the letterbox: 1 / (1 - 2e) |
+| 0x4682F0 | True while a camera cutscene with the letterbox flag (4) is playing |
+| 0x487800 (part) | Level frame: with a camera cutscene playing (0x6214D0), a key (0x408340) skips every playing cutscene (vtable +0x10) unless one has played less than 2 s (0x5EA00C); in multiplayer it sends 0x8074 instead |
+| 0x565170 | The level lists by game mode (0x614114): 0 story, 13 from 0x6178D8 (sp_00..sp_11, epilogue); 1, 11 from 0x61790C (basement, dm_*); 2, 12 from 0x617938 (ar_01..ar_12). 0x5651D0 gives entry 0x61410C, 0x565210 finds a name's index |
+| 0x565270 | envs\sp_02end.pc after story level 2 when 0x6147C4 is set |
+| 0x4E22A0 | HUD queue A for chat and named lines: "%ls: %ls" (speaker) or "%ls <%ls>: %ls" (0x8070, team), drawn at 0.75 (0x5F7098); duration max((len + 1) x 0.1, 7) |
+

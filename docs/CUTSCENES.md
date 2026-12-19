@@ -380,8 +380,25 @@ bit31 = disabled record). Defaults: rgb 1, size 0.5, tex −1.
   the event's per-frame code is not in the export, so how it stays lit is
   inferred). Drawn additively (the blend mode the original sets, 5, is
   taken as additive: inferred).
-* **Ours / not yet:** no letterbox bars (the menu's cameras have flag bit
-  2); the field of view blends linearly; in a level the camera is not
-  taken over; speech is not played (the clock starts at play); layered
+* In a level (this round): a playing cutscene with a camera actor takes the
+  view (`cutsceneViewActive`, the original's 0x6214D0) and the player's
+  controls: no movement, firing or use ray, the HUD is not drawn, the view
+  goes back to where the player was looking when it ends. The letterbox
+  (flag bit 2) is drawn as `FUN_00468330` does: black bars top and bottom,
+  each e = b / (2b + 1) of the height, b = (C / A − 1) / 2, with A the
+  screen's aspect (0x613D14) and C the cinematic aspect (0x613E9C, a .data
+  word the export does not hold: ours 16/9, so a 4:3 screen gets bars of
+  1/8 and a 16:9 one none). The speech track plays: CUTS's audio name with
+  "sounds\" replaced by "sounds\spch_en\" and the extension by .bik
+  (the PC files are Sounds/Spch_En/Cutscene/CS02_2.bik), streamed as the
+  music is; it stops with the cutscene. Skipping (FUN_00487800's part): a
+  key skips every playing cutscene unless one has played less than 2 s
+  (0x5EA00C); a skip runs a cutscene with a length to its end so its
+  remaining events fire (type 4 signals included), a looping or lengthless
+  one stops.
+* **Ours / not yet:** the field of view blends linearly and its letterbox
+  correction 1 / (1 − 2e) (FUN_004682B0) is not applied; the clock runs
+  from play rather than from the speech stream's start; which keys skip
+  (FUN_00408340) is not traced (ours: any key or mouse button); layered
   clips (event 3) replace the clip instead of layering; attachments and
   roll from the keys (track flag 4) are not applied; particles.

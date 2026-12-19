@@ -174,6 +174,15 @@ void AssetBrowser::updatePlacedAnims(float dt) {
                 p.hi[i] = std::max(p.hi[i], at[i]);
             }
         }
+        if (p.rest) {
+            p.rest = false;
+            const float lift = p.restOnY - p.lo[1];
+            p.position[1] += lift;
+            for (std::size_t k = 0; k < posed.size(); ++k) positions_[p.firstVertex + k][1] += lift;
+            p.lo[1] += lift;
+            p.hi[1] += lift;
+            log::info("placed object {}: moved {:.2f} to rest at y {:.2f}", p.id, lift, p.restOnY);
+        }
         if (!p.sizeLogged) {
             p.sizeLogged = true;
             log::info("placed object {}: posed box {:.2f} x {:.2f} x {:.2f}", p.id, p.hi[0] - p.lo[0], p.hi[1] - p.lo[1], p.hi[2] - p.lo[2]);

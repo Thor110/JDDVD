@@ -151,6 +151,7 @@ void GameHud::draw(SDL_Renderer* r, float screenW, float screenH, const HudState
     H_ = screenH;
     k_ = screenW / 1280.0f; // DAT_0067de70
     markers(s); // the HUD's 3D pass (FUN_004E7FB0) comes before its 2D one
+    useCorners(s);
     // The 2D order of FUN_004e91e0.
     weaponPanel(s, dt);
     healthPanel(s, dt);
@@ -369,7 +370,7 @@ void GameHud::prompts(const HudState& s) {
     if (s.prompt.empty() || !font_ || !font_->loaded()) return;
     const float scale = k_ * 1.25f;
     const float wrap = W_ * 0.6f;
-    font_->draw(r_, s.prompt, W_ * 0.5f, H_ * 0.45f, scale, rgba(colour, hudAlpha), ui::kTextCentre | ui::kTextBottom | ui::kTextWrap, wrap);
+    font_->draw(r_, s.prompt, W_ * 0.5f, H_ * 0.45f, scale, rgba(colour, hudAlpha), ui::kTextCentre | ui::kTextBottom | ui::kTextWrap, wrap, 0.8f);
 }
 
 namespace {
@@ -400,10 +401,11 @@ void GameHud::clearText() {
 }
 
 // FUN_004E1360's text part. Queue A: newest line at the bottom (y 0.9,
-// 0x615CD4) of the rect x 0.2..0.8 (0x615CC8, 0x615CD0), older lines above
-// it 0.01 apart, left-aligned and wrapped, at 1.25 x width / 1280 (0x5F1168).
-// Queue B: centred in x 0.2..0.8 (0x615CD8, 0x615CE0), bottom at 0.45
-// (0x615CE4). Each line's alpha is min(time left, 1); colour hudcolour.
+// 0x615CD4) of the rect x 0.2..0.8, y 0.48..0.9 (0x615CC8..0x615CD4; a
+// line wholly above 0.48 is not drawn), older lines above
+// it 0.01 apart, left-aligned and wrapped, at 1.25 x width / 1280 (0x5F1168);
+// wrapped lines advance 0.8 of a line (the 0.8 passed to FUN_00418930).
+// Queue B: centred in x 0.2..0.8, y 0.15..0.45 (0x615CD8..0x615CE4). Each line's alpha is min(time left, 1); colour hudcolour.
 void GameHud::textQueues(float dt) {
     clock_ += dt;
     auto expire = [&](std::vector<TextLine>& q) {
@@ -423,7 +425,7 @@ void GameHud::textQueues(float dt) {
         const float a = std::min(it->expiry - clock_, 1.0f);
         const int alpha = static_cast<int>(std::lround(static_cast<float>(hudAlpha) * a));
         const float h = font_->draw(r_, it->text, W_ * 0.2f, y, scale, rgba(colour, alpha), ui::kTextLeft | ui::kTextBottom | ui::kTextWrap,
-                                    W_ * 0.6f);
+                                    W_ * 0.6f, 0.8f, H_ * 0.48f);
         y -= h + H_ * 0.01f;
     }
     y = H_ * 0.45f;
@@ -439,8 +441,32 @@ void GameHud::textQueues(float dt) {
         const float a = std::min(it->expiry - clock_, 1.0f);
         const int alpha = static_cast<int>(std::lround(static_cast<float>(hudAlpha) * a));
         const float h = font_->draw(r_, it->text, W_ * 0.5f, y, scale, rgba(colour, alpha), ui::kTextCentre | ui::kTextBottom | ui::kTextWrap,
-                                    W_ * 0.6f);
+                                    W_ * 0.6f, 0.8f, H_ * 0.15f);
         y -= h + H_ * 0.01f;
+    }
+}
+
+// FUN_004E3000: the corners of the use target's box on screen (the eight
+// corners of its box projected, their least and greatest x and y), each
+// drawn by FUN_004E1A80 as two filled bars in hudcolour at the HUD's
+// alpha: one 30 x 6 (0x5EE418, 0x5EE49C) and one 6 x 24 (0x5F173C), in
+// units of width / 1280. At the top-left corner (index 0) the bars run
+// right and down from the point; the right corners (1, 3) end 6 to the
+// right of it, the bottom ones (2, 3) 6 below it.
+void GameHud::useCorners(const HudState& s) {
+    if (!s.useBox) return;
+    SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r_, static_cast<Uint8>(colour >> 16 & 0xFF), static_cast<Uint8>(colour >> 8 & 0xFF), static_cast<Uint8>(colour & 0xFF),
+                           static_cast<Uint8>(std::clamp(hudAlpha, 0, 255)));
+    const float bar = 30 * k_, thick = 6 * k_, side = 24 * k_;
+    const float xs[2] = {s.useX0 * W_, s.useX1 * W_}, ys[2] = {s.useY0 * H_, s.useY1 * H_};
+    for (int c = 0; c < 4; ++c) {
+        const bool right = c == 1 || c == 3, bottom = c == 2 || c == 3;
+        const float x = xs[right ? 1 : 0], y = ys[bottom ? 1 : 0];
+        const SDL_FRect across{right ? x - (bar - thick) : x, y, bar, thick};
+        const SDL_FRect down{x, bottom ? y - side : y + thick, thick, side};
+        SDL_RenderFillRect(r_, &across);
+        SDL_RenderFillRect(r_, &down);
     }
 }
 

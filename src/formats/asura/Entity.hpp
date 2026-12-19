@@ -118,6 +118,19 @@ struct Entity {
     std::uint32_t pickupVersion = 0, pickupKind = 0;
     std::int32_t pickupRounds = -1; // -1: the gun's clip size
 
+    // Item spawners (type 0x801C, 68 bytes; built by 0x4DA960 on the
+    // placed-object base 0x455740, whose constructor sets a 30.0 at +0x24):
+    // from byte 8 the item block (0x4520E0: u32 version 0..2, u32 the item
+    // kind, then one or two words), then u32 1, two words (hashes or
+    // leftovers), u32 0, u32 0, u32 1, u32 0, a word, f32 1.0, u32 0 (not
+    // identified), and the position (data space) in the last 12 bytes.
+    // SP_00's three stand at the weapon table's markers with kinds 1, 3
+    // and 8 (Lawgiver, shotgun, Law Rod), as the tannoys name them; the
+    // deathmatch and arcade levels hold 7..56 each. The position goes into
+    // `position` (`placed` stays false).
+    bool spawner = false;
+    std::uint32_t spawnerKind = 0;
+
     // A placed object's event table: (event, stored-message list) pairs.
     // Read after the 40-byte block that holds the model hash: its last word
     // is the count (ours: inferred from the layout, see docs/SCRIPTING.md).
@@ -174,6 +187,7 @@ inline constexpr std::uint16_t kMoverEntity = 0x13;
 inline constexpr std::uint16_t kLiftEntity = 0x15;
 inline constexpr std::uint16_t kButtonEntity = 0x17;
 inline constexpr std::uint16_t kPickupEntity = 8;
+inline constexpr std::uint16_t kSpawnerEntity = 0x801C;
 inline constexpr std::uint16_t kGlassEntity = 6;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 

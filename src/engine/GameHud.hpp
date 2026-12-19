@@ -73,6 +73,10 @@ struct HudState {
     // SP_00 starts with 7 (crosshair only) and adds the panels as it goes.
     std::uint32_t elements = 0xFFFFFFFFu;
     std::vector<HudMarker> markers; // objective markers (FUN_004E7FB0, FUN_00560F90)
+    // The use target's box on screen, 0..1 (FUN_004E3000): its corners are
+    // drawn while `useBox` is set.
+    bool useBox = false;
+    float useX0 = 0, useY0 = 0, useX1 = 0, useY1 = 0;
 };
 
 class GameHud {
@@ -121,6 +125,7 @@ private:
     void prompts(const HudState& s);
     void textQueues(float dt);
     void markers(const HudState& s);
+    void useCorners(const HudState& s);
 
     struct TextLine {
         std::string text;

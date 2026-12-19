@@ -156,6 +156,16 @@ Entity decodeENTI(std::span<const std::byte> p) {
             e.pickup = true;
         }
     }
+    if (e.type == kSpawnerEntity && !e.placed && p.size() >= 32 && u32(p, 8) <= 2) {
+        const std::array<float, 3> pos{f32(p, p.size() - 12), f32(p, p.size() - 8), f32(p, p.size() - 4)};
+        bool ok = true;
+        for (float v : pos) ok &= std::isfinite(v) && std::fabs(v) < 1e5f;
+        if (ok) {
+            e.spawner = true;
+            e.spawnerKind = u32(p, 12);
+            e.position = pos;
+        }
+    }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
         e.musicEnabled = (u32(p, 12) & 1) != 0;
         const auto version = u32(p, 16);

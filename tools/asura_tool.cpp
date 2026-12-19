@@ -2594,6 +2594,15 @@ void executableReport(const stdfs::path& root) {
                           !n.empty() ? "\"" + n + "\"" : (std::isfinite(fv) && std::fabs(fv) > 1e-4f && std::fabs(fv) < 1e5f) ? std::format("{:g}f", fv) : std::to_string(v)));
     }
     print("\n");
+    // The cutscene letterbox's aspects (FUN_00468330): 0x613D14 the
+    // screen's, 0x613E9C the cinematic one (its value is not in the export).
+    for (const std::uint32_t va : {0x613D14u, 0x613E9Cu}) {
+        const auto off = fileOffset(va);
+        if (off == std::size_t(-1) || off + 4 > b.size()) continue;
+        const auto v = pe::u32(b, off);
+        print(std::format("letterbox word 0x{:X} = {:g} (0x{:08X}){}\n", va, std::bit_cast<float>(v), v,
+                          va == 0x613E9Cu ? " (cinematic aspect; ours guesses 16/9)" : " (screen aspect at startup)"));
+    }
     // HUD int tables: 0x5F10E4, 0x5F1124 and the scope ticks at 0x5F1170.
     print("ints 0x5F10E0..0x5F11C0 (HUD tables):");
     for (std::uint32_t va = 0x5F10E0; va < 0x5F11C0; va += 4) {
@@ -3383,7 +3392,8 @@ void animationTableReport(const stdfs::path& root) {
 // whether the placement sits on the path's point at its position (the
 // engine places the model there and moves it by the difference).
 void liftReport(const stdfs::path& root) {
-    std::size_t total = 0, decoded = 0, onPath = 0, buttons = 0, pickups = 0, pickupsDecoded = 0;
+    std::size_t total = 0, decoded = 0, onPath = 0, buttons = 0, pickups = 0, pickupsDecoded = 0, spawners = 0, spawnersDecoded = 0;
+    std::map<std::uint32_t, std::size_t> spawnerKinds;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
         for (const auto& c : a.chunks) {
@@ -3404,6 +3414,17 @@ void liftReport(const stdfs::path& root) {
                     print(std::format("  {:<12} pickup {:6} at ({:.2f} {:.2f} {:.2f}) {}: version {} kind {} ({}) rounds {}; model 0x{:08X} multi-part 0x{:08X} clip 0x{:08X}\n",
                                       file, e.id, e.position[0], e.position[1], e.position[2], e.pickup ? "decoded" : "NOT decoded", e.pickupVersion,
                                       e.pickupKind, game::weaponName(game::pickupWeapon(e.pickupKind)), e.pickupRounds, e.modelHash, e.modelHier, e.modelAnim));
+                    continue;
+                }
+                if (e.type == asura::kSpawnerEntity) {
+                    // Item spawners: in full for the story levels, else counted by kind.
+                    ++spawners;
+                    spawnersDecoded += e.spawner ? 1 : 0;
+                    ++spawnerKinds[e.spawnerKind];
+                    if (file.starts_with("SP_") || file.starts_with("sp_"))
+                        print(std::format("  {:<12} item spawner {:6} at ({:.2f} {:.2f} {:.2f}) {}: kind {} ({})\n", file, e.id, e.position[0], e.position[1],
+                                          e.position[2], e.spawner ? "decoded" : "NOT decoded", e.spawnerKind,
+                                          game::weaponName(game::pickupWeapon(e.spawnerKind))));
                     continue;
                 }
                 if (e.type != asura::kLiftEntity) continue;
@@ -3436,6 +3457,9 @@ void liftReport(const stdfs::path& root) {
     });
     print(std::format("{} lifts, {} decoded, {} placed on their path point; {} buttons (ENTI 0x17); {} pickups (ENTI 8), {} decoded\n", total, decoded, onPath,
                       buttons, pickups, pickupsDecoded));
+    std::string kinds;
+    for (const auto& [k, n] : spawnerKinds) kinds += std::format(" {} ({}) x{}", k, game::weaponName(game::pickupWeapon(k)), n);
+    print(std::format("{} item spawners (ENTI 0x801C), {} decoded; kinds:{}\n", spawners, spawnersDecoded, kinds));
 }
 
 // SP_00's weapon table (markers 100058, 100237 and 100238 stand along it;
@@ -3443,6 +3467,27 @@ void liftReport(const stdfs::path& root) {
 // "get the Lawrod Rifle"): every chunk of the file holding three floats
 // within 2 units of one of those points (y also tried mirrored), with its
 // words, to find what the guns are.
+// The meshes in each gun's own file (PCChars/<file>.asr): the engine draws
+// an item spawner's gun by the multi-part one whose name does not start
+// with "HUD" (ours), so this shows which that is.
+void gunModelReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto stem = fs::toLower(path.stem().string());
+        bool gunFile = false;
+        for (const auto& w : game::kWeapons) gunFile |= fs::toLower(std::string(w.file)) == stem;
+        if (!gunFile) return;
+        std::string row = path.filename().string() + ":";
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "RSCF") continue;
+            const auto res = asura::parseResource(c);
+            if (!res.resource || res.resource->type != 0) continue;
+            const auto id = res.resource->unknown;
+            row += std::format(" '{}' ({})", res.resource->name, id == asura::kMeshIdMulti ? "multi-part" : id == 1 ? "skinned" : std::format("id {}", id));
+        }
+        print(row + "\n");
+    });
+}
+
 void tableGunReport(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = fs::toLower(path.filename().string());
@@ -4668,6 +4713,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     // cut short in an upload still holds them.
     guarded("lifts, buttons and pickups: ENTI 0x15 path followers, ENTI 0x17 switches, ENTI 8 pickups", [&] { liftReport(root); });
     guarded("table guns: SP_00 chunks near the weapon table's markers", [&] { tableGunReport(root); });
+    guarded("gun models: the meshes in each gun's file", [&] { gunModelReport(root); });
     guarded("navigation: NAV1 decoded (nodes, links, SP_00 in full)", [&] { navigationReport(root); });
     guarded("arrest: voice and speech category tables, crime table, Dredd's speech files, gloss lookup pixels", [&] { arrestReport(root); });
     guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });
