@@ -183,6 +183,21 @@ private:
     bool inside_;
 };
 
+// Type 0x8017, a follower zone (0x4DD0A0): while enabled, the first
+// character in its box whose current order is an unreleased follower
+// (0xE) is released and the zone triggers (sends C). The engine does the
+// test and the release.
+class FollowerZoneEntity : public TriggerEntity {
+public:
+    explicit FollowerZoneEntity(const asura::LogicRecord& r) : TriggerEntity(r), record_(r) {}
+
+protected:
+    bool condition1(Script& s, float) override;
+
+private:
+    asura::LogicRecord record_;
+};
+
 // Type 0x1C (one in the game, SP_05): its trigger calls an empty function
 // in the PC build, then sends C, as the base does.
 class TextEntity : public TriggerEntity {
@@ -254,6 +269,9 @@ public:
     std::function<void(const ScriptMessage&)> trace;
     // Is a volume's subject inside its box (data space)?
     std::function<bool(const asura::LogicRecord&)> volumeTest;
+    // A follower zone's test (0x4DD0A0): true when it released a follower
+    // standing in the box.
+    std::function<bool(const asura::LogicRecord&)> followerTest;
     // A PHON emitter switched on or off.
     std::function<void(std::uint32_t ambient, bool on)> ambient;
     std::mt19937& random() { return random_; }

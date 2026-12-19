@@ -97,7 +97,14 @@ void AssetBrowser::stepOrders(float dt) {
                     // link leads down.
                     bool drop = false;
                     const auto to = followTarget(a, drop);
-                    stepTowards(a, to, dt, drop);
+                    // For the log: where a follower is held up, every 2 s.
+                    o->time = stepTowards(a, to, dt, drop) ? 0.0f : o->time + dt;
+                    if (o->time >= 2.0f) {
+                        o->time = 0;
+                        const auto at = world::fromData(a.position), goal = world::fromData(to);
+                        log::info("character {}: following, held up at data ({:.2f} {:.2f} {:.2f}) on its way to ({:.2f} {:.2f} {:.2f}){}", a.entityId, at[0], at[1],
+                                  at[2], goal[0], goal[1], goal[2], drop ? ", a way down" : "");
+                    }
                 }
             }
             continue;

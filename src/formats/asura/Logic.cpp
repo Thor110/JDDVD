@@ -36,7 +36,7 @@ struct Reader {
 };
 
 bool onTriggerBase(std::uint16_t t) {
-    return t == logic::kTimer || t == logic::kCounter || t == logic::kVolume || t == logic::kText;
+    return t == logic::kTimer || t == logic::kCounter || t == logic::kVolume || t == logic::kText || t == logic::kFollowerZone;
 }
 
 } // namespace
@@ -94,12 +94,14 @@ std::optional<LogicRecord> decodeLogic(std::span<const std::byte> payload) {
         (void)r.u32();
         L.ambientId = r.u32();
         break;
-    case logic::kVolume: {
+    case logic::kVolume:
+    case logic::kFollowerZone: {
         const auto v = r.u32();
         for (auto& f : L.box) f = r.f32();
         L.who = r.u32();
         L.volumeFlags = r.u32();
         L.volumeEntity = v >= 1 ? r.u32() : 999;
+        if (t == logic::kFollowerZone) L.value = r.u32();
         for (float f : L.box)
             if (!std::isfinite(f)) return std::nullopt;
         break;

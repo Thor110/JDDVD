@@ -2687,6 +2687,23 @@ void testLogicRecords() {
     t = asura::decodeLogic(words({100903, 14, 2, 0, 0, 100075}));
     CHECK(t && !t->enabled && t->ambientId == 100075);
     CHECK(!asura::decodeLogic(words({1, 7, 2, 1})));
+    // A follower zone (0x8017) as SP_00's 100049: the volume's fields, then
+    // one more word; list C 15.
+    t = asura::decodeLogic(words({100049, 0x8017, 2, 1, 4, 0xFFFFFFFFu, 0xFFFF000Fu, 65535, 1, fbits(-62.58f), fbits(-57.58f), fbits(-19.45f),
+                                  fbits(13.65f), fbits(-13.73f), fbits(-3.557f), 0, 1243380, 999, 7}));
+    CHECK(t && t->type == asura::logic::kFollowerZone && t->enabled && t->lists[2] == 15 && t->box[0] == -62.58f && t->volumeEntity == 999 && t->value == 7);
+    // The zone triggers (sends C) once the engine's test says a follower
+    // arrived.
+    game::Script script;
+    int asked = 0;
+    script.followerTest = [&](const asura::LogicRecord& L) { return ++asked == 2 && L.id == 100049; };
+    auto zone = game::makeLogicEntity(*t);
+    CHECK(zone != nullptr);
+    std::vector<std::uint16_t> sent;
+    script.traceList = [&](std::uint16_t list, std::uint32_t) { sent.push_back(list); };
+    zone->update(script, 0.1f);
+    zone->update(script, 0.1f);
+    CHECK(asked == 2 && sent.size() == 1 && sent[0] == 15);
 }
 
 void testSpriteAtlas() {

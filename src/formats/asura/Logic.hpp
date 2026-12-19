@@ -23,6 +23,11 @@
 //                           max y, min z, max z (data space), u32 who,
 //                           u32 flags, version 1: u32 entity id (else 999)
 //   0x1C        (0x4476E0): u32 version, u32 value, padded string
+//   0x8017 follower zone (0x4DD030: the volume's reader, then u32 +0x44
+//                           into `value`): triggers when a character whose
+//                           current order is a follower (0xE) not yet
+//                           released stands in the box, and releases it
+//                           (0x4DD0A0, 0x535F40); `who` is not used
 // 0xFFFF is "no list".
 
 #include <array>
@@ -36,7 +41,7 @@
 namespace jddvd::asura {
 
 namespace logic {
-inline constexpr std::uint16_t kTimer = 1, kRelay = 11, kCounter = 13, kAmbientSwitch = 14, kVolume = 0x14, kText = 0x1C;
+inline constexpr std::uint16_t kTimer = 1, kRelay = 11, kCounter = 13, kAmbientSwitch = 14, kVolume = 0x14, kText = 0x1C, kFollowerZone = 0x8017;
 }
 
 struct LogicRecord {

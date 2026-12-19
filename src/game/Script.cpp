@@ -170,6 +170,8 @@ bool VolumeEntity::condition2(Script& s, float) {
     return true;
 }
 
+bool FollowerZoneEntity::condition1(Script& s, float) { return s.followerTest && s.followerTest(record_); }
+
 void RelayEntity::onTrigger(Script& s) {
     if (!(flags_ & 1)) {
         for (auto& e : entries_) {
@@ -208,6 +210,7 @@ std::unique_ptr<ScriptEntity> makeLogicEntity(const asura::LogicRecord& r) {
     case asura::logic::kTimer: return std::make_unique<TimerEntity>(r);
     case asura::logic::kCounter: return std::make_unique<CounterEntity>(r);
     case asura::logic::kVolume: return std::make_unique<VolumeEntity>(r);
+    case asura::logic::kFollowerZone: return std::make_unique<FollowerZoneEntity>(r);
     case asura::logic::kText: return std::make_unique<TextEntity>(r);
     case asura::logic::kRelay: return std::make_unique<RelayEntity>(r);
     case asura::logic::kAmbientSwitch: return std::make_unique<AmbientSwitchEntity>(r);

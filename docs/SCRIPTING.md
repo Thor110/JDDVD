@@ -329,7 +329,18 @@ Each candidate's position comes from its vtable (virtual base +4, slot 0). The b
 `FUN_0041ba50` is `min <= p < max` on each axis.
 
 Related game classes on the same ctor: 0x801E (`FUN_004dc5d0`, plus u32; it **starts
-disabled** if vflags bit0) and 0x8017 (`FUN_004dd030`, plus u32). Type 0x16
+disabled** if vflags bit0) and 0x8017 (`FUN_004dd030`, plus u32).
+
+**0x8017, the follower zone** (vtable 0x5F0EE8, condition 0x4DD0A0): for every character
+(list 0x67D9A0) whose current order is a follower (0xE) that is not released (+0x40 bit 1
+clear) and whose position is in the box, it calls 0x535F40 on that order and holds: the
+zone triggers (list C). 0x535F40 clears "following", sets the leader to 999, sets
+"released", and makes the character say a line (0x2B for some character types, 0x27 for
+others; not done). `who` is not looked at. SP_00: list 57 (the droid's arrest) enables
+100178, Bellis's zone at the elevator; it sends list 65, which counts down 100181, whose
+list 64 tells the objectives that "Lead Tek Judge Bellis to the elevator" is done. 100049
+sends list 15 for the hostage (100045). Implemented (game::FollowerZoneEntity; the engine
+releases the follower). Type 0x16
 (`FUN_00447290`/`FUN_004dcaf0`) is a damage/force zone (box min/max interleaved at
 +0x10..+0x24, applies a rate × dt to characters inside), not a list sender.
 
@@ -670,7 +681,7 @@ as words; v1 {line, a on, a0, a1}; v0 {-, a0, a1} with line 0x150
   for the next node on the way to the player's node, and where that node
   is lower it steps off a ledge onto the floor below (ours: the user saw
   the original's Bellis get down from the platform; whether by a path or a
-  jump is not traced).
+  jump is not traced). The log says where a follower is held up, every 2 s.
 * Our pickup prompt still comes from nearness (the original's needs both
   slots full; its radius at 0x61572C is 1.25, report ec6f61cc).
 * SP_00 opens its doors with trigger volumes too: entering volume 100151

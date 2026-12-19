@@ -356,6 +356,20 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
         log::info("level {}: {} logic records, {} trigger volumes ({} on), {} entities", container.filename().string(), logic_.size(), volumes, on,
                   entities_.size());
     }
+    script_.followerTest = [this](const asura::LogicRecord& L) {
+        for (auto& a : actors_) {
+            auto* o = game::currentOrder(a);
+            if (!o || o->type != asura::kFollowOrder || o->released || !a.alive() || !a.active) continue;
+            const auto d = world::fromData(a.position);
+            if (!(d[0] >= L.box[0] && d[0] < L.box[1] && d[1] >= L.box[2] && d[1] < L.box[3] && d[2] >= L.box[4] && d[2] < L.box[5])) continue;
+            // 0x535F40: no longer following, released (no more toggling).
+            o->following = false;
+            o->released = true;
+            log::info("follower zone {}: {} ({}) arrives and is released", L.id, a.entityId, a.templateName);
+            return true;
+        }
+        return false;
+    };
     script_.other = [this](const game::ScriptMessage& m) { deliverMessage({m.type, m.target, m.payload}, m.sender); };
     script_.traceList = [this](std::uint16_t list, std::uint32_t sender) { log::info("script {:.2f}s: list {} sent by {}", static_cast<double>(walkTicks_) / 60.0, list, sender); };
     script_.trace = [this](const game::ScriptMessage& m) {
