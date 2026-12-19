@@ -57,9 +57,12 @@ constexpr std::uint16_t kPropEntity = 7;
 
 } // namespace
 
-// A rigid mesh by the hash an entity names, with the texture of the
-// one-name TEXT list stored just before it (props carry their own TEXT,
-// TXFL and MTRL ahead of their mesh).
+// A rigid mesh by the hash an entity names. Its texture is its material
+// (the header's fourth word) in the file's material table as the original
+// loads it in order: the last MTRL before the mesh, through the last TEXT
+// before that MTRL (0x483BF0, 0x4045C0, 0x438F90). Before, we took the
+// front name of the TEXT just before the mesh, which left every mesh after
+// an empty TEXT (the tutorial's computers) untextured.
 const AssetBrowser::PropMesh* AssetBrowser::propMesh(std::uint32_t hash) {
     if (hash == 0) return nullptr;
     if (auto it = propMeshes_.find(hash); it != propMeshes_.end()) return it->second ? &*it->second : nullptr;
@@ -87,6 +90,7 @@ const AssetBrowser::PropMesh* AssetBrowser::propMesh(std::uint32_t hash) {
     auto data = asura::ResourceIndex::readData(*entry);
     if (!data) return nullptr;
     PropMesh m;
+    std::uint32_t materialIndex = 0;
     try {
         const auto mesh = asura::decodeMesh(entry->id, *data);
         for (const auto& v : mesh.vertices) {
@@ -95,21 +99,11 @@ const AssetBrowser::PropMesh* AssetBrowser::propMesh(std::uint32_t hash) {
             m.uv.push_back(v.uv);
         }
         m.tris = mesh.triangles();
+        materialIndex = mesh.flags; // the header's fourth word is the material (0x483BF0)
     } catch (const std::exception&) {
         return nullptr;
     }
-    const asura::ResourceEntry* text = nullptr;
-    for (const auto* t : index_.chunksIn(entry->container, "TEXT"))
-        if (t->dataOffset < entry->dataOffset && (!text || t->dataOffset > text->dataOffset)) text = t;
-    m.material = static_cast<std::uint32_t>(rasterTextures_.size());
-    rasterTextures_.emplace_back();
-    materialTextures_.push_back(nullptr);
-    if (text)
-        if (auto names = textNames(*text); names && !names->empty() && names->size() <= 4)
-            if (const auto* te = index_.find(names->front()))
-                if (auto td = asura::ResourceIndex::readData(*te)) {
-                    try { rasterTextures_.back() = render::makeTexture(image::decodeAuto(*td)); } catch (const std::exception&) {}
-                }
+    m.material = fileMaterialSlot(*entry, materialIndex);
     slot = std::move(m);
     return &*slot;
 }
@@ -184,6 +178,21 @@ void AssetBrowser::spawnProps(bool solid) {
         if (solid) {
             propRanges_[e.id] = {first, static_cast<std::uint32_t>(m->pos.size()), e.events, false};
             continue;
+        }
+        if (!vertexColours_.empty() && !modelLights_.empty()) {
+            // How bright it came out (the user saw one door of a pair too
+            // bright): the lights picked and the mean vertex colour.
+            std::array<float, 3> mean{};
+            for (std::size_t k = first; k < vertexColours_.size(); ++k) {
+                mean[0] += vertexColours_[k].r;
+                mean[1] += vertexColours_[k].g;
+                mean[2] += vertexColours_[k].b;
+            }
+            const float n = static_cast<float>(std::max<std::size_t>(1, vertexColours_.size() - first));
+            std::string picked;
+            for (const auto& l : lights) picked += std::format(" ({:.2f} {:.2f} {:.2f})", l.colour[0], l.colour[1], l.colour[2]);
+            log::info("placed object {} (type 0x{:X}): {} lights{}, mean vertex colour {:.2f} {:.2f} {:.2f}", e.id, e.type, lights.size(), picked,
+                      mean[0] / n, mean[1] / n, mean[2] / n);
         }
         MoverDraw d;
         d.firstVertex = first;
@@ -568,6 +577,9 @@ void AssetBrowser::spawnActors() {
         a.entityId = e.id;
         a.templateName = e.name;
         a.model = model;
+        a.character = t->character;
+        a.npcClass = t->field24;
+        a.charges = game::startingCharges(a.npcClass, rapRandom_); // 0x562750 when the perp is made
         a.position = e.position;
         a.yaw = world::yawFromData(asura::entityYaw(e.rotation));
         a.faction = game::factionOf(e.name);
@@ -1029,7 +1041,10 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
     }
     game::Events ev;
     if (slot == Bind::Challenge) {
-        rules_.challenge(actors_, walkWorld_, player_.eye(), ev); // the original speaks it: no text
+        rules_.challenge(actors_, walkWorld_, player_.eye(), ev);
+        // Dredd shouts his challenge (category 0 for the player's speaker,
+        // FUN_0051EB90), once his previous line is done.
+        sayPlayerLine(game::kSpeechChallenge, false);
         // Who heard it, and why the others did not (for the log).
         for (std::size_t i = 0; i < actors_.size(); ++i) {
             const auto& a = actors_[i];
@@ -1056,8 +1071,11 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                 moverMessage(d.id, (d.flags & 2) ? 4 : 3, false);
             }
         } else if (hit.kind == UseHit::Kind::Actor) {
-            const bool done = rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
-            if (done) playViewAction(game::HudAction::Arrest, false, 0.1f); // the arms' manacles move (HUD action 8)
+            const bool done = rules_.arrest(actors_, gamePlayer_, player_.position, ev);
+            if (done) {
+                playViewAction(game::HudAction::Arrest, false, 0.1f); // the arms' manacles move (HUD action 8)
+                showRapSheet(actors_[ev.arrested.back()]);
+            }
             log::info("action on {} ({}): {}", actors_[hit.index].entityId, actors_[hit.index].templateName,
                       done ? std::format("arrests {}", actors_[ev.arrested.back()].entityId) : std::string("nothing to arrest (not given up, or out of reach)"));
         } else {
@@ -1066,6 +1084,7 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
             // that misses a short model).
             if (rules_.arrest(actors_, gamePlayer_, player_.position, ev)) {
                 playViewAction(game::HudAction::Arrest, false, 0.1f);
+                showRapSheet(actors_[ev.arrested.back()]);
                 log::info("action: arrests {} (not under the use ray)", actors_[ev.arrested.back()].entityId);
             }
         }
@@ -1219,6 +1238,7 @@ void AssetBrowser::drawGameHud(float w, float h) {
         s.law = lawMeter_;
         hudMarkers(s);
         hud_.draw(renderer_, w, h, s, hudDt);
+        drawRapSheet(w, h, hudDt);
         if (const auto snd = hud_.takeSound()) playHudSound(snd);
         if (gameMessageTime_ > 0 && !gameMessage_.empty())
             if (const auto* f = hud_.font(); f && f->loaded())

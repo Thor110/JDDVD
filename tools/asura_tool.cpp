@@ -3503,7 +3503,11 @@ void musicCueReport(const stdfs::path& root) {
 void hudFileReport(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = fs::toLower(path.filename().string());
-        if (file.rfind("hud", 0) != 0 || fs::toLower(path.parent_path().filename().string()) != "hud") return;
+        // The HUD's atlases, and the menus' (menus.asr holds the menu sprites
+        // such as bird-Arrow-left.tga that the pages name).
+        const bool hud = file.rfind("hud", 0) == 0 && fs::toLower(path.parent_path().filename().string()) == "hud";
+        const bool menus = file == "menus.asr" && fs::toLower(path.parent_path().filename().string()) == "frontend";
+        if (!hud && !menus) return;
         print(std::format("--- {} ({} chunks)\n", path.filename().string(), a.chunks.size()));
         for (const auto& c : a.chunks) {
             const auto p = c.payload;
@@ -4002,9 +4006,18 @@ void placedMeshTextureReport(const stdfs::path& root) {
                                         mid2 > 4.0f && gap2 < mid2 * 0.25f ? "level space" : "about its placement");
                 } catch (const std::exception& ex) { line += std::format(" DECODE FAILED {}", ex.what()); }
                 if (!first) { print(line + "\n"); continue; }
+                // The texture as the original picks it (0x483BF0): the
+                // header's fourth word is a material of the last MTRL before
+                // the mesh, whose slot is a name of the last TEXT before
+                // that MTRL.
+                std::uint32_t material = 0;
+                try { material = asura::decodeMesh(m->id, *asura::ResourceIndex::readData(*m)).flags; } catch (const std::exception&) {}
+                const asura::ResourceEntry* mtrl = nullptr;
+                for (const auto* t : index.chunksIn(m->container, "MTRL"))
+                    if (t->dataOffset < m->dataOffset && (!mtrl || t->dataOffset > mtrl->dataOffset)) mtrl = t;
                 const asura::ResourceEntry* text = nullptr;
                 for (const auto* t : index.chunksIn(m->container, "TEXT"))
-                    if (t->dataOffset < m->dataOffset && (!text || t->dataOffset > text->dataOffset)) text = t;
+                    if (t->dataOffset < (mtrl ? mtrl->dataOffset : m->dataOffset) && (!text || t->dataOffset > text->dataOffset)) text = t;
                 if (!text) { print(line + " no TEXT before it\n"); continue; }
                 std::vector<std::string> names;
                 try {
@@ -4014,10 +4027,26 @@ void placedMeshTextureReport(const stdfs::path& root) {
                     tc.payload = *asura::ResourceIndex::readData(*text);
                     names = asura::decodeTEXT(tc).names;
                 } catch (const std::exception&) {}
-                line += std::format(" TEXT of {} names", names.size());
-                for (std::size_t i = 0; i < names.size() && i < 4; ++i) line += " " + names[i];
-                if (names.empty() || names.size() > 4) { print(line + " (the game view uses no texture)\n"); continue; }
-                const auto* te = index.find(names.front());
+                std::uint32_t slot = material;
+                line += std::format(" material {}", material);
+                if (mtrl) {
+                    std::vector<asura::Material> mats;
+                    try {
+                        asura::Chunk mc;
+                        mc.tag = {'M', 'T', 'R', 'L'};
+                        mc.version = mtrl->chunkVersion;
+                        mc.payload = *asura::ResourceIndex::readData(*mtrl);
+                        mats = asura::decodeMTRL(mc).entries;
+                    } catch (const std::exception&) {}
+                    line += std::format(" of MTRL {}", mats.size());
+                    if (material >= mats.size()) { print(line + " (out of range)\n"); continue; }
+                    slot = mats[material].slot;
+                    line += std::format(" -> slot {} flags 0x{:X}", slot, mats[material].flags);
+                }
+                line += std::format(" of TEXT {}", names.size());
+                if (slot >= names.size()) { print(line + " (out of range)\n"); continue; }
+                line += " " + names[slot];
+                const auto* te = index.find(names[slot]);
                 if (!te) { print(line + " texture not found\n"); continue; }
                 try {
                     const auto img = image::decodeAuto(*asura::ResourceIndex::readData(*te));
@@ -4448,7 +4477,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     guarded("hud weapon: Lawgiver.asr parts, bounds, skeleton chunks", [&] { hudWeaponReport(root); });
     guarded("stored messages: SMSG decoded, ids, targets, music messages", [&] { storedMessageReport(root); });
     guarded("cutscenes: SP_Menu and SP_02End multi-part models, skeletons, CUTS/CTAC/CTAT/CTEV/CTTR/CRNA chunks and type 3/0xA entities, word for word", [&] { cutsceneDump(root); });
-    guarded("hud files: chunks and sprite atlases of graphics/HUD", [&] { hudFileReport(root); });
+    guarded("hud files: chunks and sprite atlases of graphics/HUD and graphics/frontend/menus.asr", [&] { hudFileReport(root); });
     guarded("level script: logic records decoded, what starts each level", [&] { levelScriptReport(root); });
     guarded("level script dump: SP_00, SP_01 and SP_Menu records, list senders, volumes at doors and characters", [&] { levelScriptDump(root); });
     guarded("script run: our level script for 5 s per story level; SP_00, SP_01 and SP_Menu lists with targets", [&] { scriptRunReport(root); });

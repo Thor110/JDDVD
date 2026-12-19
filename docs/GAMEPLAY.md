@@ -176,7 +176,7 @@ HUD_RDreddArm_Arrest) on an arrest. While a character says a line it plays
 its "_talk" clip (the droid's "_Chat"); which clip the original plays for
 speech is not traced (ours).
 
-### Challenge and arrest shouts, and the rap sheet (traced, not yet played)
+### Challenge and arrest shouts, and the rap sheet
 
 From the Ghidra export (in our words):
 
@@ -234,11 +234,38 @@ Report 97600675 printed the tables:
   word of each record is 2, 5, 8, 10, 15, 20, 25 or 30: not read by the
   functions traced so far.
 
-Not yet in the game: the voice and offset tables and the crime table are
-data in the executable, which the game never reads; the report now
-prints them (section "arrest") with the speech files each voice has for
-categories 0 and 8..17, so they can be written into our code from the
-next report. Until then E and F play no shout and no rap sheet is drawn.
+Dredd's own lines (report 48903e86, Ghidra FUN_00515850 and FUN_0051E380):
+his speech ids are 20000 + an offset per category + a shuffled variant, 18
+categories. The executable sets each category's shuffle size (23, 16, 1,
+4, 2, 4, 3, 2, 3, 3, 2, 2, 3, 3, 3, 2, 3, 5) and the files of his speech
+folders fall in exactly those runs: 20000.. challenge (23), 20023.. taunts
+(16), 20039 stummgas, 20040.. ammo, 20044.. weapon, 20046.. health
+requests, 20050.. follow, 20053.. stay orders, then the sentences 20055..
+(1 month) to 20079.. (life, 5). So the offsets are 0, 23, 39, 40, 44, 46,
+50, 53, 55, 58, 61, 63, 65, 68, 71, 74, 76, 79 (game/RapSheet). Each
+category keeps the variant to say next and the one after, never the same
+twice running (the set-up is traced; moving on after a line is ours).
+
+In the game now (game/RapSheet, engine/Speech.cpp):
+
+* E (Challenge) says Dredd's challenge line unless his previous line is
+  still playing.
+* Every perp gets its charges when it is placed (FUN_00562750) by its NPC
+  template's word at +24, taken to be the class that function reads
+  (inferred: the template list prints SJS judges as 0x20, which has no
+  charges, and punks as 10, which get up to two crimes of 10 years or
+  less). The serving droid is class 26: one crime of at most 6 months.
+  The original's tutorial droid showed arson (15 years), which these rules
+  cannot give, so its charge comes from elsewhere (a level message or
+  event, not traced).
+* F (an arrest) sums the sentence, says Dredd's sentence line (cutting
+  his previous line short, as 0x803D does) and shows the rap sheet for
+  2.5 s: the name from the names table, at most two charges (a new one
+  pushes out the shorter one, FUN_005624B0), the sentence. Laid out as
+  FUN_004E0FF0: labels right-aligned at x 0.37, values from 0.39, the
+  charges wrapped to 0.79 with 0.01 between them, all in hudcolour at
+  1.2 x width / 1280.
+* The log has "player speech" and "rap sheet" lines for each.
 
 Placed objects (props, doors, lifts) are now lit the same way from their
 own normals and the model lights strongest at the placement (inferred:

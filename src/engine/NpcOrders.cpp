@@ -19,6 +19,7 @@
 // which sends the prop's event-3 lists and removes the object (0x440CC0).
 // Both take the prop out of the view and the collision here; that a killed
 // prop vanishes is inferred (SP_00's helmet does, in the original).
+#include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
 
 #include "core/Log.hpp"
@@ -68,6 +69,7 @@ void AssetBrowser::startingOrders(game::Actor& a) {
 }
 
 void AssetBrowser::stepOrders(float dt) {
+    const crash::Step step("stepOrders");
     for (auto& a : actors_) {
         auto* o = game::currentOrder(a);
         if (o && a.alive() && !o->route.empty()) {

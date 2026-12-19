@@ -66,6 +66,7 @@ add_library(jddvd_core STATIC
     src/game/ViewArms.cpp
     src/game/Objectives.cpp
     src/game/ActorClips.cpp
+    src/game/RapSheet.cpp
     src/game/Music.cpp
     src/game/Script.cpp
     src/game/CutscenePlayer.cpp
@@ -116,6 +117,7 @@ if(JDDVD_BUILD_GAME)
         src/engine/NpcOrders.cpp
         src/engine/Speech.cpp
         src/engine/AudioMixer.cpp
+        src/engine/Crash.cpp
         src/engine/MusicPlayer.cpp
     src/engine/GameHud.cpp
         src/engine/Engine.cpp
@@ -128,6 +130,7 @@ if(JDDVD_BUILD_GAME)
     )
     target_link_libraries(jddvd PRIVATE jddvd_core SDL3::SDL3 jddvd_warnings)
     if(WIN32)
+        target_link_libraries(jddvd PRIVATE dbghelp) # crash reports name the calls
         set_target_properties(jddvd PROPERTIES WIN32_EXECUTABLE $<CONFIG:Release>)
     endif()
     if(APPLE)

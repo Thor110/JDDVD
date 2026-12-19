@@ -524,6 +524,7 @@ it starts or cannot find.
 * Opening any in-game menu pauses the game (`FUN_00486240`), pauses sounds (`FUN_00428640`, `FUN_00426f60`, `FUN_004285b0`), pushes the root page 0x16 and then pushes the menu.
 * **Pause** (player binding +0x60) → **screen 0x1B**, title **0x20D**:
   * Left/right `bird-Arrow-left.tga` tabs at (0.03, 0.5) and (0.97, 0.5) switch to the second tab: 0x1D in story, 0x21 in multiplayer.
+  * The `bird-*` sprites (and the menus' other named sprites) are cells of the TTXT atlas in `graphics/frontend/menus.asr`; a widget keeps the hash of the name (0x46B2E0, as `textHash`). Our menu texture cache looks a name up in the atlases first, then as a texture of its own.
   * Back/cancel = the static message at 0x614758 (resume).
   * Rows are built at run time; FUN_00565e00 returns 0 on PC, so the pause menu has 9 row slots.
 * Binding +0x64 → screen 0x1D (story) or the MP scoreboard 0x21.

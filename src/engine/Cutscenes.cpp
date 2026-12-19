@@ -14,6 +14,7 @@
 // (the player keeps control); cutscene speech is not played, so the clock
 // runs from play rather than from the speech stream's start.
 
+#include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
 
 #include "core/FileSystem.hpp"
@@ -192,6 +193,7 @@ void AssetBrowser::playCutscene(std::size_t scene, std::string_view why) {
 }
 
 void AssetBrowser::stepCutscenes(float dt) {
+    const crash::Step step("stepCutscenes");
     for (std::size_t i = 0; i < cutscenePlayers_.size(); ++i) {
         auto& p = cutscenePlayers_[i];
         if (!p.playing()) continue;
@@ -329,6 +331,7 @@ int AssetBrowser::cutsceneClip(ActorMesh& mesh, const std::string& anim) {
 }
 
 void AssetBrowser::updateCutsceneGeometry() {
+    const crash::Step step("updateCutsceneGeometry");
     std::vector<game::Vec3> skinned, normals;
     for (const auto& m : cutsceneModels_) {
         const auto& p = cutscenePlayers_[m.scene];
@@ -516,6 +519,44 @@ const AssetBrowser::ActorMesh* AssetBrowser::modelMesh(const std::string& model,
     return &*slot;
 }
 
+std::uint32_t AssetBrowser::fileMaterialSlot(const asura::ResourceEntry& model, std::uint32_t material) {
+    const asura::ResourceEntry* mtrl = nullptr;
+    for (const auto* c : index_.chunksIn(model.container, "MTRL"))
+        if (c->dataOffset < model.dataOffset && (!mtrl || c->dataOffset > mtrl->dataOffset)) mtrl = c;
+    const std::uint64_t textBefore = mtrl ? mtrl->dataOffset : model.dataOffset;
+    const asura::ResourceEntry* text = nullptr;
+    for (const auto* c : index_.chunksIn(model.container, "TEXT"))
+        if (c->dataOffset < textBefore && (!text || c->dataOffset > text->dataOffset)) text = c;
+    if (!text) return levelMaterialSlot(material); // nothing before it in its file: the level's tables
+    const auto key = std::make_pair(model.container.string(), (std::uint64_t{mtrl ? mtrl->dataOffset : text->dataOffset} << 20) ^ material);
+    if (auto it = fileMaterialSlots_.find(key); it != fileMaterialSlots_.end()) return it->second;
+    const auto slot = static_cast<std::uint32_t>(rasterTextures_.size());
+    rasterTextures_.emplace_back();
+    materialTextures_.push_back(nullptr);
+    fileMaterialSlots_[key] = slot;
+    const auto textures = textChunkNames(*text);
+    const auto materials = mtrl ? mtrlChunkEntries(*mtrl) : std::vector<asura::Material>{};
+    std::uint32_t texIndex = material, flags = 0;
+    if (mtrl) {
+        if (material >= materials.size()) return slot;
+        texIndex = materials[material].slot;
+        flags = materials[material].flags;
+    }
+    if (texIndex >= textures.size()) return slot;
+    if (const auto* e = index_.find(textures[texIndex]))
+        if (auto td = asura::ResourceIndex::readData(*e)) {
+            try {
+                auto& rt = rasterTextures_[slot];
+                rt = render::makeTexture(image::decodeAuto(*td));
+                if (mtrl) {
+                    rt.cutout = false;
+                    rt.alphaBlend = (flags & 2) != 0;
+                }
+            } catch (const std::exception&) {}
+        }
+    return slot;
+}
+
 std::uint32_t AssetBrowser::levelMaterialSlot(std::uint32_t material) {
     if (material < materialTextures_.size() && material < rasterTextures_.size() && rasterTextures_[material].width > 0) return material;
     if (auto it = levelExtraSlots_.find(material); it != levelExtraSlots_.end()) return it->second;
@@ -562,6 +603,7 @@ bool AssetBrowser::cutsceneCamera() {
 
 // Particle emitters (game/Particles, docs/EFFECTS.md).
 void AssetBrowser::stepParticles(float dt) {
+    const crash::Step step("stepParticles");
     for (auto& e : particles_) e.step(dt);
 }
 

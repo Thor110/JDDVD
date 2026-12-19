@@ -48,6 +48,17 @@ public:
     // (the menus name their sprites without a folder), then as a loose
     // file under the data folder.
     SDL_Texture* get(std::string_view name);
+    // A named sprite: a sprite of a TTXT atlas (the menus' sprites, such as
+    // "bird-Arrow-left.tga", are cells of graphics/frontend/menus.asr's
+    // atlas, which the original finds by the name's hash, 0x46B2E0), else a
+    // whole texture of that name. `src` is the cell in pixels; w and h its
+    // size on the original's reference screen.
+    struct Sprite {
+        SDL_Texture* texture = nullptr;
+        SDL_FRect src{};
+        float w = 0, h = 0;
+    };
+    bool sprite(std::string_view name, Sprite& out);
     void setDataRoot(std::filesystem::path root) { root_ = std::move(root); }
     [[nodiscard]] SDL_Renderer* renderer() const { return renderer_; }
     [[nodiscard]] const asura::ResourceIndex& index() const { return index_; }
@@ -58,6 +69,12 @@ private:
     std::filesystem::path root_;
     std::unordered_map<std::string, SDL_Texture*> cache_;
     std::unordered_map<std::string, const asura::ResourceEntry*> byFileName_; // built on first use
+    struct AtlasCell {
+        std::string texture;
+        float u0 = 0, v0 = 0, u1 = 0, v1 = 0, width = 0, height = 0;
+    };
+    std::unordered_map<std::string, AtlasCell> atlasCells_; // lower-case sprite name -> cell
+    bool atlasesRead_ = false;
 };
 
 class UiFont {

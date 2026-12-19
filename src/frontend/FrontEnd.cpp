@@ -535,11 +535,12 @@ void FrontEnd::build() {
     }
     // The objectives tab (page 0x1D, constructor FUN_0048d6b0): opened by
     // the Scores key or from the pause page's arrows; the game stays
-    // paused. Its own list layout is only partly traced
-    // (docs/OBJECTIVES.md 6.2): the game draws the HUD's list layout in it.
+    // paused. A list page with no rows (the panel, its header and corner
+    // brackets, titled "OBJECTIVES", string 1); the game draws the
+    // objectives inside it (docs/OBJECTIVES.md 6.2).
     {
         auto& p = menus_.add(screen::kObjectives);
-        p.listHidden = true;
+        p.title = str(1, "OBJECTIVES");
         p.layout = Page::kNoBackRow;
         p.onBack = [this] {
             menus_.closeAll();

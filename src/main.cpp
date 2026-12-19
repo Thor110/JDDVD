@@ -1,5 +1,6 @@
 #include "core/FileSystem.hpp"
 #include "core/Log.hpp"
+#include "engine/Crash.hpp"
 #include "engine/Engine.hpp"
 #include "engine/GameData.hpp"
 #include "formats/image/Image.hpp"
@@ -95,6 +96,7 @@ int main(int argc, char* argv[]) {
     // what the level scripts did, for reports.
     if (const char* base = SDL_GetBasePath()) jddvd::log::setFile(std::filesystem::path(reinterpret_cast<const char8_t*>(base)) / "jddvd.log");
     else jddvd::log::setFile("jddvd.log");
+    jddvd::crash::install();
 
     if (installPath) return runInstall(*installPath);
 

@@ -20,7 +20,7 @@ is copied.
 | Marker points (ENTI 0x800B): shown on 3, hidden on 4, removed on 2 | engine/ObjectivesPlay | Record from the code; messages inferred |
 | Objective's own marker (0x560F90) | engine/ObjectivesPlay | From the code |
 | Marker drawing (0x4E6330): diamond, pointer, distance, off-screen pointer | engine/GameHud | From the code (docs/HUD.md 3.10) |
-| The objectives list on the Scores key (Tab, page 0x1D) | frontend (page 0x1D) + engine/ObjectivesPlay | A menu page: opening it pauses play and sounds like the pause page (0x486240), Tab or Escape closes it, left/right switch with the pause page. The page's own layout is not in the export: we draw the HUD's list layout (0x4E0DE0) in the menu area until the report dumps 0x48D8E0. When the list would run past 0.9 of the area its text and gaps shrink until it fits (ours; the user saw it run off the screen). Until this round it was an overlay while Tab was held, over a running game |
+| The objectives list on the Scores key (Tab, page 0x1D) | frontend (page 0x1D) + engine/ObjectivesPlay | A menu page: opening it pauses play and sounds like the pause page (0x486240), Tab or Escape closes it, left/right switch with the pause page. It is a list page with no rows (panel, header, corner brackets, title "OBJECTIVES") with the objectives drawn as the page's draw method (0x48D8E0, section 6.2) lays them out. Not done: the page's scroll (+0x114) for lists longer than the panel |
 
 The report's first section lists every `objs` chunk as decoded and every
 marker point; its executable section dumps the vtables and handlers below
@@ -528,24 +528,30 @@ Constructor [C]:
   arg 2), size 1.0 × 1.36, colour 0xFF4DC7FF, sharing state +0x2D4: page/scroll arrows;
 * fields +0x228 = 0x70, +0x2C4 = 0x67, +0x2CC = 0x1B.
 
-The draw method's first 192 bytes [C, disassembled from the report]:
+The draw method [C, disassembled from the bytes report 48903e86 dumped, 0x48D8E0..0x48DCF0]:
 
-1. Set the page flags +0x110/+0x111.
-2. Take page+0x238 (the player controller) → +0xB8 (**the client objectives mirror**). Return if
-   there is none, or if +0x7C ≥ +0x84 (the page's fade/scroll state).
-3. Select font 0x671B08.
-4. width = screenW · [0x5EC540] (the same factor the results page uses).
-5. Base y = (result of `FUN_00491010`)+4 + page+0x114 (scroll) + [0x5EC53C] (the results page's
-   line step).
-6. Test page+0x114 > 0 (scrolled), then the loop begins.
+1. Set the page flags +0x110/+0x111. Take page+0x238 (the player controller) → +0xB8 (the
+   client objectives mirror); return if there is none or the page is fading.
+2. Font 0x671B08; scale s = screen width × [0x5EC540] (0.0008).
+3. y = the panel header's bottom (FUN_00491010: the panel top 0.067 from FUN_00490D40 plus the
+   header) + the scroll (+0x114) + [0x5EC53C] (0.05). +0x111 = scrolled (an arrow up).
+4. Two groups: first the nodes with +0x16 set (fatal, primary), then the others. In each group
+   first the nodes that are not complete, then the complete ones. Only nodes whose vtable +0x10
+   says they show.
+5. Before a group's first node: its heading, string 0x327 "PRIMARY" or 0x328 "SECONDARY", at
+   x 0.1 (wrap to 0.8), scale s × 1.2, white, flags 0x81; y = the pen y after it.
+6. Per node: the status text (vtable +0x34: "%d/%d" for a counter in progress, else the state's
+   word; arrest objectives add "\nArrested: %d", FUN_00560470) right-aligned at x 0.9,
+   scale s, flags 9, coloured by state: failed 0xFFFF0000, complete 0xFF00FF00, in progress
+   0xFFFFFF00. The title (+0x24) on the same y at x 0.1, scale s × 1.2, 0xFF4DC7FF, flags 0x81.
+   Only for a node in progress: the description (+0x28) below the title at x 0.2, scale s,
+   0xFFFFFF00, flags 0x81 (in a clip rect from 0.2, 0.7 wide).
+7. Next y = the lower of the status's and the text's pen y + 0.05; +0x110 = more below (an arrow
+   down) when that passes the page's bottom (+0x84).
 
-The rest is not available. By its constants it clearly shares the results page's two-column style
-(labels 0xFF4DC7FF, values white right-aligned, scale 0.8), and it iterates the same client list.
-The layout of title, description and status lines in it is **[U]**.
-
-Ask the report tool for the next ~0x380 bytes of 0x48D8E0 and the floats at 0x5EC53C and 0x5EC540
-(section 7). Until then, the faithful fallback is the `FUN_004e0de0` layout (6.1) inside the page,
-with the arrows scrolling page+0x114.
+The page's left and right arrows are cells of the menu atlas (graphics/frontend/menus.asr, TTXT),
+found by the name's hash (0x46B2E0); we drew them only when a loose texture had that name, so they
+never showed. The menu texture cache now looks names up in every TTXT atlas first.
 
 ### 6.3 Arcade HUD counter (`FUN_004e26f0`) [C/U]
 

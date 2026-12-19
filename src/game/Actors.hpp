@@ -21,6 +21,8 @@
 #include <string_view>
 #include <vector>
 
+#include "game/RapSheet.hpp"
+
 namespace jddvd::game {
 
 enum class Faction { Civilian, Judge, Perp, Undead };
@@ -42,6 +44,9 @@ struct Actor {
 
     std::uint32_t entityId = 0;
     std::string templateName, model; // model: the PCChars file's name
+    std::uint32_t character = 0;     // model number (game::kCharacterNames), the rap sheet's name pick
+    std::uint32_t npcClass = 0;      // the NPC template's word at +24 (inferred: the class 0x562750 reads)
+    std::vector<Charge> charges;     // the perp's rap sheet (game/RapSheet)
     Vec3 position{};                 // feet, engine space (y up)
     float yaw = 0;                   // engine yaw (as the camera's)
     Faction faction = Faction::Civilian;

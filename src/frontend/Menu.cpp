@@ -43,27 +43,27 @@ void Ui::text(const ui::UiFont* f, const std::string& s, float nx, float ny, flo
 }
 
 bool Ui::sprite(const std::string& name, float nx, float ny, float kx, float ky, std::uint32_t colour, float alpha, SDL_FlipMode flip) const {
-    SDL_Texture* t = textures ? textures->get(name) : nullptr;
-    if (!t) return false;
-    float tw = 0, th = 0;
-    SDL_GetTextureSize(t, &tw, &th);
-    const float w = tw * spriteScale() * kx, h = th * spriteScale() * ky;
+    ui::TextureCache::Sprite sp;
+    if (!textures || !textures->sprite(name, sp)) return false;
+    SDL_Texture* t = sp.texture;
+    const float w = sp.w * spriteScale() * kx, h = sp.h * spriteScale() * ky;
     const SDL_FRect dst{x(nx) - w / 2, y(ny) - h / 2, w, h};
     const auto c = argb(colour);
     SDL_SetTextureColorModFloat(t, c.r, c.g, c.b);
     SDL_SetTextureAlphaModFloat(t, c.a * alpha);
-    SDL_RenderTextureRotated(r, t, nullptr, &dst, 0.0, nullptr, flip);
+    SDL_RenderTextureRotated(r, t, &sp.src, &dst, 0.0, nullptr, flip);
     return true;
 }
 
 bool Ui::stretch(const std::string& name, float nx0, float ny0, float nx1, float ny1, std::uint32_t colour, float alpha) const {
-    SDL_Texture* t = textures ? textures->get(name) : nullptr;
-    if (!t) return false;
+    ui::TextureCache::Sprite sp;
+    if (!textures || !textures->sprite(name, sp)) return false;
+    SDL_Texture* t = sp.texture;
     const SDL_FRect dst{x(nx0), y(ny0), x(nx1) - x(nx0), y(ny1) - y(ny0)};
     const auto c = argb(colour);
     SDL_SetTextureColorModFloat(t, c.r, c.g, c.b);
     SDL_SetTextureAlphaModFloat(t, c.a * alpha);
-    SDL_RenderTexture(r, t, nullptr, &dst);
+    SDL_RenderTexture(r, t, &sp.src, &dst);
     return true;
 }
 

@@ -1,5 +1,6 @@
 // The first-person arms and gun (game/ViewArms.hpp has what the original
 // does and where it was found).
+#include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
 #include "core/Log.hpp"
 #include "formats/image/Image.hpp"
@@ -79,6 +80,7 @@ void AssetBrowser::playViewAction(std::uint32_t action, bool loop, float blend) 
 }
 
 void AssetBrowser::stepViewArms(float dt, float groundSpeed) {
+    const crash::Step step("stepViewArms");
     loadViewArms();
     const auto weapon = game::hudWeaponId(gamePlayer_.weapon);
     if (weapon != viewWeaponId_) {

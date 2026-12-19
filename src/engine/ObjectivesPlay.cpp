@@ -137,52 +137,69 @@ void AssetBrowser::hudMarkers(HudState& s) const {
             if (const auto p = entityPosition(n->markerId)) add(*p, hud_.colour);
 }
 
-// The objectives on the Scores key (Tab), drawn in page 0x1D, which pauses
-// the game: the page's own layout is not in the export yet, so this is the
-// HUD's objectives list (FUN_004E0DE0), in the menu area:
-// "OBJECTIVES:" at (0.1, 0.25), then per active objective its title at
-// (0.1, y) from y 0.35, the description wrapped in (0.2..0.7) below it and
-// the status word at x 0.725; 0.05 between objectives. Ours: when the list
-// would run past 0.9 of the area, the text and gaps shrink until it fits
-// (the original's long lists are not traced).
+// The objectives page (0x1D, opened by the Scores key, Tab), as its draw
+// method lays it out (0x48D8E0, disassembled from the report's bytes):
+// the menu panel and title come from the page itself; the list starts 0.05
+// below the panel's header (plus the page's scroll), text scale is the
+// screen width x 0.0008. Objectives go in two groups, primary (fatal) first
+// under "PRIMARY" (string 0x327), then the others under "SECONDARY"
+// (0x328), each heading white at x 0.1 (x 1.2) shown only when its group
+// has a visible objective; within a group the unfinished ones come before
+// the complete ones. Per objective: the status right-aligned at x 0.9 in
+// its state's colour (failed red, complete green, in progress yellow), the
+// title at x 0.1 in hudcolour 0xFF4DC7FF (x 1.2) on the same line, and
+// only while it is in progress the description below in yellow from x 0.2.
+// The next objective starts 0.05 below whichever ran lower, the status or
+// the text.
 void AssetBrowser::drawObjectivesList(const SDL_FRect& area) {
     const auto* f = hud_.font();
     if (!f || !f->loaded()) return;
     const float w = area.w, h = area.h, x0 = area.x, y0 = area.y;
-    const float k = w / 1280.0f;
+    const float s = w * 0.0008f;
     auto rgba = [](std::uint32_t argb) {
         return SDL_FColor{static_cast<float>(argb >> 16 & 0xFF) / 255, static_cast<float>(argb >> 8 & 0xFF) / 255,
-                          static_cast<float>(argb & 0xFF) / 255, 1};
+                          static_cast<float>(argb & 0xFF) / 255, static_cast<float>(argb >> 24 & 0xFF) / 255};
     };
-    const SDL_FColor white{1, 1, 1, 1};
+    constexpr float kPanelTop = 0.067f, kHeader = 0.087f; // FUN_00490D40, FUN_00491010
+    float y = y0 + h * (kPanelTop + kHeader + 0.05f);
     const auto listed = objectives_.listed();
-    // The list's height at a given fit: titles, descriptions and gaps.
-    auto listHeight = [&](float fit) {
-        float total = 0;
-        for (const auto* n : listed) {
-            const float tall = f->height(scriptText(0, n->description), k * 1.25f * fit, ui::kTextLeft | ui::kTextWrap, w * 0.5f);
-            total += h * 0.06f * fit + std::max(h * 0.04f * fit, tall) + h * 0.05f * fit;
-        }
-        return total;
-    };
-    float fit = 1;
-    while (fit > 0.4f && h * 0.35f + listHeight(fit) > h * 0.9f) fit -= 0.05f;
-    f->draw(renderer_, scriptText(0, 1).empty() ? "OBJECTIVES:" : scriptText(0, 1) + ":", x0 + w * 0.1f, y0 + h * 0.25f, k * 1.75f, white, ui::kTextLeft);
-    float y = y0 + h * 0.35f;
-    for (const auto* n : listed) {
-        f->draw(renderer_, scriptText(0, n->title), x0 + w * 0.1f, y, k * 1.5f * fit, white, ui::kTextLeft);
-        y += h * 0.06f * fit;
-        std::uint32_t word = 0, argb = 0;
-        game::Objectives::status(n->state, word, argb);
-        std::string st = scriptText(0, word);
-        if (n->counter && n->state == game::objective::kInProgress) {
-            st = std::format("{}/{}", n->progress, n->target);
-            argb = n->progress == n->target ? 0xFF00FF00u : 0xFFFFFF00u;
-        }
-        f->draw(renderer_, st, x0 + w * 0.725f, y, k * 1.25f * fit, rgba(argb), ui::kTextLeft);
-        const float tall = f->draw(renderer_, scriptText(0, n->description), x0 + w * 0.2f, y, k * 1.25f * fit, SDL_FColor{1, 1, 0, 1},
-                                   ui::kTextLeft | ui::kTextWrap, w * 0.5f);
-        y += std::max(h * 0.04f * fit, tall) + h * 0.05f * fit;
+    for (int group = 0; group < 2; ++group) {
+        bool heading = true;
+        for (int done = 0; done < 2; ++done)
+            for (const auto* n : listed) {
+                if (n->fatal != (group == 0)) continue;
+                if ((n->state == game::objective::kComplete) != (done == 1)) continue;
+                if (heading) {
+                    const float used = f->draw(renderer_, scriptText(0, group == 0 ? 0x327u : 0x328u), x0 + w * 0.1f, y, s * 1.2f,
+                                               SDL_FColor{1, 1, 1, 1}, ui::kTextLeft | ui::kTextWrap, w * 0.8f);
+                    y += used;
+                    heading = false;
+                }
+                std::uint32_t word = 0, argb = 0;
+                game::Objectives::status(n->state, word, argb);
+                std::string st = n->counter && n->state == game::objective::kInProgress ? std::format("{}/{}", n->progress, n->target)
+                                                                                         : scriptText(0, word);
+                if (n->kind == 5 && n->own.size() > 3 && n->own[3] != 0) st += std::format("\n{} {}", scriptText(0, 0x9B), n->progress);
+                float statusBottom = y;
+                {
+                    float line = y;
+                    std::size_t from = 0;
+                    while (from <= st.size()) {
+                        const auto to = st.find('\n', from);
+                        const auto part = st.substr(from, to == std::string::npos ? std::string::npos : to - from);
+                        line += f->draw(renderer_, part, x0 + w * 0.9f, line, s, rgba(argb), ui::kTextRight);
+                        if (to == std::string::npos) break;
+                        from = to + 1;
+                    }
+                    statusBottom = line;
+                }
+                float textBottom = y + f->draw(renderer_, scriptText(0, n->title), x0 + w * 0.1f, y, s * 1.2f, rgba(0xFF4DC7FFu),
+                                               ui::kTextLeft | ui::kTextWrap, w * 0.8f);
+                if (n->state == game::objective::kInProgress)
+                    textBottom += f->draw(renderer_, scriptText(0, n->description), x0 + w * 0.2f, textBottom, s, rgba(0xFFFFFF00u),
+                                          ui::kTextLeft | ui::kTextWrap, w * 0.7f);
+                y = std::max(statusBottom, textBottom) + h * 0.05f;
+            }
     }
 }
 

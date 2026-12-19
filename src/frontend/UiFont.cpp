@@ -2,6 +2,7 @@
 
 #include "core/FileSystem.hpp"
 #include "core/Log.hpp"
+#include "formats/asura/SpriteAtlas.hpp"
 #include "formats/image/Image.hpp"
 
 #include <algorithm>
@@ -69,6 +70,53 @@ SDL_Texture* TextureCache::get(std::string_view name) {
     if (!tex) log::debug("ui: no texture '{}'", name);
     cache_.emplace(key, tex);
     return tex;
+}
+
+bool TextureCache::sprite(std::string_view name, Sprite& out) {
+    auto lower = [](std::string_view v) {
+        std::string l(v);
+        for (auto& c : l) c = static_cast<char>((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
+        return l;
+    };
+    if (!atlasesRead_) {
+        atlasesRead_ = true;
+        std::size_t atlases = 0;
+        for (const auto& e : index_.chunks()) {
+            if (e.chunkTag != "TTXT") continue;
+            auto data = asura::ResourceIndex::readData(e);
+            if (!data) continue;
+            try {
+                const auto a = asura::decodeTTXT(*data);
+                ++atlases;
+                for (const auto& sp : a.sprites)
+                    atlasCells_.emplace(lower(sp.name), AtlasCell{a.texture, sp.u0, sp.v0, sp.u1, sp.v1, sp.width, sp.height});
+            } catch (const std::exception& ex) {
+                log::warn("sprite atlas in {}: {}", e.container.filename().string(), ex.what());
+            }
+        }
+        log::info("ui: {} sprites in {} atlases", atlasCells_.size(), atlases);
+    }
+    if (auto it = atlasCells_.find(lower(name)); it != atlasCells_.end()) {
+        const auto& c = it->second;
+        if (SDL_Texture* t = get(c.texture)) {
+            float tw = 0, th = 0;
+            SDL_GetTextureSize(t, &tw, &th);
+            out.texture = t;
+            out.src = SDL_FRect{c.u0 * tw, c.v0 * th, (c.u1 - c.u0) * tw, (c.v1 - c.v0) * th};
+            out.w = (c.u1 - c.u0) * c.width;
+            out.h = (c.v1 - c.v0) * c.height;
+            return true;
+        }
+    }
+    SDL_Texture* t = get(name);
+    if (!t) return false;
+    float tw = 0, th = 0;
+    SDL_GetTextureSize(t, &tw, &th);
+    out.texture = t;
+    out.src = SDL_FRect{0, 0, tw, th};
+    out.w = tw;
+    out.h = th;
+    return true;
 }
 
 std::u32string decodeUtf8(std::string_view s) {

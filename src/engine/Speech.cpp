@@ -23,6 +23,8 @@
 #include "core/FileSystem.hpp"
 #include "core/Log.hpp"
 #include "formats/asura/Chunks.hpp"
+#include "frontend/UiFont.hpp"
+#include "game/RapSheet.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -140,6 +142,80 @@ void AssetBrowser::tannoyMessage(Tannoy& t, std::uint16_t type) {
         if (mixer_ && t.voice >= 0) mixer_->stop(t.voice);
         t.voice = -1;
     }
+}
+
+// Dredd's own lines (FUN_0051EB90 with the player's speaker, +0x78):
+// 20000 + the category's offset + its shuffled variant. The challenge
+// waits for his previous line to end; the arrest line cuts it short
+// (0x803D stops the request at player +0xA4 first).
+void AssetBrowser::sayPlayerLine(std::uint32_t category, bool interrupt) {
+    if (playerVoice_ >= 0 && mixer_ && mixer_->playing(playerVoice_)) {
+        if (!interrupt) {
+            log::info("player speech: category {} not said, his previous line is still playing", category);
+            return;
+        }
+        mixer_->stop(playerVoice_);
+    }
+    const auto id = playerSpeech_.next(category);
+    if (id == 0) return;
+    playerVoice_ = playSpeech(id, nullptr, 0, 0);
+    log::info("player speech: category {} -> speech {}", category, id);
+}
+
+// Message 0x803D (the perp gives the player its charges): the rap sheet
+// takes them, the sentence picks Dredd's line, and the HUD shows the sheet
+// for 2.5 s (FUN_004E0FF0 draws it; the name is picked on its first frame).
+void AssetBrowser::showRapSheet(const game::Actor& perp) {
+    loadTextTables();
+    std::vector<game::Charge> sheet;
+    for (const auto& c : perp.charges) game::addCharge(sheet, c.crime, c.count);
+    const auto months = game::sentenceMonths(sheet);
+    const auto bucket = game::sentenceBucket(months);
+    sayPlayerLine(game::sentenceCategory(bucket), true);
+
+    rapSheet_ = {};
+    rapSheet_.time = game::kRapSheetSeconds;
+    if (perp.character == game::kNamedCharacter) {
+        rapSheet_.name = scriptText(0, game::kNamedCharacterText);
+    } else {
+        const auto n = game::pickName(perp.character, rapRandom_);
+        const auto names = asura::textHash("names");
+        rapSheet_.name = scriptText(names, static_cast<std::uint32_t>(n.surname)) + ", " + scriptText(names, static_cast<std::uint32_t>(n.first));
+        if (n.nickname >= 0) rapSheet_.name += " '" + scriptText(names, static_cast<std::uint32_t>(n.nickname)) + "'";
+    }
+    for (const auto& c : sheet) rapSheet_.charges.push_back(scriptText(0, game::kCrimes[c.crime].text));
+    const auto st = game::sentenceText(bucket);
+    rapSheet_.sentence = st.unit == game::kTextLife ? scriptText(0, game::kTextLife) : std::format("{} {}", st.number, scriptText(0, st.unit));
+    std::string list;
+    for (const auto& c : sheet) list += std::format(" [crime {} x{}]", c.crime, c.count);
+    log::info("rap sheet: {} ({}, class {}):{} -> {} months, bucket {} \"{}\", name \"{}\"", perp.entityId, perp.templateName, perp.npcClass, list,
+              months, bucket, rapSheet_.sentence, rapSheet_.name);
+}
+
+// FUN_004E0FF0: labels right-aligned at x 0.37, values left at 0.39, in
+// hudcolour at 1.2 x width / 1280. "Name :" at y 0.25; "Charges :" at 0.29
+// with each charge wrapped in 0.39..0.79 and the next one 0.01 below the
+// last line; "Sentence :" below the charges.
+void AssetBrowser::drawRapSheet(float w, float h, float dt) {
+    if (rapSheet_.time <= 0) return;
+    rapSheet_.time -= dt;
+    const auto* f = hud_.font();
+    if (!f || !f->loaded()) return;
+    const float scale = w / 1280.0f * 1.2f;
+    const auto c = hud_.colour;
+    const SDL_FColor col{static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f,
+                         static_cast<float>(c & 0xFF) / 255.0f, static_cast<float>(std::clamp(hud_.hudAlpha, 0, 255)) / 255.0f};
+    const float labelX = w * 0.37f, valueX = w * 0.39f;
+    f->draw(renderer_, scriptText(0, game::kTextName), labelX, h * 0.25f, scale, col, ui::kTextRight);
+    f->draw(renderer_, rapSheet_.name, valueX, h * 0.25f, scale, col, ui::kTextLeft);
+    float y = h * 0.29f;
+    f->draw(renderer_, scriptText(0, game::kTextCharges), labelX, y, scale, col, ui::kTextRight);
+    for (const auto& charge : rapSheet_.charges) {
+        const float used = f->draw(renderer_, charge, valueX, y, scale, col, ui::kTextLeft | ui::kTextWrap, w * 0.40f);
+        y += used + h * 0.01f;
+    }
+    f->draw(renderer_, scriptText(0, game::kTextSentence), labelX, y, scale, col, ui::kTextRight);
+    f->draw(renderer_, rapSheet_.sentence, valueX, y, scale, col, ui::kTextLeft);
 }
 
 } // namespace jddvd

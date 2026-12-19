@@ -1,3 +1,4 @@
+#include "engine/Crash.hpp"
 #include "core/Log.hpp"
 #include "engine/AssetBrowser.hpp"
 
@@ -509,6 +510,7 @@ void AssetBrowser::stopMusic(float fade) {
 }
 
 void AssetBrowser::updateMusic() {
+    const crash::Step step("updateMusic");
     const Uint64 now = SDL_GetTicks();
     const float dt = musicTicks_ ? static_cast<float>(now - musicTicks_) / 1000.0f : 0.0f;
     musicTicks_ = now;
@@ -647,6 +649,7 @@ void AssetBrowser::stopAmbience() {
 // the distance every frame (0x428C90). Not done: panning (flag bit 1) and
 // the occlusion test (bit 3: 0.2 when out of sight).
 void AssetBrowser::updateAmbience() {
+    const crash::Step step("updateAmbience");
     const Uint64 now = gameTicks();
     const float dt = ambienceTicks_ ? std::min(static_cast<float>(now - ambienceTicks_) / 1000.0f, 0.25f) : 0.0f;
     ambienceTicks_ = now;
@@ -941,6 +944,7 @@ void AssetBrowser::loadMaterialTextures() {
     levelTextureNames_ = names;
     levelMaterials_ = materials;
     levelExtraSlots_.clear();
+    fileMaterialSlots_.clear();
     std::size_t found = 0, blended = 0;
     materialTextures_.assign(levelMesh_->maxMaterial + 1, nullptr);
     rasterTextures_.assign(materialTextures_.size(), render::Texture{});
@@ -1677,6 +1681,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
 // (scaled up to the window), every core drawing its share of the rows.
 void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, float w, float h, float top, float focal, float nearZ,
                                 bool levelTextured, const std::function<std::array<float, 3>(const std::array<float, 3>&)>& toView) {
+    const crash::Step step("renderRaster");
     const float areaH = h - top - 16; // as renderModel lays out the view
     const float s = std::min(1.0f, 720.0f / std::max(areaH, 1.0f));
     const int rw = std::max(1, static_cast<int>(w * s)), rh = std::max(1, static_cast<int>(areaH * s));
@@ -1814,6 +1819,7 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
 }
 
 void AssetBrowser::render(float w, float h) {
+    const crash::Step step("render");
     SDL_SetRenderDrawColor(renderer_, 40, 40, 46, 255);
     SDL_RenderClear(renderer_);
     const float top = 58;

@@ -18,6 +18,7 @@
 #include "formats/asura/Cutscene.hpp"
 #include "formats/asura/Lights.hpp"
 #include "game/CutscenePlayer.hpp"
+#include "game/RapSheet.hpp"
 #include "game/ViewArms.hpp"
 #include "game/Objectives.hpp"
 #include "formats/asura/Objectives.hpp"
@@ -2805,6 +2806,63 @@ void testActors() {
 
 } // namespace
 
+void testRapSheet() {
+    using namespace jddvd::game;
+    // The table runs in rising sentence up to record 45, as pickCrime needs.
+    CHECK(kCrimes[1].months == 1 && kCrimes[49].months == 1200 && kCrimes[41].months == 180);
+    CHECK(sentenceBucket(0) == 0 && sentenceBucket(1) == 1 && sentenceBucket(2) == 3 && sentenceBucket(7) == 12);
+    CHECK(sentenceBucket(180) == 180 && sentenceBucket(181) == 240 && sentenceBucket(241) == 1200);
+    CHECK(sentenceCategory(1) == 8 && sentenceCategory(180) == 15 && sentenceCategory(240) == 16 && sentenceCategory(1200) == 17);
+    const auto fifteen = sentenceText(180);
+    CHECK(fifteen.number == 15 && fifteen.unit == kTextYears);
+    CHECK(sentenceText(12).unit == kTextYear && sentenceText(1).unit == kTextMonth && sentenceText(6).number == 6);
+    CHECK(sentenceText(1200).unit == kTextLife);
+    std::mt19937 rng(7);
+    for (int i = 0; i < 200; ++i) {
+        const auto small = pickCrime(0, 6, rng);
+        CHECK(small >= 1 && small <= 10);
+        const auto big = pickCrime(0, 120, rng);
+        CHECK(big >= 1 && big <= 34);
+    }
+    // At most two charges; a repeat counts once more; the shortest goes.
+    std::vector<Charge> sheet;
+    addCharge(sheet, 3, 1);
+    addCharge(sheet, 41, 1);
+    addCharge(sheet, 41, 5);
+    CHECK(sheet.size() == 2 && sheet.front().crime == 41 && sheet.front().count == 2);
+    addCharge(sheet, 29, 1);
+    CHECK(sheet.size() == 2 && sheet.front().crime == 29 && sheet.back().crime == 41);
+    CHECK(sentenceMonths(sheet) == 120 + 2 * 180);
+    CHECK(startingCharges(1, rng).empty() && startingCharges(0x20, rng).empty());
+    for (int i = 0; i < 50; ++i) {
+        const auto droid = startingCharges(26, rng);
+        CHECK(droid.size() == 1 && kCrimes[droid.front().crime].months <= 6);
+        const auto punk = startingCharges(10, rng);
+        CHECK(!punk.empty() && punk.size() <= 2);
+    }
+    CHECK(genderOf(1) == 1 && genderOf(0) == 0 && genderOf(36) == 2);
+    for (int i = 0; i < 50; ++i) {
+        const auto n = pickName(1, rng);
+        CHECK(n.surname >= 0 && n.surname < 99 && n.first >= 100 && n.first < 199);
+        CHECK(n.nickname == -1 || (n.nickname >= 300 && n.nickname < 388));
+        CHECK(pickName(36, rng).first >= 200);
+    }
+    // Dredd's lines: the offsets follow the counts, and a category never
+    // says the same line twice running.
+    for (std::size_t c = 1; c < kPlayerSpeechCategories; ++c)
+        CHECK(kPlayerSpeechOffset[c] == kPlayerSpeechOffset[c - 1] + kPlayerSpeechCount[c - 1]);
+    PlayerSpeech speech(3);
+    std::uint32_t last = 0;
+    for (int i = 0; i < 100; ++i) {
+        const auto id = speech.next(kSpeechChallenge);
+        CHECK(id >= 20000 && id < 20023 && id != last);
+        last = id;
+    }
+    const auto life = speech.next(17);
+    CHECK(life >= 20079 && life < 20084);
+    CHECK(speech.next(18) == 0);
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"BinaryReader", testBinaryReader},
@@ -2828,6 +2886,7 @@ int main() {
         {"Rasterizer", testRasterizer},
         {"WorldSpace", testWorldSpace},
         {"Meshes", testMeshes},
+        {"RapSheet", testRapSheet},
         {"CmpRoundTrip", testCmpRoundTrip},
         {"MultiMesh", testMultiMesh},
         {"Emod", testEmod},

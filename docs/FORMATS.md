@@ -144,8 +144,14 @@ multiple of 3.
 
 Rigid (id 2): the same, but a u32 hash replaces the name and vertices are 32
 bytes (pos, normal, uv). **806/806 decode**; 243 end exactly, 563 have 8
-trailing bytes (the next report dumps one whole). The hash matches a `SHAP`
+trailing bytes. The hash matches a `SHAP`
 chunk, which gives the source path, e.g. `objects/weapons/lawgiver_shell.asr`.
+From the original's loader (0x483BF0): the four header words are an unknown
+word, the vertex count, the index count and the **material**: an entry of
+the material table current when the mesh loads (0x4045C0), that is the last
+`MTRL` before the mesh in its file. The 8 trailing bytes are read only when
+the chunk's version is above 0: a u32 kept with the mesh, then a u32 that,
+when not 0, names another resource by hash (0x476210; meaning not traced).
 
 Multi-part (id 5). Exact size match on both samples (78,266 and 17,348 bytes):
 
@@ -746,8 +752,12 @@ docs/SCRIPTING.md 7a and formats/asura/Tannoy.hpp.
 
 The browser draws every placed entity whose hash finds a mesh, preferring
 the copy in the level's own file (the resource index lists every rigid mesh
-with tag "RIGD", duplicates included). A rigid mesh has no material of its
-own: its texture is the one name in the TEXT list stored just before it.
+with tag "RIGD", duplicates included). Its texture is its material (the
+header's fourth word) in the last `MTRL` before the mesh, whose slot names an
+entry of the last `TEXT` before that `MTRL`: each `MTRL` resolves its slots
+through the texture table when it loads (0x438F90 via 0x406800). Earlier
+we took the front name of the `TEXT` just before the mesh, which left every
+mesh stored after an empty `TEXT` untextured (the tutorial's computers).
 
 ### Mount points (HMPT v1) — not decoded yet
 

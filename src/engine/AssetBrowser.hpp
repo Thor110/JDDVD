@@ -4,6 +4,9 @@
 // output and mesh decoding against the real data.
 
 #include "formats/asura/Animation.hpp"
+#include <map>
+#include <random>
+#include <utility>
 #include "formats/asura/Chunks.hpp"
 #include "formats/asura/Collision.hpp"
 #include "formats/asura/Skeleton.hpp"
@@ -45,6 +48,7 @@
 #include <filesystem>
 #include <functional>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -308,6 +312,7 @@ private:
     // the original's door logic is traced).
     struct PropMesh {
         std::vector<std::array<float, 3>> pos; // data space
+        std::vector<std::array<float, 3>> normal; // data space
         std::vector<std::array<float, 2>> uv;
         std::vector<std::array<std::uint32_t, 3>> tris;
         std::uint32_t material = 0;
@@ -414,6 +419,13 @@ private:
     std::vector<std::string> levelTextureNames_;
     std::vector<asura::Material> levelMaterials_;
     std::unordered_map<std::uint32_t, std::uint32_t> levelExtraSlots_;
+    // The raster slot for material `material` as a model stored at `model`
+    // sees it: an entry of the last MTRL before it in its file, whose
+    // texture is an entry of the last TEXT before that MTRL (0x483BF0 reads
+    // the rigid mesh's material through 0x4045C0; 0x438F90 resolves each
+    // MTRL entry through the texture table when it loads).
+    std::uint32_t fileMaterialSlot(const asura::ResourceEntry& model, std::uint32_t material);
+    std::map<std::pair<std::string, std::uint64_t>, std::uint32_t> fileMaterialSlots_;
     void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
     void pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const;
     // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye
@@ -552,6 +564,18 @@ private:
         std::uint64_t since = 0;
     } frameStats_;
     game::Rules rules_;
+    // Dredd's shouts and the rap sheet (game/RapSheet, docs/GAMEPLAY.md).
+    game::PlayerSpeech playerSpeech_;
+    int playerVoice_ = -1;            // the player's speech request (player +0xA4), while it plays
+    std::mt19937 rapRandom_{0x52415053u};
+    struct RapSheetShown {
+        std::string name, sentence;
+        std::vector<std::string> charges;
+        float time = 0;               // hud+0x14C: seconds left
+    } rapSheet_;
+    void sayPlayerLine(std::uint32_t category, bool interrupt);
+    void showRapSheet(const game::Actor& perp);
+    void drawRapSheet(float w, float h, float dt);
     game::Player gamePlayer_;
     std::string actorInfo_, gameMessage_, gamePrompt_;
     game::Weapon viewWeaponFor_ = game::Weapon::None; // the gun whose HUD model is loaded

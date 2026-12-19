@@ -12,7 +12,9 @@
 //         EXACT size match on the "casual_male" sample (77066 bytes).
 //   id 2  rigid mesh     u32 hash; u32 triangles, vertices, indices, flags;
 //                        vertices x 32 bytes {pos3, normal3, uv2}; u16 strip indices;
-//                        806/806 decode; 563 have 8 trailing bytes (meaning unknown).
+//                        806/806 decode; 563 have 8 trailing bytes (a u32, then a
+//                        resource hash, 0x483BF0). `flags` is the material: an entry
+//                        of the last MTRL before the mesh in its file (0x4045C0).
 //   id 4  WAV audio (speech).
 //   id 5  multi-part mesh (HUD weapons, props): cstring name (pad 4);
 //         u32 partCount, vertexCount, indexCount;
