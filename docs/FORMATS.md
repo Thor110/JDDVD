@@ -911,11 +911,41 @@ table slots sit 0.2 below the origin.
 
 Walk mode starts on index 0; O in the Levels tab steps through them.
 
-`plrd` is 28..56 bytes, two per level (player 0 and 1): 100.0, 25.0, a
-small number (0..3), 2, the player index, then a level-specific list. 100
-and 25 are probably starting health and armour (or health and its
-regeneration?); the rest looks like the starting weapons and ammo. No
-position.
+`plrd` is 28..56 bytes, two per level (player 0 and 1), read by 0x551ED0
+into the player table at 0x67D3A0 (11 words per player; defaults set by
+0x4ABA90). Checked against all 76 chunks of report 38:
+
+```
+f32 health          (flag 0x1; default 100)
+f32 meter           (flag 0x2; the HUD's 0..25 meter, player +0x54; default 25)
+u32 lives           (flag 0x4; player +0x5C; default 0)
+u32 weapon count
+u32 player index    (0 or 1)
+u32 flags
+if flags & 0x8:  count x {u32 weapon id (3 = none), u32 rounds in the clip, u32 spare clips}
+if flags & 0x10: u32 (table +0x24; default 3, 0 in SP_00 and SP_11; not identified)
+if flags & 0x20: u32 (table +0x28; varies in the arena levels; not identified)
+```
+
+The default weapons are {4, 64, 5} (a Lawgiver) and {3, 0, 0}. The
+player constructor (0x4ABD80) gives slot i its weapon with clip size x
+spare clips rounds besides (the clip size is a data word per weapon,
+0x4EEF60). SP_00 starts with no weapon ({3, 0, 5}); the other story
+levels with the Lawgiver. Decoded by `asura::decodePLRD`.
+
+### Pickups (ENTI 8)
+
+Built by 0x4B62A0 (class 0x4B5F80, 0xEC bytes on the placed-object base);
+its reader (0x4B6320) starts at byte 8: u32 version; version 3: i32
+rounds, u32 (999 in every sample; not identified); version 2: i32 rounds;
+versions 0 and 1: none (the gun's clip size). Then the item block
+(0x4520E0): u32 version 0..2, u32 item kind, then one or two more words
+(two hashes in ar_01; not identified); then the object flags and the
+placement. Kinds 1, 2, 3, 5, 6, 7, 8, 12 and 18 are the Lawgiver, pistol,
+Judge shotgun, grenade launcher, Spit Gun, Las Rifle, Law Rod, Stump Gun
+and Las Pistol (weapon ids 4, 10, 11, 17, 14, 15, 12, 16, 22); others map
+to 3, no gun. The model block names a multi-part model (ar_01's Law Rod:
+"Law_Rod" with Standard_Rest_Anim).
 
 
 ## Stored messages (`SMSG`, version 2)

@@ -729,6 +729,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
     loadLevelSounds(emodEntry.container);
     loadTextTables();
     loadLevelEntities(emodEntry.container);
+    loadPlayerData(emodEntry.container);
     loadObjectives(emodEntry.container);
     loadCutscenes(emodEntry.container);
     loadSky(emodEntry.container);
@@ -818,6 +819,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         moverById_.clear();
         placedAnims_.clear();
         placedAnimById_.clear();
+        pickups_.clear(); // the level's own pickups are added by spawnProps
         propRanges_.clear();
         propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);
@@ -1850,6 +1852,34 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
                   particles_.empty() ? std::string()
                                      : std::format("; particles: {:.1f} alive, {:.1f} drawn, {:.1f} behind the eye", static_cast<double>(frameStats_.particles) / n,
                                                    static_cast<double>(frameStats_.particlesDrawn) / n, static_cast<double>(frameStats_.particlesBehind) / n));
+        // Doors near the eye (the user saw doors that blocked but were not
+        // drawn): how many of their triangles lie in front of the near
+        // plane, any vertex that is not a number, and their texture's
+        // alpha handling.
+        if (walk_)
+            for (const auto& d : movers_) {
+                if (!d.mover || d.triangleCount == 0) continue;
+                const float dx = d.centre[0] - camPos_[0], dy = d.centre[1] - camPos_[1], dz = d.centre[2] - camPos_[2];
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist > 12.0f) continue;
+                std::size_t front = 0, bad = 0;
+                for (std::size_t t = d.firstTriangle; t < d.firstTriangle + d.triangleCount && t < triangles_.size(); ++t) {
+                    const auto& tri = triangles_[t];
+                    bool ok = true;
+                    for (const auto v : tri) {
+                        const auto& q = view[v];
+                        if (!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2])) { ++bad; ok = false; }
+                        else if (q[2] <= nearZ) ok = false;
+                    }
+                    front += ok ? 1 : 0;
+                }
+                const auto m = d.firstTriangle < triangleMaterials_.size() ? triangleMaterials_[d.firstTriangle] : 0u;
+                const auto* tex = m < rasterTextures_.size() ? &rasterTextures_[m] : nullptr;
+                log::info("  door {} at {:.1f}: open {:.2f}, flags 0x{:X}, {}/{} triangles in front, {} bad vertices, material {} ({})", d.id, dist, d.open, d.flags,
+                          front, d.triangleCount, bad, m,
+                          tex && tex->width > 0 ? std::format("{}x{}{}{}", tex->width, tex->height, tex->cutout ? ", cut out by alpha" : "", tex->alphaBlend ? ", blended" : "")
+                                                : std::string("no texture"));
+            }
         frameStats_ = {};
         frameStats_.since = now;
     }

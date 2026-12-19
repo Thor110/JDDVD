@@ -113,8 +113,31 @@ void AssetBrowser::spawnProps(bool solid) {
     for (const auto& e : entities_) {
         if (!e.placed || e.modelHash == 0 || e.type == kCharacterEntity) continue;
         if ((e.type == kPropEntity) != solid) continue;
-        // An animated object (its model block names a multi-part model).
-        if (!solid && e.modelHier != 0 && spawnPlacedAnim(e)) {
+        // A pickup (ENTI 8): a gun on the floor, drawn by its model (a
+        // multi-part one named by the model block) until it is taken.
+        if (!solid && e.type == asura::kPickupEntity && e.pickup) {
+            const auto weapon = game::pickupWeapon(e.pickupKind);
+            const bool modelled = e.modelHier != 0 && spawnPlacedAnim(e);
+            if (weapon == game::Weapon::None) {
+                log::info("pickup {}: item kind {} is not a gun (its effect is not traced){}", e.id, e.pickupKind, modelled ? "; drawn" : "");
+                continue;
+            }
+            game::Pickup pk;
+            pk.position = e.position;
+            pk.weapon = weapon;
+            // Its rounds; without them the gun's clip (ours: the magazine
+            // size until the clip sizes, 0x4EEF60, are read).
+            pk.ammo = e.pickupRounds >= 0 ? e.pickupRounds : rules_.tuning.magazineSize;
+            pk.entityId = modelled ? e.id : 0;
+            pickups_.push_back(pk);
+            log::info("pickup {}: {} with {} rounds (kind {}, version {}){}", e.id, game::weaponName(weapon), pk.ammo, e.pickupKind, e.pickupVersion,
+                      modelled ? "" : ", drawn as a box (ours: no model)");
+            ++placed;
+            continue;
+        }
+        // An animated object (its model block names a multi-part model):
+        // buttons (ENTI 0x17).
+        if (!solid && e.type == asura::kButtonEntity && e.modelHier != 0 && spawnPlacedAnim(e)) {
             ++placed;
             continue;
         }
@@ -202,6 +225,8 @@ void AssetBrowser::spawnProps(bool solid) {
         }
         MoverDraw d;
         d.firstVertex = first;
+        d.firstTriangle = firstTriangle;
+        d.triangleCount = triangles_.size() - firstTriangle;
         d.base.assign(positions_.begin() + first, positions_.end());
         for (auto& c : centre) c /= static_cast<float>(std::max<std::size_t>(1, m->pos.size()));
         d.centre = centre;
@@ -656,9 +681,8 @@ void AssetBrowser::spawnActors() {
     actorDraws_.clear();
     actorMeshes_.clear(); // their materials belong to the previous level
     resetViewArms();
-    pickups_.clear();
     actorDropped_.clear();
-    gamePlayer_ = {};
+    gamePlayer_ = startingPlayer();
     if (!npcLoaded_) {
         npcLoaded_ = true;
         for (const auto& c : index_.chunks()) {
@@ -1130,7 +1154,7 @@ void AssetBrowser::queuePickups() {
     };
     static constexpr int kFaces[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 3, 7}, {1, 5, 6, 2}, {3, 2, 6, 7}, {4, 5, 1, 0}};
     for (const auto& p : pickups_) {
-        if (p.taken) continue;
+        if (p.taken || p.entityId != 0) continue; // a level pickup draws its own model
         std::array<std::array<float, 3>, 8> c;
         const float hx = 0.25f, hy = 0.08f, hz = 0.1f, cs = std::cos(spin), sn = std::sin(spin);
         for (int k = 0; k < 8; ++k) {
@@ -1150,10 +1174,68 @@ void AssetBrowser::queuePickups() {
     }
 }
 
+void AssetBrowser::loadPlayerData(const std::filesystem::path& container) {
+    playerData_.reset();
+    for (const auto* c : index_.chunksIn(container, "plrd")) {
+        auto data = asura::ResourceIndex::readData(*c);
+        if (!data) continue;
+        try {
+            auto d = asura::decodePLRD(*data);
+            if (d.player != 0) continue;
+            std::string w;
+            for (const auto& s : d.weapons) w += std::format(" {{{} {} {}}}", s.weapon, s.rounds, s.clips);
+            log::info("player data: health {:g}, meter {:g}, lives {}, flags 0x{:X}, weapons{}, words {} {}", d.health, d.meter, d.lives, d.flags,
+                      w.empty() ? std::string(" (default)") : w, d.word24, d.word28);
+            playerData_ = std::move(d);
+            break;
+        } catch (const std::exception& ex) {
+            log::warn("plrd: {}", ex.what());
+        }
+    }
+}
+
+// The player as 0x4ABD80 makes it from the level's plrd (defaults
+// 0x4ABA90: a Lawgiver with {4, 64, 5}). A slot gets its gun, the clip's
+// rounds and clip size x spare clips besides (ours: the clip size is the
+// magazine size until 0x4EEF60's table is read).
+game::Player AssetBrowser::startingPlayer() const {
+    game::Player p;
+    std::vector<asura::PlayerData::Slot> weapons{{4, 64, 5}, {3, 0, 0}};
+    if (playerData_) {
+        p.health = p.maxHealth = playerData_->health;
+        if (playerData_->flags & 8) weapons = playerData_->weapons;
+    }
+    for (std::size_t i = 0; i < weapons.size() && i < p.slots.size(); ++i) {
+        const auto w = game::weaponFromId(weapons[i].weapon);
+        if (w == game::Weapon::None) continue;
+        p.slots[i] = {w, std::min(static_cast<int>(weapons[i].rounds), game::Player::kMagazine),
+                      static_cast<int>(weapons[i].clips) * game::Player::kMagazine};
+    }
+    p.select(0);
+    return p;
+}
+
+void AssetBrowser::syncPickupModels() {
+    for (auto& a : placedAnims_) {
+        if (a.type != asura::kPickupEntity) continue;
+        bool shown = false;
+        for (const auto& p : pickups_) shown = shown || (p.entityId == a.id && !p.taken);
+        if (shown == !a.hidden) continue;
+        a.hidden = !shown;
+        a.dirty = shown;
+        if (a.hidden)
+            for (std::size_t k = 0; k < a.mesh->local.size(); ++k) positions_[a.firstVertex + k] = {0, -1e4f, 0};
+    }
+}
+
 void AssetBrowser::respawnPlayer() {
     walk_ = false;
     toggleWalk();
-    gamePlayer_ = {}; // back to fists: what you carried is lost
+    // Message 0x8030 (0x4AC8B0): every gun goes, and in story play the
+    // player is given a Lawgiver (slot 0).
+    gamePlayer_ = {};
+    gamePlayer_.slots[0] = {game::Weapon::Lawgiver, game::Player::kMagazine, 0};
+    gamePlayer_.select(0);
     gameMessage_.clear();
     gameMessageTime_ = 0;
 }
@@ -1186,7 +1268,10 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                                                                                                  : "not challenged (judge or undead)");
         }
     } else if (slot == Bind::Action) {
-        if (rules_.collect(pickups_, gamePlayer_, player_.position) != game::Rules::Offer::Nothing) {
+        if (const auto took = rules_.collect(pickups_, gamePlayer_, player_.position); took != game::Rules::Offer::Nothing) {
+            syncPickupModels();
+            log::info("pickup: {}; in hand: {} with {} + {} rounds", took == game::Rules::Offer::Ammo ? "ammo" : took == game::Rules::Offer::Take ? "taken" : "swapped",
+                      game::weaponName(gamePlayer_.weapon), gamePlayer_.ammo, gamePlayer_.reserve);
         } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Object) {
             // A button's use is its press (0x452FB0).
             pressButton(placedAnims_[hit.index], "Action");

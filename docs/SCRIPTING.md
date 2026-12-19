@@ -516,6 +516,19 @@ Implemented in `src/engine/PlacedAnims.cpp`.
   message 8 "door_button_on" to itself; 100175 sends list 61 (0xD 1, up).
 * Ours: the start clip loops, a clip from message 8 plays once and holds;
   the model is lit once, at its placement; the use ray hits its box.
+* Clips are looked up by name hash, the level's own file first (SP_02 also
+  holds a "door_button_off"; the original loads only the level and the
+  shared files). Each candidate that is refused is logged with why (not
+  decoded, or its track count against the bones), and the first pose's box
+  size is logged: the user saw the button drawn as a long spike, and
+  SP_00's "door_button_on" (7 tracks in the report) was not found in play.
+* Pickups (ENTI 8, docs/FORMATS.md) draw their multi-part model the same
+  way, without a button part; only these two types do (a looser model-block
+  test had turned ar_01's Law Rod pickup into a plain animated object).
+* `hobo` chunks (22 in 9 files; read by 0x551EB0 into a table of up to
+  20 entries, 0x4EA120) hold a multi-part model's bounds: v0 is {u32 the
+  model name's hash, f32 x 3, f32 x 3, 3 x 0}; SP_00's is door_button's.
+  Not used yet.
 
 ## 6. Characters (ENTI 0x8001), handler 0x4D0830
 

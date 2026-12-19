@@ -326,6 +326,7 @@ private:
     // (docs/SCRIPTING.md "Movers"); nothing else moves.
     struct MoverDraw {
         std::uint32_t firstVertex = 0;
+        std::size_t firstTriangle = 0, triangleCount = 0;
         std::vector<std::array<float, 3>> base; // engine space, at the placement
         std::array<float, 3> centre{}, lo{}, hi{}; // bounds at the placement
         float height = 0;
@@ -368,6 +369,8 @@ private:
         float time = 0, prevTime = 0, blend = 0;   // blend: seconds the switch takes
         bool loop = true, prevLoop = true;
         bool dirty = true;
+        bool hidden = false;                       // a pickup that was taken
+        bool sizeLogged = false;
         bool button = false;
         std::uint32_t buttonFlags = 0, buttonSound = 0;
         std::uint16_t buttonList = 0xFFFF, buttonListOff = 0xFFFF;
@@ -632,6 +635,13 @@ private:
     void showRapSheet(const game::Actor& perp);
     void drawRapSheet(float w, float h, float dt);
     game::Player gamePlayer_;
+    // The level's plrd for player 0 (asura::PlayerData), read at load; the
+    // player starts the level with it (0x4ABD80).
+    std::optional<asura::PlayerData> playerData_;
+    void loadPlayerData(const std::filesystem::path& container);
+    [[nodiscard]] game::Player startingPlayer() const;
+    // Shows a level pickup's model while it is on the floor.
+    void syncPickupModels();
     std::string actorInfo_, gameMessage_, gamePrompt_;
     game::Weapon viewWeaponFor_ = game::Weapon::None; // the gun whose HUD model is loaded
     float gameMessageTime_ = 0, weaponKick_ = 0, muzzleFlash_ = 0;

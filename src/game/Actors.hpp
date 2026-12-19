@@ -133,10 +133,11 @@ struct WeaponSlot {
     int ammo = 0, reserve = 0; // in the magazine; carried besides
 };
 
-// The player starts every level with no gun and no ammunition: only fists,
-// the challenge, the jump and so on (as the original). Guns are picked up
-// with the action key ("Press action to swap weapon", "Press action to get
-// ammo"); two can be carried.
+// The player starts a level with the level's plrd loadout (a Lawgiver in
+// most story levels, nothing in SP_00; asura::PlayerData), and after a
+// death in story play with a Lawgiver (message 0x8030, 0x4AC8B0). Guns
+// are picked up with the action key ("Press action to swap weapon",
+// "Press action to get ammo"); two can be carried.
 struct Player {
     float health = 100, maxHealth = 100;
     std::array<WeaponSlot, 2> slots{};
@@ -158,12 +159,15 @@ struct Player {
     void switchTo(int slot) { store(); select(slot); }
 };
 
-// A gun on the floor, dropped by a perp who died or was arrested.
+// A gun on the floor: dropped by a perp who died or was arrested, or
+// placed by the level (ENTI 8; entityId is then its id and the level's
+// model is drawn for it).
 struct Pickup {
     Vec3 position{};
     Weapon weapon = Weapon::None;
     int ammo = 0;
     bool taken = false;
+    std::uint32_t entityId = 0;
 };
 
 struct Tuning {

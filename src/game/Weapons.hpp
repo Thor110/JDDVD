@@ -74,6 +74,37 @@ inline constexpr std::array<std::string_view, 6> kLawgiverAmmo{"Standard", "Rico
 // ammunition types are modelled).
 [[nodiscard]] constexpr std::uint32_t hudWeaponId(Weapon w) { return w == Weapon::None ? 3u : static_cast<std::uint32_t>(w); }
 
+// A weapon by the original's id (3 = none; 5..9 are the Lawgiver with its
+// other ammunition types, kept as the Lawgiver; 13 the Law Rod's second
+// mode). None for ids that are not guns.
+[[nodiscard]] constexpr Weapon weaponFromId(std::uint32_t id) {
+    if (id >= 4 && id <= 9) return Weapon::Lawgiver;
+    if (id == 13) return Weapon::LawRod;
+    for (const auto& i : kWeapons)
+        if (static_cast<std::uint32_t>(i.id) == id) return i.id;
+    return Weapon::None;
+}
+
+// The gun a pickup's item kind gives (ENTI 8; the switch in 0x4B6320):
+// 1 the Lawgiver, 2 the pistol, 3 the Judge shotgun, 5 the grenade
+// launcher, 6 the Spit Gun, 7 the Las Rifle, 8 the Law Rod, 12 the Stump
+// Gun, 18 the Las Pistol. The other kinds (4, 9, 10, 11, ...) map to 3, no
+// gun: items whose effect is not traced yet.
+[[nodiscard]] constexpr Weapon pickupWeapon(std::uint32_t kind) {
+    switch (kind) {
+    case 1: return Weapon::Lawgiver;
+    case 2: return Weapon::PerpPistol;
+    case 3: return Weapon::JudgeShotgun;
+    case 5: return Weapon::GrenadeLauncher;
+    case 6: return Weapon::SpitGun;
+    case 7: return Weapon::LasRifle;
+    case 8: return Weapon::LawRod;
+    case 0xC: return Weapon::StumpGun;
+    case 0x12: return Weapon::LasPistol;
+    default: return Weapon::None;
+    }
+}
+
 // The gun an NPC template's weapon part names ("Pistol", "LawGiver",
 // "Shotgun", "Lawrod", "LasRifle", "SpitGun", "Stumpgun", "GrenLaunch"),
 // case ignored. Unarmed, SprayCan and anything else are no gun.

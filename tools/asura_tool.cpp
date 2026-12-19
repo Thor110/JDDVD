@@ -41,6 +41,7 @@
 #include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Tannoy.hpp"
 #include "formats/asura/Objectives.hpp"
+#include "game/Weapons.hpp"
 #include "formats/asura/CharacterAi.hpp"
 #include "game/ActorClips.hpp"
 #include "game/Music.hpp"
@@ -2554,6 +2555,25 @@ void executableReport(const stdfs::path& root) {
         print(std::format("\n=== stored list id ranges (0x5E577C): store 0 {}..{}, store 1 {}..{} ===\n", u16(at), u16(at + 4), u16(at + 2),
                           u16(at + 6)));
     }
+    // A gun's clip size (0x4EEF60 returns one data word per weapon id; the
+    // player gets clip x spare clips rounds, 0x4ABD80 and message 0x802F).
+    {
+        static constexpr std::pair<std::uint32_t, const char*> kClips[]{
+            {0x5F2984, "4..9 Lawgiver"}, {0x5F2200, "10 pistol"}, {0x5F1D80, "11 Judge shotgun"}, {0x5F2104, "12, 13 Law Rod"},
+            {0x5F23B8, "14 Spit Gun"},   {0x5F2000, "15 Las Rifle"}, {0x5F2498, "16 Stump Gun"},  {0x5F1CA0, "17 grenade launcher"},
+            {0x5F22E8, "20 ?"},          {0x5F1F18, "22 Las Pistol"}};
+        print("\n=== gun clip sizes (0x4EEF60): VA, weapon, word as int and as float ===\n");
+        for (const auto& [va, what] : kClips) {
+            const auto at = fileOffset(va);
+            if (at == std::size_t(-1) || at + 4 > b.size()) {
+                print(std::format("  0x{:X} {}: not in the file\n", va, what));
+                continue;
+            }
+            std::uint32_t w = 0;
+            std::memcpy(&w, b.data() + at, 4);
+            print(std::format("  0x{:X} {}: {} ({:g})\n", va, what, static_cast<std::int32_t>(w), std::bit_cast<float>(w)));
+        }
+    }
     print("\n=== HUD sprite slots at 0x006158D0 (entry: VA of its index word, name) ===\n");
     for (std::uint32_t va = 0x6158D0; va < 0x615B64; va += 12) {
         const auto off = fileOffset(va);
@@ -3363,7 +3383,7 @@ void animationTableReport(const stdfs::path& root) {
 // whether the placement sits on the path's point at its position (the
 // engine places the model there and moves it by the difference).
 void liftReport(const stdfs::path& root) {
-    std::size_t total = 0, decoded = 0, onPath = 0, buttons = 0;
+    std::size_t total = 0, decoded = 0, onPath = 0, buttons = 0, pickups = 0, pickupsDecoded = 0;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
         for (const auto& c : a.chunks) {
@@ -3376,6 +3396,14 @@ void liftReport(const stdfs::path& root) {
                                       e.buttonSound, e.buttonFlags, e.buttonList, e.buttonListOff, e.modelHash, e.modelHier, e.modelAnim, e.modelExtra,
                                       e.events.size()));
                     ++buttons;
+                    continue;
+                }
+                if (e.type == asura::kPickupEntity) {
+                    ++pickups;
+                    pickupsDecoded += e.pickup ? 1 : 0;
+                    print(std::format("  {:<12} pickup {:6} at ({:.2f} {:.2f} {:.2f}) {}: version {} kind {} ({}) rounds {}; model 0x{:08X} multi-part 0x{:08X} clip 0x{:08X}\n",
+                                      file, e.id, e.position[0], e.position[1], e.position[2], e.pickup ? "decoded" : "NOT decoded", e.pickupVersion,
+                                      e.pickupKind, game::weaponName(game::pickupWeapon(e.pickupKind)), e.pickupRounds, e.modelHash, e.modelHier, e.modelAnim));
                     continue;
                 }
                 if (e.type != asura::kLiftEntity) continue;
@@ -3406,7 +3434,61 @@ void liftReport(const stdfs::path& root) {
             } catch (const std::exception&) {}
         }
     });
-    print(std::format("{} lifts, {} decoded, {} placed on their path point; {} buttons (ENTI 0x17)\n", total, decoded, onPath, buttons));
+    print(std::format("{} lifts, {} decoded, {} placed on their path point; {} buttons (ENTI 0x17); {} pickups (ENTI 8), {} decoded\n", total, decoded, onPath,
+                      buttons, pickups, pickupsDecoded));
+}
+
+// SP_00's weapon table (markers 100058, 100237 and 100238 stand along it;
+// the tannoys say "Take your Lawgiver", "pick up the Arbitrator shotgun",
+// "get the Lawrod Rifle"): every chunk of the file holding three floats
+// within 2 units of one of those points (y also tried mirrored), with its
+// words, to find what the guns are.
+void tableGunReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = fs::toLower(path.filename().string());
+        if (file != "sp_00.pc") return;
+        std::vector<std::pair<std::uint32_t, std::array<float, 3>>> points;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
+            std::uint32_t id = 0;
+            std::memcpy(&id, c.payload.data(), 4);
+            if (id != 100058 && id != 100237 && id != 100238) continue;
+            if (const auto m = asura::decodeMarker(c.payload)) points.emplace_back(id, m->position);
+        }
+        for (const auto& [id, p] : points) print(std::format("  marker {} at {:.2f} {:.2f} {:.2f}\n", id, p[0], p[1], p[2]));
+        std::size_t hits = 0;
+        for (const auto& c : a.chunks) {
+            const auto& d = c.payload;
+            for (std::size_t o = 0; o + 12 <= d.size(); o += 4) {
+                float v[3];
+                std::memcpy(v, d.data() + o, 12);
+                std::uint32_t near = 0;
+                for (const auto& [id, p] : points) {
+                    const bool x = std::fabs(v[0] - p[0]) < 2.0f, z = std::fabs(v[2] - p[2]) < 2.0f;
+                    if (x && z && (std::fabs(v[1] - p[1]) < 2.0f || std::fabs(-v[1] - p[1]) < 2.0f)) near = id;
+                }
+                if (!near) continue;
+                ++hits;
+                std::string line = std::format("  {} v{} [{} bytes] at +{} near marker {}:", c.tagString(), c.version, d.size(), o, near);
+                if (c.tagString() == "ENTI" && d.size() >= 8) {
+                    std::uint32_t id = 0, type = 0;
+                    std::memcpy(&id, d.data(), 4);
+                    std::memcpy(&type, d.data() + 4, 4);
+                    line += std::format(" id {} type 0x{:X} |", id, type & 0xFFFF);
+                }
+                for (std::size_t k = 0; k + 4 <= d.size() && k < 200; k += 4) {
+                    std::uint32_t w = 0;
+                    std::memcpy(&w, d.data() + k, 4);
+                    const float f = std::bit_cast<float>(w);
+                    line += (std::isfinite(f) && std::fabs(f) > 1e-3f && std::fabs(f) < 1e5f && (w & 0x7F800000) != 0) ? std::format(" {:g}f", f) : std::format(" {}", w);
+                }
+                print(line + "\n");
+                break; // one line per chunk
+            }
+            if (hits > 60) break;
+        }
+        print(std::format("{} chunks near the table\n", hits));
+    });
 }
 
 void navigationReport(const stdfs::path& root) {
@@ -4584,7 +4666,8 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
-    guarded("lifts and buttons: ENTI 0x15 path followers, ENTI 0x17 switches", [&] { liftReport(root); });
+    guarded("lifts, buttons and pickups: ENTI 0x15 path followers, ENTI 0x17 switches, ENTI 8 pickups", [&] { liftReport(root); });
+    guarded("table guns: SP_00 chunks near the weapon table's markers", [&] { tableGunReport(root); });
     guarded("navigation: NAV1 decoded (nodes, links, SP_00 in full)", [&] { navigationReport(root); });
     guarded("arrest: voice and speech category tables, crime table, Dredd's speech files, gloss lookup pixels", [&] { arrestReport(root); });
     guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });

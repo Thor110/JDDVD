@@ -138,6 +138,24 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.buttonListOff = static_cast<std::uint16_t>(lists >> 16);
         e.button = std::isfinite(e.buttonTimer);
     }
+    if (e.type == kPickupEntity && p.size() >= 16) {
+        const auto version = u32(p, 8);
+        std::size_t at = 12;
+        if (version == 3 && p.size() >= 20) {
+            e.pickupRounds = static_cast<std::int32_t>(u32(p, 12));
+            at = 20;
+        } else if (version == 2) {
+            e.pickupRounds = static_cast<std::int32_t>(u32(p, 12));
+            at = 16;
+        } else if (version > 3) {
+            at = p.size();
+        }
+        if (at + 8 <= p.size() && u32(p, at) <= 2) {
+            e.pickupVersion = version;
+            e.pickupKind = u32(p, at + 4);
+            e.pickup = true;
+        }
+    }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
         e.musicEnabled = (u32(p, 12) & 1) != 0;
         const auto version = u32(p, 16);
@@ -211,6 +229,34 @@ Entity decodeENTI(std::span<const std::byte> p) {
         }
     }
     return e;
+}
+
+PlayerData decodePLRD(std::span<const std::byte> p) {
+    if (p.size() < 24) throw std::runtime_error("plrd: too short");
+    PlayerData d;
+    const float health = f32(p, 0), meter = f32(p, 4);
+    const auto lives = u32(p, 8);
+    const auto count = u32(p, 12);
+    d.player = u32(p, 16);
+    d.flags = u32(p, 20);
+    if (d.flags & 1) d.health = health;
+    if (d.flags & 2) d.meter = meter;
+    if (d.flags & 4) d.lives = lives;
+    std::size_t at = 24;
+    if (d.flags & 8) {
+        if (count > 16 || at + count * 12 > p.size()) throw std::runtime_error("plrd: weapons past the end");
+        for (std::uint32_t i = 0; i < count; ++i, at += 12) d.weapons.push_back({u32(p, at), u32(p, at + 4), u32(p, at + 8)});
+    }
+    if (d.flags & 0x10) {
+        if (at + 4 > p.size()) throw std::runtime_error("plrd: word past the end");
+        d.word24 = u32(p, at);
+        at += 4;
+    }
+    if (d.flags & 0x20) {
+        if (at + 4 > p.size()) throw std::runtime_error("plrd: word past the end");
+        d.word28 = u32(p, at);
+    }
+    return d;
 }
 
 StartPoint decodeSTPS(std::uint32_t version, std::span<const std::byte> p) {

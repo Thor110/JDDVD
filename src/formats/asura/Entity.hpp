@@ -107,6 +107,17 @@ struct Entity {
     std::uint32_t buttonSound = 0, buttonFlags = 0;
     std::uint16_t buttonList = 0xFFFF, buttonListOff = 0xFFFF;
 
+    // Pickups (type 8, built by 0x4B62A0, class 0x4B5F80; reader 0x4B6320
+    // from byte 8): u32 version; version 3: i32 rounds, u32 (999 in every
+    // sample; not identified); version 2: i32 rounds; version 0/1: no
+    // rounds (the gun's clip size, 0x4EEF60). Then the item block
+    // (0x4520E0): u32 version 0..2, u32 the item kind, and with version >= 1
+    // and 2 one and two more words (two hashes in ar_01; not identified).
+    // The kind maps to a weapon (pickupWeapon, game/Weapons.hpp).
+    bool pickup = false;
+    std::uint32_t pickupVersion = 0, pickupKind = 0;
+    std::int32_t pickupRounds = -1; // -1: the gun's clip size
+
     // A placed object's event table: (event, stored-message list) pairs.
     // Read after the 40-byte block that holds the model hash: its last word
     // is the count (ours: inferred from the layout, see docs/SCRIPTING.md).
@@ -162,6 +173,7 @@ inline constexpr std::uint16_t kCutsceneEntity = 3;
 inline constexpr std::uint16_t kMoverEntity = 0x13;
 inline constexpr std::uint16_t kLiftEntity = 0x15;
 inline constexpr std::uint16_t kButtonEntity = 0x17;
+inline constexpr std::uint16_t kPickupEntity = 8;
 inline constexpr std::uint16_t kGlassEntity = 6;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 
@@ -175,6 +187,29 @@ struct StartPoint {
     // Yaw in radians: the matrix's third row as the forward direction.
     [[nodiscard]] float yaw() const;
 };
+
+// Player data (plrd v3, two per level: player 0 and 1), read by 0x551ED0
+// into the table at 0x67D3A0 (11 words per player; defaults 0x4ABA90: a
+// Lawgiver with {4, 64, 5}, health 100, the meter 25, lives 0, the word
+// at +0x24 3). After the chunk header: f32 health, f32 the 0..25 meter,
+// u32 lives (player +0x5C), u32 weapon count, u32 player index, u32 flags
+// (bit 0 health, 1 meter, 2 lives, 3 weapons, 4 a word (+0x24: 3 by
+// default, 0 in SP_00; not identified), 5 a word (+0x28: varies in the
+// arena levels; not identified)), then per weapon {u32 weapon id (3 =
+// none), u32 rounds in the clip, u32 spare clips}, then the flag-4 and
+// flag-5 words when set. The player constructor (0x4ABD80) gives slot i
+// its weapon, clip-size x spare clips rounds and the clip's rounds.
+struct PlayerData {
+    float health = 100, meter = 25;
+    std::uint32_t lives = 0, player = 0, flags = 0;
+    struct Slot {
+        std::uint32_t weapon = 3, rounds = 0, clips = 0;
+    };
+    std::vector<Slot> weapons;
+    std::uint32_t word24 = 3, word28 = 0;
+};
+// Throws std::runtime_error when the payload is too short for its flags.
+[[nodiscard]] PlayerData decodePLRD(std::span<const std::byte> payload);
 
 // Throws std::runtime_error unless version 3 with 56 bytes.
 [[nodiscard]] StartPoint decodeSTPS(std::uint32_t version, std::span<const std::byte> payload);

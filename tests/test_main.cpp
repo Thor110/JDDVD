@@ -2647,6 +2647,50 @@ void testButton() {
     CHECK(asura::textHash("door_button_on") == 0xF14282BBu); // what list 60's message 8 plays
 }
 
+void testPickupAndPlayerData() {
+    using namespace jddvd;
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto f = [&](float v) { w(std::bit_cast<std::uint32_t>(v)); };
+    // A synthetic pickup laid out as the report shows them: id, type 8,
+    // version 3, 55 rounds, 999, item block version 2, kind 8, two words.
+    w(4242); w(8); w(3); w(55); w(999); w(2); w(8); w(11); w(12);
+    auto e = asura::decodeENTI(b);
+    CHECK(e.pickup && e.pickupVersion == 3 && e.pickupKind == 8 && e.pickupRounds == 55);
+    CHECK(game::pickupWeapon(e.pickupKind) == game::Weapon::LawRod);
+    // Version 1: no rounds, the item block straight after.
+    b.clear();
+    w(4243); w(8); w(1); w(0); w(1);
+    e = asura::decodeENTI(b);
+    CHECK(e.pickup && e.pickupKind == 1 && e.pickupRounds == -1);
+    CHECK(game::pickupWeapon(1) == game::Weapon::Lawgiver && game::pickupWeapon(4) == game::Weapon::None);
+    CHECK(game::pickupWeapon(0x12) == game::Weapon::LasPistol && game::pickupWeapon(0xC) == game::Weapon::StumpGun);
+    CHECK(game::weaponFromId(3) == game::Weapon::None && game::weaponFromId(7) == game::Weapon::Lawgiver && game::weaponFromId(11) == game::Weapon::JudgeShotgun);
+    // plrd: health, meter, lives, count, player, flags 0x1F, two weapons,
+    // then the flag-4 word (52 bytes, as SP_00's).
+    b.clear();
+    f(100); f(25); w(2); w(2); w(0); w(0x1F); w(3); w(0); w(5); w(3); w(0); w(0); w(0);
+    auto d = asura::decodePLRD(b);
+    CHECK(d.health == 100.0f && d.meter == 25.0f && d.lives == 2 && d.player == 0);
+    CHECK(d.weapons.size() == 2 && d.weapons[0].weapon == 3 && d.weapons[0].clips == 5 && d.word24 == 0);
+    // Flags 0x28: weapons and the flag-5 word only (52 bytes, as ar_01's).
+    b.clear();
+    f(100); f(25); w(0); w(2); w(1); w(0x28); w(11); w(12); w(2); w(3); w(0); w(0); w(48);
+    d = asura::decodePLRD(b);
+    CHECK(d.player == 1 && d.weapons.size() == 2 && d.weapons[0].weapon == 11 && d.weapons[0].rounds == 12 && d.word28 == 48 && d.word24 == 3);
+    // Flags 0x10 alone (28 bytes, as SP_03's): defaults kept.
+    b.clear();
+    f(100); f(25); w(0); w(2); w(0); w(0x10); w(3);
+    d = asura::decodePLRD(b);
+    CHECK(d.weapons.empty() && d.word24 == 3);
+    b.resize(20);
+    bool threw = false;
+    try { (void)asura::decodePLRD(b); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+}
+
 void testIco() {
     using namespace jddvd;
     std::vector<std::byte> b;
@@ -3168,6 +3212,7 @@ int main() {
         {"Navigation", testNavigation},
         {"Lift", testLift},
         {"Button", testButton},
+        {"PickupAndPlayerData", testPickupAndPlayerData},
         {"Ico", testIco},
         {"Glass", testGlass},
         {"IndexedTags", testIndexedTags},

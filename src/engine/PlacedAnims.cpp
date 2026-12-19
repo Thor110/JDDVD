@@ -23,6 +23,7 @@
 #include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
 
+#include "core/FileSystem.hpp"
 #include "core/Log.hpp"
 #include "formats/asura/Chunks.hpp"
 #include "game/CutscenePlayer.hpp"
@@ -33,7 +34,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace jddvd {
 
@@ -100,15 +105,44 @@ bool AssetBrowser::spawnPlacedAnim(const asura::Entity& e) {
     return true;
 }
 
-// A clip by the hash of its name, among the clips that fit the model.
+// A clip by the hash of its name, among the clips that fit the model (a
+// track per bone). Several files hold clips of one name (door_button_off
+// is in SP_00 and SP_02): the level's own file is tried first, as the
+// original loads only the level's file and the shared ones.
 int AssetBrowser::placedAnimClip(PlacedAnim& p, std::uint32_t hash) {
-    if (hash == 0) return -1;
+    if (hash == 0 || !p.mesh->skeleton) return -1;
     ensureClipLibrary();
-    for (const auto& n : clipLibrary_.names)
-        if (asura::textHash(n) == hash) {
-            const int c = cutsceneClip(*p.mesh, n);
-            if (c >= 0) return c;
+    auto lowerStem = [](const std::filesystem::path& f) { return fs::toLower(f.stem().string()); };
+    const std::string level = textLists_.empty() ? std::string() : lowerStem(textLists_.front()->container);
+    std::vector<std::size_t> candidates;
+    for (std::size_t i = 0; i < clipLibrary_.names.size(); ++i)
+        if (asura::textHash(clipLibrary_.names[i]) == hash) candidates.push_back(i);
+    std::stable_sort(candidates.begin(), candidates.end(), [&](std::size_t a, std::size_t b) {
+        const bool la = a < hcanEntries_.size() && lowerStem(hcanEntries_[a]->container) == level;
+        const bool lb = b < hcanEntries_.size() && lowerStem(hcanEntries_[b]->container) == level;
+        return la && !lb;
+    });
+    if (candidates.empty()) return -1;
+    const auto key = clipLibrary_.names[candidates.front()];
+    if (auto it = p.mesh->clipByName.find(key); it != p.mesh->clipByName.end() && it->second >= 0) return it->second;
+    const auto bones = p.mesh->skeleton->bones.size();
+    for (const auto i : candidates) {
+        const auto where = i < hcanEntries_.size() ? hcanEntries_[i]->container.filename().string() : std::string("?");
+        auto clip = clipLibrary_.load ? clipLibrary_.load(i) : std::nullopt;
+        if (!clip) {
+            log::info("  clip '{}' in {}: not decoded", key, where);
+            continue;
         }
+        if (clip->tracks.size() != bones) {
+            log::info("  clip '{}' in {}: {} tracks for {} bones", key, where, clip->tracks.size(), bones);
+            continue;
+        }
+        p.mesh->clips.push_back(std::move(*clip));
+        const int found = static_cast<int>(p.mesh->clips.size() - 1);
+        p.mesh->clipByName[key] = found;
+        log::info("  clip '{}' from {} ({} tracks, {:.2f} s)", key, where, bones, p.mesh->clips.back().duration);
+        return found;
+    }
     return -1;
 }
 
@@ -116,7 +150,7 @@ void AssetBrowser::updatePlacedAnims(float dt) {
     const crash::Step step("updatePlacedAnims");
     std::vector<game::Vec3> posed;
     for (auto& p : placedAnims_) {
-        const bool moving = p.clip >= 0 || p.dirty;
+        const bool moving = !p.hidden && (p.clip >= 0 || p.dirty);
         p.time += dt;
         p.prevTime += dt;
         if (!moving) continue;
@@ -139,6 +173,10 @@ void AssetBrowser::updatePlacedAnims(float dt) {
                 p.lo[i] = std::min(p.lo[i], at[i]);
                 p.hi[i] = std::max(p.hi[i], at[i]);
             }
+        }
+        if (!p.sizeLogged) {
+            p.sizeLogged = true;
+            log::info("placed object {}: posed box {:.2f} x {:.2f} x {:.2f}", p.id, p.hi[0] - p.lo[0], p.hi[1] - p.lo[1], p.hi[2] - p.lo[2]);
         }
         p.dirty = false;
     }

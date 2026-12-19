@@ -15,7 +15,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Level geometry, materials, sky | done | Drawn from EMOD/TEXT/MTRL/SKYB, y-down data mirrored to y-up (left and right as in the original) | Lighting (LITE) and lightmaps |
 | Level collision | done | Static triangles; doors push bodies out of their boxes, lifts hold what stands on them (ours) | Lift walls; moving the movers' own collision as the original |
 | Lifts (ENTI 0x15) | partial | The path follower's record, messages 3/4/5/0xD, motion at its speed, sent back when blocked for a second (docs/SCRIPTING.md 5a); carries the player and characters (ours) | What plays the three sounds; lift walls |
-| Doors (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags) |
+| Doors (ENTI 0x13) | partial | The original's record, messages 3/4/0xB/0xC, linked movers, linear travel, held open by characters, events 5-8; drawn (report dc715c23); solid (ours: box push-out); opened with Action through the original's 2.0-unit use ray | Portals; loop sounds; which doors are usable (object flags); some doors went undrawn while still solid (user's play of SP_00; cause not found: the frame log now lists each door within 12 units with its triangles in front of the eye, bad vertices and its texture's alpha handling) |
 | Trigger volumes (ENTI 0x14) | partial | Decoded (box, who, lists); entering sends list C, leaving list E (inferred); tested against the player and characters (docs/SCRIPTING.md) | Check in play; volumes that move or follow an object |
 | Cutscene tracks (CUTS, CTTR, CTAC, CTEV, CTAT) | partial | Decoded as the original's readers take them; played (tracks, clock, loop, events 0/2/3/4), model actors (skinned, and multi-part props bone by bone) drawn while playing, beams (event 9), the menu's 5 s camera cycle (0x490E87), camera field of view, triggers at level start and by message 3/5 (inferred), the menu backdrop's camera (docs/CUTSCENES.md) | Letterbox; camera in levels; speech; attachments; layered clips |
 | Stored messages (SMSG) | partial | Loaded in game since report 622456b4's log showed none were (the resource index skipped SMSG); two stores, list sending, immediate delivery as the original; logic entities run: timers, relays, counters, volumes, ambient switches, music cues (docs/SCRIPTING.md) | Objectives message 4 (unknown); character orders other than speech and routes; cutscene events 1000-1002 (CTEV) |
@@ -33,13 +33,13 @@ Status: **done**, **partial** (works, not yet matched to the original),
 |---|---|---|---|
 | Movement, jump, crouch | done | Constants from the exe; fixed 60 Hz steps with the jump press latched (game/FixedStep), the view drawn between steps, tested at 17-240 fps | Ladders, ledges, swimming if any |
 | Punching | partial | The original's reach (2.5, a ray ahead), no on-screen text | Damage (from data at run time), timing, animation event 0x1C |
-| Weapons and slots | partial | Two slots, pick up and swap with action, HUD names from the string table | Weapon stats (damage, rate, clip, spread) from the exe; reload |
+| Weapons and slots | partial | Two slots, pick up and swap with action, HUD names from the string table; the level's starting loadout from plrd (0x4ABD80; SP_00 starts unarmed, the other story levels with a Lawgiver); a death gives a Lawgiver back (message 0x8030) | Weapon stats (damage, rate, spread) from the exe; clip sizes (0x4EEF60's words: the report now prints them; ours 25 until then); the plrd words at +0x24 and +0x28; how SP_00's table hands out its three guns (the report's "table guns" section looks for them) |
 | Lawgiver ammo types (4..9) | missing | Names known (0x369..0x36E) | Switching, effects of each ammo type |
 | Grenades | missing | | Throw, bounce, explode |
 | Medi-paks, shield | missing | String ids known | Up to 3 medi-paks, auto use at 0 health, shield pickup |
 | Lawmeter and arrests | partial | Surrender and arrest states; the perp's own charges and its on-arrest / on-death message lists from its record (FORMATS.md, character tail) | Lawmeter scoring, manacles HUD, penalties for killing |
 | Judgement (SJS) | missing | | Original rules |
-| Pickups placed in levels | blocked | ENTI 0x8016 is not pickups: it is the tannoy (Control's voice and announcements, see Voices) | Find the real pickup entity type |
+| Pickups placed in levels | partial | ENTI 8 (0x4B62A0, reader 0x4B6320): rounds, item kind and model; the gun kinds map to weapons (the switch in 0x4B6320), drawn by their multi-part model until taken, then picked up with Action as dropped guns are | Item kinds that are not guns (4, 9, 10, 11, ...); the unidentified 999 word; respawn of pickups; SP_00 has no ENTI 8 at all |
 
 ## Characters
 
