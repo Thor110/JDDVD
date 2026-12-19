@@ -13,6 +13,7 @@
 #include "formats/asura/Sound.hpp"
 #include "formats/asura/Entity.hpp"
 #include "formats/asura/Cutscene.hpp"
+#include "formats/asura/CharacterAi.hpp"
 #include "game/CutscenePlayer.hpp"
 #include "game/ModelLighting.hpp"
 #include "game/Ambience.hpp"
@@ -408,6 +409,23 @@ private:
     float useTimer_ = 0;     // the ray runs every 0.1 s
     void moverEvent(const MoverDraw& d, std::uint16_t event);
     void actorMessage(std::uint32_t id, const asura::StoredMessage& m);
+    // NPC orders (engine/NpcOrders.cpp): the AI blocks of the level's
+    // characters by entity id, the starting stacks they give, and the
+    // per-step run of the current order.
+    std::unordered_map<std::uint32_t, asura::CharacterAi> characterAi_;
+    void startingOrders(game::Actor& a);
+    void stepOrders(float dt);
+    // Props (type 7) the script destroys (0x8007) or removes (2): the
+    // vertices each one added to the level, to take it out of the view and
+    // the collision (engine/NpcOrders.cpp, docs/SCRIPTING.md 7b).
+    struct PropRange {
+        std::uint32_t firstVertex = 0, vertexCount = 0;
+        std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
+        bool removed = false;
+    };
+    std::unordered_map<std::uint32_t, PropRange> propRanges_;
+    bool propMessage(std::uint32_t id, std::uint16_t type);
+    void rebuildCollision();
     void playerMessage(const asura::StoredMessage& m);
     // Script speech and text (engine/Speech.cpp, docs/SCRIPTING.md 6-7):
     // the main string table (LTXT, table 0) and the named PTXT tables by

@@ -110,6 +110,7 @@ void AssetBrowser::clearLoaded() {
     soundInfo_.clear();
     walk_ = false;
     entities_.clear();
+    characterAi_.clear();
     logic_.clear();
     cutscenePlayers_.clear();
     beams_.clear();
@@ -260,6 +261,8 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 }
                 e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
                 if (auto mk = asura::decodeMarker(*data)) addMarker(e, *mk);
+                if (e.type == 0x8001)
+                    if (auto ai = asura::decodeCharacterAi(*data)) characterAi_[e.id] = std::move(*ai);
                 if (auto t = asura::decodeTannoy(*data)) {
                     tannoyById_[e.id] = tannoys_.size();
                     tannoys_.push_back({e.id, *t, e.position, -1});
@@ -527,6 +530,7 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
         return;
     }
     if (markerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
+    if (propMessage(m.target, static_cast<std::uint16_t>(m.id))) return;
     for (const auto& a : actors_)
         if (a.entityId == m.target) {
             actorMessage(m.target, m);
@@ -564,11 +568,11 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
 }
 
 // A character's messages (0x4D0830): 3 activate, 4 deactivate, 0x8008 and
-// 0x8009 queue order 5, "say a line" ({line, time} and {line, f, f, time}:
-// the order's fields +0x50, +0x48, +0x4C and +0x38). The line is speech
-// 24000 + line and string `line` of the "scripted" table (engine/Speech.cpp);
-// we play it as the order is queued, at full volume, with its subtitle
-// (inferred: the order's own code is not in the export). 0x8007 kills.
+// 0x8009 push order 5, "say a line" ({line, c} and {line, a, b, c}: the
+// order's fields +0x50, +0x48, +0x4C and +0x38) on top of the NPC's order
+// stack, 0x8005 drops the current order when another lies under it
+// (0x54ADB0 -> 0x549340), 0x8007 kills. The orders run in stepOrders
+// (engine/NpcOrders.cpp).
 void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m) {
     auto u32 = [&](std::size_t at) {
         std::uint32_t v = 0;
@@ -581,20 +585,30 @@ void AssetBrowser::actorMessage(std::uint32_t id, const asura::StoredMessage& m)
         if (a.entityId != id) continue;
         switch (m.id) {
         case 3: a.active = true; break;
-        case 4: a.active = false; a.sayTime = 0; break;
+        case 4: a.active = false; break;
+        case 0x8005: {
+            const auto before = a.orders.size();
+            const bool dropped = game::dropOrder(a);
+            log::info("character {}: {} ({} orders before)", id, dropped ? "drops its current order" : "keeps its only order", before);
+            break;
+        }
         case 0x8007:
             if (a.health > 0) { a.health = 0; a.state = game::Actor::State::Dead; }
             break;
-        case 0x8008: // line, time
-        case 0x8009: // line, two values not used here, time
-            a.speech = u32(0);
-            a.sayTime = m.id == 0x8008 ? (m.payload.size() >= 8 ? f32(4) : 5.0f) : (m.payload.size() >= 16 ? f32(12) : 5.0f);
-            playSpeech(asura::kScriptedSpeechBase + a.speech, nullptr, 0, 0);
-            hudText(3, a.speech, asura::textHash("scripted"));
+        case 0x8008: // line, c
+        case 0x8009: // line, a, b, c
+            if (m.payload.size() >= 4) {
+                game::Actor::Order o;
+                o.type = asura::kSayOrder;
+                o.line = u32(0);
+                if (m.id == 0x8008) o.c = f32(4);
+                else { o.a = f32(4); o.b = f32(8); o.c = f32(12); }
+                if (!std::isfinite(o.c) || o.c < 0) o.c = 0;
+                game::pushOrder(a, o);
+            }
             break;
         default: break;
         }
-        if (!std::isfinite(a.sayTime) || a.sayTime < 0) a.sayTime = 0;
     }
 }
 
@@ -764,6 +778,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         propMeshes_.clear(); // their materials belong to the previous level
         movers_.clear();
         moverById_.clear();
+        propRanges_.clear();
         propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);
         levelTriangles_ = triangles_.size();
@@ -1127,22 +1142,14 @@ void AssetBrowser::toggleWalk() {
     if (zUp_) { status_ = "walk needs the y-up view: press Y first"; return; }
     const auto* e = list()[static_cast<std::size_t>(cursor_)];
     if (walkContainer_ != e->container) {
-        walkWorld_.clear();
-        // Collide with exactly what is drawn: the loaded level triangles
-        // (Env = EMOD + pivot on game data, report 5); the EMOD chunks only
-        // when nothing is loaded.
-        // Characters drawn after them are not part of the level.
-        const std::size_t n = levelTriangles_ ? std::min(levelTriangles_, triangles_.size()) : triangles_.size();
-        for (std::size_t i = 0; i < n; ++i) {
-            const auto& t = triangles_[i];
-            walkWorld_.addTriangle(positions_[t[0]], positions_[t[1]], positions_[t[2]]);
-        }
-        if (walkWorld_.triangleCount() == 0)
+        rebuildCollision();
+        if (walkWorld_.triangleCount() == 0) {
             for (const auto* c : index_.chunksIn(e->container, "EMOD"))
             if (auto data = asura::ResourceIndex::readData(*c)) {
                 try { walkWorld_.addEmod(asura::decodeEMOD(*data)); } catch (const std::exception& ex) { status_ = std::string("EMOD: ") + ex.what(); }
             }
-        walkWorld_.build(4.0f);
+            walkWorld_.build(4.0f);
+        }
         walkContainer_ = e->container;
     }
     if (walkWorld_.triangleCount() == 0) { status_ = "no collision (EMOD) for this level"; return; }

@@ -165,11 +165,11 @@ what it is, where that is known.
 |---|---|---|
 | 3 | 0x24 | named scripted object ("doorstand", "train", "traffic", "Psi_cage_1"): probably what moves doors and vehicles |
 | 6 | 0x140 | placed object with a texture name (glass panes: breakable glass?) |
-| 7 | 0x8C | prop: placement, then the rigid mesh's hash (2,441 placed) |
+| 7 | 0x8C | prop: placement, then the rigid mesh's hash (2,441 placed). Built by 0x5511C0 on the base 0x4B79D0; handler 0x4B8E10: 0x8007 kills (health > 0), 2 removes (docs/SCRIPTING.md 7b) |
 | 8, 9, 0x11, 0x15, 0x17 | 0xEC, –, 0x154, 0xB4, 0xA8 | placed objects with a model |
 | 0x13 | 0xDC | movers (doors, lifts): start, end, speed, six sound ids (FORMATS.md) |
 | 0x18 | – | music cue (0x447930, vtable 0x5E5AD0): track, fade, loop; on message 5 it sends itself 0x35 (see Music) |
-| 0x8001 | 0x6A4 | character: names its NPC template |
+| 0x8001 | 0x6A4 | character: names its NPC template; its AI (at -0x588 from the handler's `this`) reads its block with 0x549380 and keeps an order stack (docs/SCRIPTING.md 6a) |
 | 0x8002, 0x8003 | 0xD0, 0xD4 | grenades (load `stumm_grenade.asr`) |
 | 0x8005 | 0x14 | AI spawn group ("Hoods_subway", "Zombies") |
 | 0x800E | 0x78 | AI spawner naming a template ("VampireM_SeekPlayer") |

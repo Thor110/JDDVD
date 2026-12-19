@@ -55,14 +55,39 @@ struct Actor {
     // level script sends them message 3, and stop again on 4 (0x4D0830).
     bool active = false;
     // Order 5, "say a line to a target" (messages 0x8008 / 0x8009): stand,
-    // face the player and talk for sayTime seconds.
+    // face the player and talk while sayTime runs.
     std::uint32_t speech = 0;
     float sayTime = 0;
+    // The order stack (the AI's list at +0x4AC, docs/SCRIPTING.md 6a): the
+    // back is on top, the order the NPC carries out. The level's AI block
+    // gives the starting stack; 0x8008 / 0x8009 push a say order; 0x8005
+    // drops the top one when there is more than one.
+    struct Order {
+        std::uint32_t type = 0;
+        std::uint32_t line = 0;          // say orders
+        float a = 4, b = 5, c = 0;       // say orders: the constructor's defaults for a and b (0x533160)
+        bool started = false;
+        int voice = -1;                  // the line's voice while it plays (engine)
+        float time = 0;                  // seconds since it started
+    };
+    std::vector<Order> orders;
 
     [[nodiscard]] bool alive() const { return state != State::Dead && state != State::Arrested; }
     [[nodiscard]] bool hostile() const { return faction == Faction::Perp || faction == Faction::Undead; }
     [[nodiscard]] Vec3 eye() const { return {position[0], position[1] + height * 0.9f, position[2]}; }
 };
+
+// The AI's order stack (0x5364D0 pushes on top, 0x5356B0 pops the top).
+// Pushing (0x5490E0) makes the new order the current one.
+inline void pushOrder(Actor& a, Actor::Order o) { a.orders.push_back(o); }
+// Message 0x8005 (0x549340): drop the current order, but only when another
+// lies under it. True when one was dropped.
+inline bool dropOrder(Actor& a) {
+    if (a.orders.size() < 2) return false;
+    a.orders.pop_back();
+    return true;
+}
+[[nodiscard]] inline Actor::Order* currentOrder(Actor& a) { return a.orders.empty() ? nullptr : &a.orders.back(); }
 
 // Where a ray first meets an actor or the level.
 struct Hit {

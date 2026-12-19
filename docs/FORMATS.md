@@ -791,6 +791,17 @@ The table of character names is listed in `src/game/CharacterNames.hpp`, in
 the reverse of the strings' order in the executable. The report's
 "character name table" section reads the table itself to confirm it.
 
+### Character AI block (ENTI 0x8001) — `src/formats/asura/CharacterAi.cpp`
+
+A character record holds, after its id, type, version 10, the 32-byte NPC
+template name, a box of six floats and two words (the second 4), the AI
+block that 0x549380 reads: version 11 or 12, a gate word, 62 words of
+fields, a list of words, a list of points, the starting orders ({u32 type,
+data}, the last one read on top) and more lists; the record ends in the
+usual 76-byte placement. The header comment in CharacterAi.hpp and
+docs/SCRIPTING.md section 6a give the details and what is still unknown
+(the layouts of most order types).
+
 ### Start points (STPS v3) — `src/formats/asura/Entity.cpp`
 
 291 chunks in 37 levels, 56 bytes each:

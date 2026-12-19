@@ -54,6 +54,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Particles.cpp
     src/formats/asura/Tannoy.cpp
     src/formats/asura/Objectives.cpp
+    src/formats/asura/CharacterAi.cpp
     src/formats/asura/Visibility.cpp
     src/formats/asura/Logic.cpp
     src/formats/asura/SpriteAtlas.cpp
@@ -112,6 +113,7 @@ if(JDDVD_BUILD_GAME)
         src/engine/Cutscenes.cpp
         src/engine/ViewArms.cpp
         src/engine/ObjectivesPlay.cpp
+        src/engine/NpcOrders.cpp
         src/engine/Speech.cpp
         src/engine/AudioMixer.cpp
         src/engine/MusicPlayer.cpp

@@ -157,7 +157,10 @@ void AssetBrowser::spawnProps(bool solid) {
             triangles_.push_back({t[0] + first, t[1] + first, t[2] + first});
             triangleMaterials_.push_back(m->material);
         }
-        if (solid) continue;
+        if (solid) {
+            propRanges_[e.id] = {first, static_cast<std::uint32_t>(m->pos.size()), e.events, false};
+            continue;
+        }
         MoverDraw d;
         d.firstVertex = first;
         d.base.assign(positions_.begin() + first, positions_.end());
@@ -460,6 +463,7 @@ void AssetBrowser::spawnActors() {
         // ours otherwise.
         a.maxHealth = a.health = (t->field28 >= 1 && t->field28 <= 1000) ? t->field28 : 100.0f;
         a.height = mesh->height;
+        startingOrders(a);
         ActorDraw d;
         d.mesh = mesh;
         d.lastPosition = a.position;
@@ -868,6 +872,7 @@ void AssetBrowser::stepGame(float dt) {
         gameMessage_ = "You are dead. Jump or Fire to return to duty.";
         gameMessageTime_ = 1e9f;
     }
+    stepOrders(dt);
     stepViewArms(dt, std::hypot(player_.velocity[0], player_.velocity[2]));
     weaponKick_ = std::max(0.0f, weaponKick_ - dt * 8);
     muzzleFlash_ = std::max(0.0f, muzzleFlash_ - dt);

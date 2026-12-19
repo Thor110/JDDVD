@@ -21,6 +21,7 @@
 #include "game/ViewArms.hpp"
 #include "game/Objectives.hpp"
 #include "formats/asura/Objectives.hpp"
+#include "formats/asura/CharacterAi.hpp"
 #include "game/FixedStep.hpp"
 #include "game/Weapons.hpp"
 #include "game/ModelLighting.hpp"
@@ -2102,6 +2103,59 @@ void testViewArms() {
     CHECK(std::abs(bob.lift() - std::sin(0.25f) * 0.015f) < 1e-6f);
 }
 
+void testCharacterAi() {
+    using namespace jddvd;
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto f = [&](float v) { w(std::bit_cast<std::uint32_t>(v)); };
+    // A synthetic character record: id, type, 10, a 32-byte name, a box,
+    // two words (the second 4), then an AI block v11 with one point and two
+    // say orders (the second read ends on top).
+    w(100183); w(0x8001); w(10);
+    for (int i = 0; i < 8; ++i) w(0x41414141);
+    for (int i = 0; i < 6; ++i) f(1.0f);
+    w(5); w(4);
+    w(11); w(1);
+    std::array<std::uint32_t, 62> block{};
+    block[11] = 1;  // one word
+    block[16] = 1;  // one point
+    block[59] = 2;  // two orders
+    for (auto v : block) w(v);
+    w(77);
+    f(1); f(2); f(3);
+    w(5); w(3); w(0); w(1000); f(150); f(2); f(1); w(180);
+    w(5); w(3); w(1); w(1000); f(100); f(1); f(0.5f); w(181);
+    for (int i = 0; i < 19; ++i) w(0); // the placement
+    auto ai = asura::decodeCharacterAi(b);
+    CHECK(ai && ai->version == 11 && ai->offset == 19 * 4 && ai->words.size() == 1 && ai->words[0] == 77);
+    CHECK(ai && ai->points.size() == 1 && ai->points[0][2] == 3.0f && ai->orderCount == 2 && ai->ordersComplete);
+    CHECK(ai && ai->orders.size() == 2 && ai->orders[0].line == 180 && ai->orders[0].a == 150.0f && asura::topOrder(*ai)->line == 181 && ai->orders[1].c == 0.5f);
+    // A third order of a type whose layout is not known stops the reading.
+    const std::uint32_t three = 3;
+    std::memcpy(b.data() + (19 + 2 + 59) * 4, &three, 4);
+    b.resize(b.size() - 19 * 4);
+    w(4); w(1); w(2); w(3);
+    for (int i = 0; i < 19; ++i) w(0);
+    ai = asura::decodeCharacterAi(b);
+    CHECK(ai && ai->orders.size() == 2 && !ai->ordersComplete && ai->stoppedAt == 4);
+    // Nothing that looks like an AI block.
+    std::vector<std::byte> junk(200, std::byte{0});
+    CHECK(!asura::decodeCharacterAi(junk));
+    // The order stack: 0x8005 drops the top only when another lies under it.
+    game::Actor a;
+    game::Actor::Order base;
+    base.type = 3;
+    game::pushOrder(a, base);
+    CHECK(!game::dropOrder(a) && a.orders.size() == 1);
+    game::Actor::Order say;
+    say.type = 5;
+    say.line = 180;
+    game::pushOrder(a, say);
+    CHECK(game::currentOrder(a)->line == 180 && game::dropOrder(a) && game::currentOrder(a)->type == 3);
+}
+
 void testObjectives() {
     using namespace jddvd;
     std::vector<std::byte> b;
@@ -2670,6 +2724,7 @@ int main() {
         {"Tannoy", testTannoy},
         {"ViewArms", testViewArms},
         {"Objectives", testObjectives},
+        {"CharacterAi", testCharacterAi},
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},
         {"Entity", testEntity},

@@ -40,6 +40,7 @@
 #include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Tannoy.hpp"
 #include "formats/asura/Objectives.hpp"
+#include "formats/asura/CharacterAi.hpp"
 #include "game/ActorClips.hpp"
 #include "game/Music.hpp"
 #include "game/Skinning.hpp"
@@ -1173,6 +1174,65 @@ void speechReport(const stdfs::path& root) {
         }
     }
     print(std::format("tannoys {} ({} with speech), script lines {} ({} with speech)\n", tannoys, tannoySpeech, lines, lineSpeech));
+    // SP_00's scripted lines (the loader preloads 24161..24189 for it): who
+    // says what, to match against the NPCs' starting orders below.
+    for (std::uint32_t line = 155; line <= 195; ++line)
+        print(std::format("scripted line {}: {} | \"{}\"\n", line, speech(asura::kScriptedSpeechBase + line), text(scriptedKey, line)));
+    // The characters' AI blocks (formats/asura/CharacterAi, docs/SCRIPTING.md
+    // 6a) in SP_00 and SP_01: the header, the counts, the orders read so far
+    // and every word after them up to the placement, plus where the bytes
+    // {5, 3, 0 or 1, 1000} (a say order to player 1, by its writer's layout)
+    // turn up in that rest.
+    for (const auto& level : levels) {
+        const auto lname = fs::toLower(level.filename().string());
+        if (lname != "sp_00.pc" && lname != "sp_01.pc") continue;
+        for (const auto* c : index.chunksIn(level, "ENTI")) {
+            auto d = asura::ResourceIndex::readData(*c);
+            if (!d || d->size() < 8) continue;
+            std::uint32_t id = 0, type = 0;
+            std::memcpy(&id, d->data(), 4);
+            std::memcpy(&type, d->data() + 4, 4);
+            if ((type & 0xFFFF) != 0x8001) continue;
+            const auto e = asura::decodeENTI(*d);
+            auto wordAt = [&](std::size_t at) {
+                std::uint32_t v = 0;
+                if (at + 4 <= d->size()) std::memcpy(&v, d->data() + at, 4);
+                return v;
+            };
+            auto words = [&](std::size_t from, std::size_t to) {
+                std::string out;
+                for (std::size_t at = from, k = 0; at + 4 <= to; at += 4, ++k) {
+                    const auto v = wordAt(at);
+                    const float f = std::bit_cast<float>(v);
+                    out += std::format("{}{}", k % 12 ? " " : std::format("\n      +{:4}:", at),
+                                       (v > 0x10000 && v != 0xFFFFFFFFu && std::isfinite(f) && std::fabs(f) > 1e-4f && std::fabs(f) < 1e6f) ? std::format("{:g}f", f)
+                                                                                                                                     : std::to_string(v));
+                }
+                return out;
+            };
+            const auto ai = asura::decodeCharacterAi(*d);
+            print(std::format("{} character {} '{}' [{} bytes]{}\n", level.filename().string(), id, e.name, d->size(),
+                              ai ? std::format(": AI v{} at byte {}, hasLinks {}, words {}, points {}, orders {}, links {}, tail words {}", ai->version, ai->offset,
+                                               ai->hasLinks, ai->block[11], ai->block[16], ai->orderCount, ai->block[60], ai->block[61])
+                                 : std::string(": no AI block found")));
+            print(std::format("    before the AI block:{}\n", words(0, ai ? ai->offset : std::min<std::size_t>(d->size(), 160))));
+            if (!ai) continue;
+            print(std::format("    block:{}\n", words(ai->offset + 8, ai->offset + 8 + 62 * 4)));
+            for (std::size_t i = 0; i < ai->points.size(); ++i)
+                print(std::format("    point {}: {:.2f} {:.2f} {:.2f}\n", i, ai->points[i][0], ai->points[i][1], ai->points[i][2]));
+            for (const auto& o : ai->orders)
+                print(std::format("    order type {} at +{}: {}\n", o.type, o.offset,
+                                  o.type == asura::kSayOrder ? std::format("say line {} to {} a {:g} b {:g} c {:g} flags {} | {} | \"{}\"", o.line, o.target, o.a, o.b,
+                                                                           o.c, o.flags, speech(asura::kScriptedSpeechBase + o.line), text(scriptedKey, o.line))
+                                                             : std::format("version {}, {} words", o.version, o.words.size())));
+            if (!ai->ordersComplete) print(std::format("    stopped at order type {} (layout not known)\n", ai->stoppedAt));
+            const std::size_t end = d->size() >= 76 ? d->size() - 76 : d->size();
+            print(std::format("    rest up to the placement:{}\n", words(ai->rawOffset, end)));
+            for (std::size_t at = ai->rawOffset; at + 32 <= end; at += 4)
+                if (wordAt(at) == asura::kSayOrder && wordAt(at + 4) == 3 && wordAt(at + 8) <= 1 && wordAt(at + 12) == 1000)
+                    print(std::format("    say pattern at +{}: line {} | \"{}\"\n", at, wordAt(at + 28), text(scriptedKey, wordAt(at + 28))));
+        }
+    }
     // Objectives as the engine reads them (asura::decodeObjectives), and
     // the marker points (ENTI 0x800B).
     std::size_t objsChunks = 0, objsFailed = 0, markers = 0;
@@ -2504,6 +2564,47 @@ void executableReport(const stdfs::path& root) {
                 fl += std::format(" 0x{:X}={:g}", va, std::bit_cast<float>(pe::u32(b, o)));
             }
             print(fl + "\n");
+        }
+        // NPC orders (docs/SCRIPTING.md 6a): the 40 order classes the
+        // factory 0x5473F0 builds, by type, with their vtables (from the
+        // constructors). Slot 3 (+0xC) reads an order from the level's AI
+        // block: its code gives each order's layout. The say order (5,
+        // 0x5F4B6C) gets every slot, for its update and its end. Then the
+        // prop's (type 7) other vtables, whose slot 1 is the death the
+        // 0x8007 handler 0x4B8E10 calls.
+        {
+            const std::uint32_t orderTables[] = {0x5F4B0Cu, 0x5F4B24u, 0x5F4B3Cu, 0x5F4D1Cu, 0x5F4B54u, 0x5F4B6Cu, 0x5F4B9Cu, 0x5F4B84u,
+                                                 0x5F4BB4u, 0x5F4D04u, 0x5F4BE4u, 0x5F4BFCu, 0x5F4F38u, 0x5F4F68u, 0x5F4C14u, 0x5F4C2Cu,
+                                                 0x5F4C44u, 0x5F4C5Cu, 0x5F4C74u, 0x5F4C8Cu, 0x5F4CA4u, 0x5F4F80u, 0x5F4F98u, 0x5F4CBCu,
+                                                 0x5F4BCCu, 0x5F4CD4u, 0x5F4F50u, 0x5F4E04u, 0x5F4DD0u, 0x5F4FB0u, 0x5F4DB0u, 0x5F4D3Cu,
+                                                 0x5F4D60u, 0x5F4EDCu, 0x5F499Cu, 0x5F4FC8u, 0x5F4FE0u, 0x5F4CECu, 0x5F4EBCu, 0x5F4F00u};
+            std::set<std::uint32_t> seen;
+            for (std::size_t type = 0; type < std::size(orderTables); ++type) {
+                const auto vt = orderTables[type];
+                const auto o = fileOffset(vt);
+                if (o == std::size_t(-1) || o + 24 > b.size()) continue;
+                std::string row = std::format("order {} (0x{:X}) vtable 0x{:08X}:", type, type, vt);
+                for (std::size_t k = 0; k < 6; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+                print(row + "\n");
+                for (std::size_t k = 0; k < 6; ++k) {
+                    if (k != 3 && type != 5) continue;
+                    const auto t = pe::u32(b, o + k * 4);
+                    if (t < 0x401000 || t >= 0x5C0000 || !seen.insert(t).second) continue;
+                    print(std::format("    slot {} (0x{:X}) code:{}\n", k, t, code(t, type == 5 ? 0x300u : 0x180u)));
+                }
+            }
+            for (std::uint32_t vt : {0x5EF59Cu, 0x5EF58Cu}) {
+                const auto o = fileOffset(vt);
+                if (o == std::size_t(-1) || o + 40 > b.size()) continue;
+                std::string row = std::format("prop vtable 0x{:08X}:", vt);
+                for (std::size_t k = 0; k < 10; ++k) row += std::format(" {}=0x{:08X}", k, pe::u32(b, o + k * 4));
+                print(row + "\n");
+                for (std::size_t k = 0; k < 4; ++k) {
+                    const auto t = pe::u32(b, o + k * 4);
+                    if (t < 0x401000 || t >= 0x5C0000 || !seen.insert(t).second) continue;
+                    print(std::format("    slot {} (0x{:X}) code:{}\n", k, t, code(t, 0x100)));
+                }
+            }
         }
         // The animation tables' name lists (0x42D560 numbers a stance by
         // them): stances (7), rows (46), columns (12) and the HUD's three.

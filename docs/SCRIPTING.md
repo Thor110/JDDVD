@@ -445,8 +445,55 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   volume (inferred: the order's own code is not in the export; what a and b
   do is unknown).
 * 0x8007 kill. 0x8003 queues an order by type, 0x8004 changes faction
-  attitudes (hostile or friendly), 0x8005 drops the current order, 0x8021
-  damage: not implemented.
+  attitudes (hostile or friendly), 0x8021 damage: not implemented.
+* 0x8005 goes to 0x54ADB0, which calls 0x549340: when the order stack holds
+  more than one order, the top one is dropped (0x5356B0) and the one under
+  it starts again (0x5484B0 or 0x5485C0). With one order it does nothing.
+  Implemented (engine/NpcOrders.cpp).
+
+## 6a. NPC orders and the AI block
+
+* Every NPC's AI keeps a **stack** of orders (a singly linked list at AI
+  +0x4AC): 0x5364D0 pushes on top, 0x5356E0 reads the top, 0x5356B0 pops it.
+  The top order is what the NPC does. 0x5490E0 pushes an order and starts
+  it; if the stack is empty it pushes a type 3 order first.
+* The factory 0x5473F0 builds an order by type, 0..0x27 (40 classes; their
+  vtables, from the constructors: 0 0x5F4B0C, 1 0x5F4B24, 2 0x5F4B3C,
+  3 0x5F4D1C, 4 0x5F4B54, 5 0x5F4B6C, 6 0x5F4B9C, 7 0x5F4B84, 8 0x5F4BB4,
+  9 0x5F4D04, 10 0x5F4BE4, 11 0x5F4BFC, 12 0x5F4F38, 13 0x5F4F68,
+  14 0x5F4C14, 15 0x5F4C2C, 16 0x5F4C44, 17 0x5F4C5C, 18 0x5F4C74,
+  19 0x5F4C8C, 20 0x5F4CA4, 21 0x5F4F80, 22 0x5F4F98, 23 0x5F4CBC,
+  24 0x5F4BCC, 25 0x5F4CD4, 26 0x5F4F50, 27 0x5F4E04, 28 0x5F4DD0,
+  29 0x5F4FB0, 30 0x5F4DB0, 31 0x5F4D3C, 32 0x5F4D60, 33 0x5F4EDC,
+  34 0x5F499C, 35 0x5F4FC8, 36 0x5F4FE0, 37 0x5F4CEC, 38 0x5F4EBC,
+  39 0x5F4F00). Slot 3 (+0xC) reads the order's data; the readers are not
+  in the export, so the report dumps their code.
+* Order 5, "say a line" (constructor 0x533160, writer 0x533230): fields
+  +0x44 target (default 1000, player 1), +0x48 a (default 4), +0x4C b
+  (default 5), +0x38 c, +0x50 line (default 0x29C = 668, one past the
+  "scripted" table); the constructor also sets the AI's byte +0x315. Saved
+  as {3, flags (bit 0: +0x40), target, a, b, c, line}. 0x8008 {line, c} and
+  0x8009 {line, a, b, c} build one and push it. SP_00 sends a = 150 or 100,
+  b = 1, 2, 4 or 5 and c = 1 or 0.5: what a and b do is not known. Ours:
+  the line plays with its subtitle when the order reaches the top, the NPC
+  faces the player, and the order ends c seconds after the line has
+  finished (inferred).
+* The level gives each NPC its starting stack in the AI block of its
+  record, read by 0x549380 (formats/asura/CharacterAi.hpp has the layout):
+  version 11 or 12, a gate word, 62 words of fields, then lists whose
+  counts are among those fields, then the orders, each {u32 type, data}.
+  They are pushed as read, so the last one is on top. Only order 5's layout
+  is known (and 0x17's, from its writer 0x5353E0), so the engine uses a
+  starting stack only when every order in it was read; otherwise it logs
+  where reading stopped. The report's speech section dumps every SP_00 and
+  SP_01 character's block and the words after the orders.
+* SP_00's line loader preloads lines 161..189, but the script sends only
+  163..169, 180, 187, 188 and 189 (174 is a tannoy): the rest are probably
+  in the NPCs' starting stacks (to confirm with the report).
+* 0x8005 in SP_00: list 47 (trigger 100152, the doorway by the first judge)
+  sends it to 100183, the judge who walks Dredd to the lecture hall (her
+  template is FollowRoute); list 68 sends it to 100184 after the helmet is
+  taken.
 * NPCs never greet the player by themselves; they make random remarks
   (female lines 0xC3-0xC9, male 0xCA-0xD0): not implemented.
 
@@ -465,6 +512,21 @@ string 0x25E is the medi-pak tutorial text ("Medi-paks allow you to
 automatically recharge your health bar..."), so we take {string, type,
 table}: type 0 (queue A), table 0 (the main string table). The report lists
 every 0x8011 read both ways. 0x8014 and 0x803D are not acted on yet.
+
+## 7b. Props (ENTI type 7)
+
+* Built by 0x5511C0 (0x8C bytes) on the placed-object base 0x4B79D0, the
+  tannoy's base too; vtables 0x5EF5BC, 0x5EF59C, 0x5EF58C. Its message
+  handler 0x4B8E10: 0x8007 calls the health part's slot 1 (the death)
+  while health is above 0; 0x8021 and 0x803A go to their own methods;
+  anything else to 0x451AF0: 2 sends the object's event-3 lists (0x451170)
+  and removes it (0x440CC0: shut down, then post 2 to the engine), 8 {four
+  words} sets something (0x451110).
+* SP_00 list 19 (when Dredd takes his helmet) sends 0x8007 to 100061, the
+  helmet prop. The death method is not in the export; the helmet vanishes
+  in the original, so a destroyed prop is taken out of the view and the
+  collision (engine/NpcOrders.cpp; inferred). The report dumps 0x5EF59C and
+  0x5EF58C for the death's own code.
 
 ## 7a. Tannoys (ENTI 0x8016), Control's voice
 
