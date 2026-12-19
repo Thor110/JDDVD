@@ -69,6 +69,10 @@ void AssetBrowser::startingOrders(game::Actor& a) {
     }
 }
 
+namespace {
+constexpr float kFollowDistance = 3.0f;
+} // namespace
+
 void AssetBrowser::stepOrders(float dt) {
     const crash::Step step("stepOrders");
     for (auto& a : actors_) {
@@ -76,6 +80,18 @@ void AssetBrowser::stepOrders(float dt) {
         if (o && a.alive() && !o->route.empty()) {
             a.sayTime = 0;
             walkRoute(a, *o, dt);
+            continue;
+        }
+        if (o && o->type == asura::kFollowOrder && a.alive() && a.active) {
+            // Following: keep up with the player, walking when farther than
+            // 3 units (inferred: 0x535810 sets the order's +0x4C to 3.0 on
+            // each toggle; the update that uses it is not in the export),
+            // turning to face the way it walks.
+            a.sayTime = 0;
+            if (o->following) {
+                const float dx = player_.position[0] - a.position[0], dz = player_.position[2] - a.position[2];
+                if (dx * dx + dz * dz > kFollowDistance * kFollowDistance) stepTowards(a, player_.position, dt);
+            }
             continue;
         }
         if (!o || o->type != asura::kSayOrder || !a.alive()) {

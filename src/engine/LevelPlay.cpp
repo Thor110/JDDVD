@@ -419,6 +419,8 @@ int AssetBrowser::useKind(const UseHit& h) const {
         // medics 8/13/14 (orders not done yet); a perp who gave up 7.
         const auto& a = actors_[h.index];
         if (!a.active || a.health <= 0) return 0;
+        if (const auto* o = game::currentOrder(a); o && o->type == asura::kFollowOrder && !o->released && a.alive())
+            return o->following ? 4 : 3;
         return a.state == game::Actor::State::Surrender ? 7 : 0;
     }
     return 0;
@@ -1085,6 +1087,15 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                 log::info("use: mover {} ({})", d.id, (d.flags & 2) ? "close" : "open");
                 moverMessage(d.id, (d.flags & 2) ? 4 : 3, false);
             }
+        } else if (const int kind = hit.kind == UseHit::Kind::Actor ? useKind(hit) : 0; kind == 3 || kind == 4) {
+            // A follower (0x535810): "follow" starts following the player
+            // and posts 0x805E {6} (Dredd's "follow me"); "stay" stops and
+            // posts {7} ("stay here").
+            auto& a = actors_[hit.index];
+            auto* o = game::currentOrder(a);
+            o->following = kind == 3;
+            sayPlayerLine(o->following ? game::kSpeechOrderFollow : game::kSpeechOrderStay, true);
+            log::info("action on {} ({}): {}", a.entityId, a.templateName, o->following ? "follow me" : "stay here");
         } else if (hit.kind == UseHit::Kind::Actor) {
             const bool done = rules_.arrest(actors_, gamePlayer_, player_.position, ev);
             if (done) {

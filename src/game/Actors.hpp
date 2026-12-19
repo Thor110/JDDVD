@@ -83,6 +83,8 @@ struct Actor {
         float time = 0;                  // seconds since it started
         std::vector<Vec3> route;         // route orders (11, 28): points to walk, engine space
         std::size_t next = 0;            // the route point being walked to
+        bool following = false;          // follower orders (0xE): +0x40 bit 0
+        bool released = false;           // +0x40 bit 1: no longer toggled
     };
     std::vector<Order> orders;
 
@@ -102,6 +104,7 @@ inline bool dropOrder(Actor& a) {
     return true;
 }
 [[nodiscard]] inline Actor::Order* currentOrder(Actor& a) { return a.orders.empty() ? nullptr : &a.orders.back(); }
+[[nodiscard]] inline const Actor::Order* currentOrder(const Actor& a) { return a.orders.empty() ? nullptr : &a.orders.back(); }
 
 // Where a ray first meets an actor or the level.
 struct Hit {

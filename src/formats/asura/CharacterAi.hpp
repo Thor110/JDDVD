@@ -63,6 +63,10 @@ namespace jddvd::asura {
 inline constexpr std::uint32_t kSayOrder = 5;
 inline constexpr std::uint32_t kRouteOrder = 11;
 inline constexpr std::uint32_t kRouteOrderB = 28;
+// Order 0xE, "follower" (constructor 0x533FA0..): Action toggles following
+// the player (0x535810); its byte +0x40 bit 0 is "following", bit 1
+// "released" (no toggling).
+inline constexpr std::uint32_t kFollowOrder = 14;
 
 struct AiOrder {
     std::uint32_t type = 0;

@@ -278,6 +278,10 @@ In the game now (game/RapSheet, engine/Speech.cpp):
   charges wrapped to 0.79 with 0.01 between them, all in hudcolour at
   1.2 x width / 1280.
 * The log has "player speech" and "rap sheet" lines for each.
+* Action on a follower (order 0xE on top, SP_00's Tek Judge Bellis)
+  toggles following: "Press action to follow" / "to stay", Dredd's
+  "follow me" (category 6) or "stay here" (7) line, and the NPC keeps
+  within 3 units of the player (docs/SCRIPTING.md section 8).
 
 Placed objects (props, doors, lifts) are now lit the same way from their
 own normals and the model lights strongest at the placement (inferred:

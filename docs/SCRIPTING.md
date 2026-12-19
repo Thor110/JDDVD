@@ -652,8 +652,20 @@ as words; v1 {line, a on, a0, a1}; v0 {-, a0, a1} with line 0x150
   {0x116 0x294 0x117} {0x288 0x110 0x289} {0x107 0x108} {0x109 0x10A 0x27D}
   {0x26B 0x26C 0x26D} {0x26E 0xFF} {0x295 0x118 0x296} {0x111 0x28A 0x112}
   {0x27E 0x27F}. Which reply each call is (follow, stay, ...) and the speech
-  id → sound mapping are still to be traced. NPC "speak", "follow"/"stay" (order 0xE, Dredd's voice
-  events 6 and 7 via 0x805E) and medics (order 0x11) are not done.
+  id → sound mapping are still to be traced. Medics (order 0x11) and the
+  NPC's reply are not done.
+* Followers (order 0xE): the use method calls 0x547F30, which hands the
+  user to 0x535810 when the top order is 0xE. Unless the order's +0x40 bit
+  1 ("released") is set: if bit 0 ("following") is set and the leader
+  (AI +0x270) is the user, it clears bit 0, sets the leader to 999 and
+  posts 0x805E {7} to the user; otherwise it sets bit 0, makes the user
+  the leader and posts 0x805E {6}; either way +0x4C = 3.0. The player
+  stores the 0x805E word (player -0xC4); 6 and 7 are Dredd's speech
+  categories "orderfollow" (20050..) and "orderstay" (20053..). SP_00's
+  Tek Judge Bellis (100017) starts with 14 under a 3, and list 74 drops
+  the 3: then "Press action to follow". Ours: the toggle and Dredd's line
+  as traced; a following NPC walks after the player while farther than 3
+  units (inferred from +0x4C; the order's update is not in the export).
 * Our pickup prompt still comes from nearness (the original's needs both
   slots full; its radius at 0x61572C is 1.25, report ec6f61cc).
 * SP_00 opens its doors with trigger volumes too: entering volume 100151

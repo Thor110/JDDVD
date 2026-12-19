@@ -97,6 +97,10 @@ inline constexpr std::array<std::uint8_t, kPlayerSpeechCategories> kPlayerSpeech
 inline constexpr std::array<std::uint8_t, kPlayerSpeechCategories> kPlayerSpeechCount{23, 16, 1, 4, 2, 4, 3, 2, 3,
                                                                                     3, 2, 2, 3, 3, 3, 2, 3, 5};
 inline constexpr std::uint32_t kSpeechChallenge = 0;
+// Dredd's "follow me" and "stay here" (judge_dredd_orderfollow* at 20050..,
+// orderstay* at 20053..): the categories a follower's toggle posts to the
+// player with 0x805E (0x535810: 6 when it starts following, 7 when it stops).
+inline constexpr std::uint32_t kSpeechOrderFollow = 6, kSpeechOrderStay = 7;
 
 // The player's shuffle: per category the variant to play next and the one
 // after, never the same twice running (0x681A38, three bytes a category).
