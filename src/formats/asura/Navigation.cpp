@@ -27,6 +27,11 @@ NavGraph decodeNAV1(std::uint32_t version, std::span<const std::byte> payload) {
         listCounts[i] = r.u32();
         if (nodeSize == 0x24) n.flags = r.u32();
     }
+    if (std::uint64_t{g.recordCount} * 20 > r.remaining())
+        throw ParseError(std::format("NAV1: {} records do not fit {} bytes", g.recordCount, r.remaining()));
+    g.records.resize(g.recordCount);
+    for (auto& rec : g.records)
+        for (auto& v : rec) v = r.u32();
     std::uint64_t totalLinks = 0, totalList = 0;
     if (version >= 8) {
         totalLinks = r.u32();

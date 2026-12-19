@@ -780,6 +780,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         visibility_.set(std::move(boxes), std::move(lists));
         // The AI's navigation graph (NAV1, 0x439420).
         navGraph_ = {};
+        if (index_.chunksIn(emodEntry.container, "NAV1").empty()) log::info("navigation: no NAV1 in {}", emodEntry.container.filename().string());
         for (const auto* c : index_.chunksIn(emodEntry.container, "NAV1"))
             if (auto data = asura::ResourceIndex::readData(*c)) {
                 try {

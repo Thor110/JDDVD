@@ -355,11 +355,11 @@ takes versions 4 to 8; the game's 38 chunks are all v8 (one is empty,
 16 bytes). In our words:
 
 ```
-u32 nodeCount, u32 recordCount    (recordCount 0x14-byte records are
-                                   allocated at load, not read)
+u32 nodeCount, u32 recordCount
 nodeCount x 0x24 bytes: f32 x, y, z (data space), f32 radius,
                         u32 0 (pointer), u32 linkCount, u32 0 (pointer),
                         u32 listCount, u32 flags (0xC0000000 seen)
+recordCount x 0x14 bytes (meaning not traced)
 v8: u32 totalLinks, u32 totalList (the pools the nodes point into)
 per node: linkCount x {u16 node, u16 b, u32 c}, listCount x u16
 nodeCount > 0: 0x18 bytes, then (nodeCount - 1) x 12 bytes (v7, v8: a

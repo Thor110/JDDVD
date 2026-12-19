@@ -2582,6 +2582,7 @@ void testNavigation() {
         f(xs[i]); f(0); f(0); f(2.5f);
         w(0); w(links[i]); w(0); w(lists[i]); w(0xC0000000u);
     }
+    for (int i = 0; i < 5 * 5; ++i) w(static_cast<std::uint32_t>(i));
     w(4); w(2);
     auto link = [&](std::uint16_t node, std::uint16_t bb) { w(node | (std::uint32_t{bb} << 16)); f(4); };
     link(1, 3);
@@ -2593,12 +2594,13 @@ void testNavigation() {
     const auto g = asura::decodeNAV1(8, b);
     CHECK(g.nodes.size() == 3 && g.recordCount == 5 && g.nodes[1].links.size() == 2 && g.nodes[0].links[0].b == 3);
     CHECK(g.nodes[0].list.size() == 2 && g.nodes[0].list[1] == 9 && g.nodes[2].radius == 2.5f && g.badLinks == 0 && g.tree.size() == 2);
+    CHECK(g.records.size() == 5 && g.records[4][4] == 24);
     const auto way = game::findNavPath(g, 0, 2);
     CHECK(way.size() == 3 && way[0] == 0 && way[1] == 1 && way[2] == 2);
     CHECK(game::nearestNavNode(g, {7.0f, 0.5f, 1.0f}) == 2 && game::nearestNavNode(g, {3.0f, 0, 0}) == 1);
     // Pools that disagree with the nodes, a short payload, a bad version.
     auto bad = b;
-    bad[3 * 0x24 + 8] = std::byte{5};
+    bad[3 * 0x24 + 8 + 5 * 20] = std::byte{5};
     auto throws = [](auto&& fn) {
         try {
             fn();
