@@ -23,6 +23,8 @@
 #include "game/Objectives.hpp"
 #include "formats/asura/Objectives.hpp"
 #include "formats/asura/CharacterAi.hpp"
+#include "formats/asura/Navigation.hpp"
+#include "game/Navigation.hpp"
 #include "game/FixedStep.hpp"
 #include "game/Weapons.hpp"
 #include "game/ModelLighting.hpp"
@@ -2564,6 +2566,55 @@ void testGlossAndJaw() {
     CHECK(turned.pos[3] == game::bindPose(body).pos[3]);
 }
 
+void testNavigation() {
+    using namespace jddvd;
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto f = [&](float v) { w(std::bit_cast<std::uint32_t>(v)); };
+    // Three nodes in a row (0 - 1 - 2), each linked to its neighbours, and
+    // node 0 with a list of two words.
+    w(3); w(5);
+    const float xs[3] = {0, 4, 8};
+    const std::uint32_t links[3] = {1, 2, 1}, lists[3] = {2, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        f(xs[i]); f(0); f(0); f(2.5f);
+        w(0); w(links[i]); w(0); w(lists[i]); w(0xC0000000u);
+    }
+    w(4); w(2);
+    auto link = [&](std::uint16_t node, std::uint16_t bb) { w(node | (std::uint32_t{bb} << 16)); f(4); };
+    link(1, 3);
+    b.push_back(std::byte{7}); b.push_back(std::byte{0}); b.push_back(std::byte{9}); b.push_back(std::byte{0});
+    link(0, 0); link(2, 0);
+    link(1, 0);
+    for (int i = 0; i < 6; ++i) w(0);
+    for (int i = 0; i < 2 * 3; ++i) w(0);
+    const auto g = asura::decodeNAV1(8, b);
+    CHECK(g.nodes.size() == 3 && g.recordCount == 5 && g.nodes[1].links.size() == 2 && g.nodes[0].links[0].b == 3);
+    CHECK(g.nodes[0].list.size() == 2 && g.nodes[0].list[1] == 9 && g.nodes[2].radius == 2.5f && g.badLinks == 0 && g.tree.size() == 2);
+    const auto way = game::findNavPath(g, 0, 2);
+    CHECK(way.size() == 3 && way[0] == 0 && way[1] == 1 && way[2] == 2);
+    CHECK(game::nearestNavNode(g, {7.0f, 0.5f, 1.0f}) == 2 && game::nearestNavNode(g, {3.0f, 0, 0}) == 1);
+    // Pools that disagree with the nodes, a short payload, a bad version.
+    auto bad = b;
+    bad[3 * 0x24 + 8] = std::byte{5};
+    auto throws = [](auto&& fn) {
+        try {
+            fn();
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(throws([&] { (void)asura::decodeNAV1(8, bad); }));
+    CHECK(throws([&] { (void)asura::decodeNAV1(8, std::span<const std::byte>(b).first(b.size() - 4)); }));
+    CHECK(throws([&] { (void)asura::decodeNAV1(9, b); }));
+    // An empty graph is 16 bytes.
+    std::vector<std::byte> empty(16, std::byte{0});
+    CHECK(asura::decodeNAV1(8, empty).nodes.empty());
+}
+
 void testMusicCue() {
     // ar_01's cue as the report shows it: id, type 0x18 (flags 0x41), 2, 1,
     // 1, 35, 0.5f, 1.
@@ -2961,6 +3012,7 @@ int main() {
         {"ViewArms", testViewArms},
         {"Objectives", testObjectives},
         {"CharacterAi", testCharacterAi},
+        {"Navigation", testNavigation},
         {"Glass", testGlass},
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},

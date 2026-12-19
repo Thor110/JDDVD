@@ -56,6 +56,7 @@ add_library(jddvd_core STATIC
     src/formats/asura/Objectives.cpp
     src/formats/asura/CharacterAi.cpp
     src/formats/asura/Visibility.cpp
+    src/formats/asura/Navigation.cpp
     src/formats/asura/Logic.cpp
     src/formats/asura/SpriteAtlas.cpp
     src/formats/asura/Npc.cpp
@@ -73,6 +74,7 @@ add_library(jddvd_core STATIC
     src/game/ModelLighting.cpp
     src/game/Ambience.cpp
     src/game/LevelVisibility.cpp
+    src/game/Navigation.cpp
     src/game/Particles.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp

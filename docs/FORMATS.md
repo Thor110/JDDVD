@@ -56,7 +56,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `SHAP` / `SHPD` / `SHSN` | 806 / 921 / 19 | | `SHAP` v0: collision hull for a rigid mesh, keyed by the mesh's hash, ending in the source path. **Exact size on both samples.** Layout below. `SHPD`: u32 mesh hash, u32 0. |
 | `ENTI` | 10059 | 37 | Entities placed in a level |
 | `EMOD` | 38 | 38 | Level structure: named polygon objects (positions only, so collision/structure, not the textured mesh). **29/38 levels decode** (3,393 objects); 9 fail part-way, and the next report shows the failing object. Layout below. |
-| `NAV1` | 37 | 37 | Navigation mesh |
+| `NAV1` | 37 | 37 | The AI's navigation graph (see *Navigation* below) |
 | `LITE` (see *Level lights*), `SKYB`, `WTHR`, `MLIN` (see *Level visibility*), `MRVB`, `PHON`, `FNFO`, `esfx`, `plrd` | 37–74 each | 37 | Per-level lighting, sky, weather, visibility lists, reverb, ?, level info, sound effects, player data |
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR` | | 28–30 | Cutscenes: actors, attachments, events, tracks ([CUTSCENES.md](CUTSCENES.md)) |
 | `CRNA` | | 31 | Coronas (light flares), not cutscene data ([CUTSCENES.md](CUTSCENES.md) section 8) |
@@ -347,6 +347,31 @@ refuses another version, lists that run past the end and leftover bytes.
 How the lists are used is in docs/EXECUTABLE.md, *The level renderer*. The
 report's "visibility" section prints the counts per level against the Env
 objects, and SP_00's first objects with their boxes and lists.
+
+## Navigation (`NAV1`, version 8) — `src/formats/asura/Navigation.cpp`
+
+Read by 0x439420 (tag 0x3156414E in the level loader's switch), which
+takes versions 4 to 8; the game's 38 chunks are all v8 (one is empty,
+16 bytes). In our words:
+
+```
+u32 nodeCount, u32 recordCount    (recordCount 0x14-byte records are
+                                   allocated at load, not read)
+nodeCount x 0x24 bytes: f32 x, y, z (data space), f32 radius,
+                        u32 0 (pointer), u32 linkCount, u32 0 (pointer),
+                        u32 listCount, u32 flags (0xC0000000 seen)
+v8: u32 totalLinks, u32 totalList (the pools the nodes point into)
+per node: linkCount x {u16 node, u16 b, u32 c}, listCount x u16
+nodeCount > 0: 0x18 bytes, then (nodeCount - 1) x 12 bytes (v7, v8: a
+tree over the nodes; v4..v6 store 0x18 + (n - 1) x 0x20, skipped)
+```
+
+Versions below 5 have 0x20-byte nodes (no flags) and below 6 links
+without b. ar_01's first node sits at (-6.0, -0.48, 25.0) with radius
+4.7, 7 links and a list of 129. What b, c, the lists, the flags and the
+tree mean is not traced; the report's navigation section shows them per
+level and SP_00's graph in full. We use the graph for followers' paths
+(game/Navigation.cpp, ours: plain A* over the links).
 
 ## FONT (v2, 2916 bytes)
 

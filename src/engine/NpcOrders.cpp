@@ -24,6 +24,7 @@
 
 #include "core/Log.hpp"
 #include "formats/asura/Tannoy.hpp"
+#include "game/Navigation.hpp"
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
@@ -90,7 +91,14 @@ void AssetBrowser::stepOrders(float dt) {
             a.sayTime = 0;
             if (o->following) {
                 const float dx = player_.position[0] - a.position[0], dz = player_.position[2] - a.position[2];
-                if (dx * dx + dz * dz > kFollowDistance * kFollowDistance) stepTowards(a, player_.position, dt);
+                if (dx * dx + dz * dz > kFollowDistance * kFollowDistance) {
+                    // The way there runs over the level's navigation graph
+                    // (NAV1): round ledges by its nodes, or down where a
+                    // link leads down.
+                    bool drop = false;
+                    const auto to = followTarget(a, drop);
+                    stepTowards(a, to, dt, drop);
+                }
             }
             continue;
         }
@@ -176,7 +184,29 @@ void AssetBrowser::walkRoute(game::Actor& a, game::Actor::Order& o, float dt) {
     }
 }
 
-bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt) {
+game::Vec3 AssetBrowser::followTarget(game::Actor& a, bool& drop) {
+    drop = false;
+    if (navGraph_.nodes.empty()) return player_.position;
+    // Both ends on the graph, then the next node on the way (ours: the
+    // original's path search is not in the export).
+    const int from = game::nearestNavNode(navGraph_, world::fromData(a.position));
+    const int to = game::nearestNavNode(navGraph_, world::fromData(player_.position));
+    if (from == to) return player_.position;
+    const auto path = game::findNavPath(navGraph_, from, to);
+    if (path.size() < 2) return player_.position;
+    // The first node on the way not already reached (overlapping circles
+    // can leave the character "in" a node it has walked through).
+    for (std::size_t k = 1; k < path.size(); ++k) {
+        const auto next = world::fromData(navGraph_.nodes[static_cast<std::size_t>(path[k])].position);
+        const float dx = next[0] - a.position[0], dz = next[2] - a.position[2];
+        if (dx * dx + dz * dz < 0.3f * 0.3f) continue;
+        drop = next[1] < a.position[1] - 0.5f;
+        return {next[0], a.position[1], next[2]};
+    }
+    return player_.position;
+}
+
+bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop) {
     const float dx = to[0] - a.position[0], dz = to[2] - a.position[2];
     const float d = std::sqrt(dx * dx + dz * dz);
     if (d < 0.05f) return false;
@@ -189,7 +219,11 @@ bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt) {
         const game::Vec3 chest{a.position[0], a.position[1] + 0.8f, a.position[2]};
         if (walkWorld_.raycast(chest, fwd, a.radius + stepLen, hit, n)) return false; // a wall in the way
         const game::Vec3 ahead{a.position[0] + fwd[0] * stepLen, a.position[1] + 0.5f, a.position[2] + fwd[2] * stepLen};
-        if (!walkWorld_.raycast(ahead, {0, -1, 0}, 1.2f, hit, n) || n[1] <= 0.45f) return false; // no floor
+        if (!walkWorld_.raycast(ahead, {0, -1, 0}, 1.2f, hit, n) || n[1] <= 0.45f) {
+            // No floor within a step: a ledge. Only a character whose way
+            // leads down steps off it, onto the floor below (ours).
+            if (!drop || !walkWorld_.raycast(ahead, {0, -1, 0}, 8.0f, hit, n) || n[1] <= 0.45f) return false;
+        }
         a.position[1] = ahead[1] - hit;
     }
     a.position[0] += fwd[0] * stepLen;

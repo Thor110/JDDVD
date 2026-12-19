@@ -665,7 +665,12 @@ as words; v1 {line, a on, a0, a1}; v0 {-, a0, a1} with line 0x150
   Tek Judge Bellis (100017) starts with 14 under a 3, and list 74 drops
   the 3: then "Press action to follow". Ours: the toggle and Dredd's line
   as traced; a following NPC walks after the player while farther than 3
-  units (inferred from +0x4C; the order's update is not in the export).
+  units (inferred from +0x4C; the order's update is not in the export),
+  along the level's NAV1 graph (docs/FORMATS.md, Navigation): it heads
+  for the next node on the way to the player's node, and where that node
+  is lower it steps off a ledge onto the floor below (ours: the user saw
+  the original's Bellis get down from the platform; whether by a path or a
+  jump is not traced).
 * Our pickup prompt still comes from nearness (the original's needs both
   slots full; its radius at 0x61572C is 1.25, report ec6f61cc).
 * SP_00 opens its doors with trigger volumes too: entering volume 100151

@@ -21,6 +21,7 @@
 #include "game/ModelLighting.hpp"
 #include "game/Ambience.hpp"
 #include "game/LevelVisibility.hpp"
+#include "formats/asura/Navigation.hpp"
 #include "game/Particles.hpp"
 #include "formats/asura/SoundBank.hpp"
 #include "formats/asura/Tannoy.hpp"
@@ -436,6 +437,7 @@ private:
     };
     [[nodiscard]] UseHit useRay() const;
     [[nodiscard]] int useKind(const UseHit& h) const;
+    asura::NavGraph navGraph_; // the level's NAV1
     int usePrompt_ = 0;      // the prompt index (0x5F10E4 table), 0 = none
     float useTimer_ = 0;     // the ray runs every 0.1 s
     void moverEvent(const MoverDraw& d, std::uint16_t event);
@@ -449,7 +451,12 @@ private:
     void startingOrders(game::Actor& a);
     void stepOrders(float dt);
     void walkRoute(game::Actor& a, game::Actor::Order& o, float dt);
-    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt);
+    // One step towards `to`; false when a wall or a missing floor stops it.
+    // With `drop`, a ledge is no stop: the character steps off onto the
+    // floor below (within 8 units).
+    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop = false);
+    // A follower's next point towards the player along the NAV1 graph.
+    game::Vec3 followTarget(game::Actor& a, bool& drop);
     // Props (type 7) the script destroys (0x8007) or removes (2): the
     // vertices each one added to the level, to take it out of the view and
     // the collision (engine/NpcOrders.cpp, docs/SCRIPTING.md 7b).

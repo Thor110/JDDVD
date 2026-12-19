@@ -46,6 +46,8 @@
 #include "game/Skinning.hpp"
 #include "formats/asura/Lights.hpp"
 #include "formats/asura/Visibility.hpp"
+#include "formats/asura/Navigation.hpp"
+#include "game/Navigation.hpp"
 #include "formats/asura/Mesh.hpp"
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
@@ -3353,6 +3355,67 @@ void animationTableReport(const stdfs::path& root) {
 // laid out as SMSG stores them (u16 id 0x35 or 0x8035, u16 size 6 or 8, u32
 // target, f32 fade 0..60, u8 track 1..42, u8 loop 0/1) in every chunk
 // that is not geometry, and groups the cutscene events (CTEV) by type.
+// NAV1 as asura::decodeNAV1 reads it: per level the counts, whether the
+// links are symmetric, the link words b and c and the u16 lists; SP_00's
+// nodes in full, with a path across the level.
+void navigationReport(const stdfs::path& root) {
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "NAV1") continue;
+            try {
+                const auto g = asura::decodeNAV1(c.version, c.payload);
+                std::size_t links = 0, list = 0, oneWay = 0, selfList = 0;
+                std::map<std::uint16_t, std::size_t> bs;
+                std::map<std::uint32_t, std::size_t> flags;
+                float minC = 1e30f, maxC = -1e30f;
+                for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+                    const auto& n = g.nodes[i];
+                    links += n.links.size();
+                    list += n.list.size();
+                    ++flags[n.flags];
+                    for (const auto& l : n.links) {
+                        ++bs[l.b];
+                        const float f = std::bit_cast<float>(l.c);
+                        minC = std::min(minC, f);
+                        maxC = std::max(maxC, f);
+                        if (l.node < g.nodes.size()) {
+                            const auto& back = g.nodes[l.node].links;
+                            if (std::none_of(back.begin(), back.end(), [&](const asura::NavLink& k) { return k.node == i; })) ++oneWay;
+                        }
+                    }
+                    if (n.list.size() == g.nodes.size()) ++selfList;
+                }
+                std::string bText, fText;
+                for (const auto& [b, k] : bs) if (bText.size() < 200) bText += std::format(" {}x{}", b, k);
+                for (const auto& [f, k] : flags) if (fText.size() < 200) fText += std::format(" 0x{:X}x{}", f, k);
+                print(std::format("{} NAV1 v{}: {} nodes, {} records, {} links ({} one-way, {} not to a node), {} list entries ({} nodes list every node), "
+                                  "link b:{}, link c as float {:g}..{:g}, node flags:{}, tree header {} {} {} {} {} {}\n",
+                                  file, c.version, g.nodes.size(), g.recordCount, links, oneWay, g.badLinks, list, selfList, bText, minC, maxC, fText,
+                                  g.treeHeader[0], g.treeHeader[1], g.treeHeader[2], g.treeHeader[3], g.treeHeader[4], g.treeHeader[5]));
+                if (fs::toLower(file) != "sp_00.pc") continue;
+                for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+                    const auto& n = g.nodes[i];
+                    std::string ls;
+                    for (const auto& l : n.links) ls += std::format(" {}(b {} c {:g})", l.node, l.b, std::bit_cast<float>(l.c));
+                    std::string li;
+                    for (std::size_t k = 0; k < n.list.size() && k < 24; ++k) li += std::format(" {}", n.list[k]);
+                    print(std::format("  node {}: ({:.2f} {:.2f} {:.2f}) r {:.2f} flags 0x{:X}, links:{} | list {}:{}{}\n", i, n.position[0], n.position[1],
+                                      n.position[2], n.radius, n.flags, ls, n.list.size(), li, n.list.size() > 24 ? " ..." : ""));
+                }
+                if (g.nodes.size() > 1) {
+                    const auto way = game::findNavPath(g, 0, static_cast<int>(g.nodes.size() - 1));
+                    std::string w;
+                    for (const auto k : way) w += std::format(" {}", k);
+                    print(std::format("  path from node 0 to node {}:{}\n", g.nodes.size() - 1, way.empty() ? std::string(" none") : w));
+                }
+            } catch (const std::exception& ex) {
+                print(std::format("{} NAV1 v{} [{} bytes]: {}\n", file, c.version, c.payload.size(), ex.what()));
+            }
+        }
+    });
+}
+
 void musicSourceReport(const stdfs::path& root) {
     static const std::set<std::string> skip = {"EMOD", "NAV1", "RSCF", "HCAN", "HSKN", "SHAP", "MLIN", "LITE", "TXFL", "TEXT", "MTRL", "esfx"};
     std::size_t hits = 0;
@@ -4470,6 +4533,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
+    guarded("navigation: NAV1 decoded (nodes, links, SP_00 in full)", [&] { navigationReport(root); });
     guarded("arrest: voice and speech category tables, crime table, Dredd's speech files, gloss lookup pixels", [&] { arrestReport(root); });
     guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });
     guarded("speech files: RIFF chunks (lip or mouth data?)", [&] { speechChunkReport(root); });

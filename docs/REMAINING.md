@@ -24,7 +24,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Weather (WTHR) | missing | | Decode and draw rain/fog |
 | Level culling (MLIN, 0x41A8F0) | partial | MLIN decoded; objects drawn only when the camera's box lists them and their sphere is in view; back faces of the level culled (docs/EXECUTABLE.md, *The level renderer*) | The shape record's own centre and radius; the tree callback 0x419750 (inferred); props' and characters' cull modes |
 | Drawing speed | partial | Ours: the level is drawn by our own multithreaded software rasterizer (the original uses Direct3D 8). The pixel loop samples textures in integer maths, draws only each row's covered span, and is optimised even in Debug builds. The log reports frame times every 5 s and the build type | A GPU path |
-| Navigation (NAV1) | missing | Dumped by the report | Decode; AI paths on it |
+| Navigation (NAV1) | partial | Decoded from 0x439420 (nodes, links, lists, tree); followers find their way over it (our A*) and step down ledges where the way leads down | What link words b and c, the u16 lists, node flags and the tree mean; the original's path search and how NPCs cross drops (jump or walk off) |
 
 ## Player
 

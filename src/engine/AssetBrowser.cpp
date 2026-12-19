@@ -778,6 +778,20 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
                 }
             }
         visibility_.set(std::move(boxes), std::move(lists));
+        // The AI's navigation graph (NAV1, 0x439420).
+        navGraph_ = {};
+        for (const auto* c : index_.chunksIn(emodEntry.container, "NAV1"))
+            if (auto data = asura::ResourceIndex::readData(*c)) {
+                try {
+                    navGraph_ = asura::decodeNAV1(c->chunkVersion, *data);
+                    std::size_t links = 0;
+                    for (const auto& n : navGraph_.nodes) links += n.links.size();
+                    log::info("navigation: NAV1 v{}, {} nodes, {} links ({} not to a node)", c->chunkVersion, navGraph_.nodes.size(), links,
+                              navGraph_.badLinks);
+                } catch (const std::exception& ex) {
+                    log::warn("navigation: {}", ex.what());
+                }
+            }
         log::info("level visibility: {} objects, {}; back faces {} (winding agreement {:+.0f})", levelObjects_.size(), visInfo,
                   frontWinding_ != 0 ? "culled" : "kept", winding);
         loadMaterialTextures();
