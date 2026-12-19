@@ -1339,6 +1339,23 @@ void testActorClips() {
     CHECK(c.unarmed.stand >= 0 && c.clips[static_cast<std::size_t>(c.unarmed.stand)].name == "business_female_idle");
     CHECK(c.unarmed.walk >= 0 && c.clips[static_cast<std::size_t>(c.unarmed.walk)].name == "normal_f_walk");
     CHECK(c.unarmed.death >= 0 && c.armed.stand < 0 && c.source == "business_female (slave of Normal_f)");
+    // The droid's surrender and arrest moves: the one-shot rows before the
+    // loops they lead into.
+    game::ClipLibrary bot;
+    bot.tables.push_back({"serving_bot", table("Serving_Bot", "Master", "", 6, 1,
+        {"Serving_Bot_Stand", "Serving_Bot_Surrender", "Serving_Bot_Surrendered", "Serving_Bot_Arrest", "Serving_Bot_Arrested", "Serving_Bot_Chat"})});
+    bot.names = {"serving_bot_stand", "serving_bot_surrender", "serving_bot_surrendered", "serving_bot_arrest", "serving_bot_arrested", "serving_bot_chat"};
+    bot.load = [&](std::size_t i) -> std::optional<asura::Animation> {
+        asura::Animation a;
+        a.name = bot.names[i];
+        a.tracks.resize(3);
+        return a;
+    };
+    const auto b = game::findActorClips(bot, "serving_bot", 3);
+    auto named = [&](int k) { return k >= 0 ? b.clips[static_cast<std::size_t>(k)].name : std::string("-"); };
+    CHECK(named(b.unarmed.surrenderStart) == "serving_bot_surrender" && named(b.unarmed.surrender) == "serving_bot_surrendered");
+    CHECK(named(b.unarmed.arrestStart) == "serving_bot_arrest" && named(b.unarmed.arrested) == "serving_bot_arrested");
+    CHECK(b.unarmed.arrestLoop < 0 && named(b.unarmed.talk) == "serving_bot_chat");
     // A skeleton with too few bones: the clips do not fit.
     const auto d = game::findActorClips(lib, "business_female", 4);
     CHECK(d.unarmed.stand < 0 && !d.misses.empty());

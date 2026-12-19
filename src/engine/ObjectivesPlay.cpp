@@ -142,7 +142,9 @@ void AssetBrowser::hudMarkers(HudState& s) const {
 // HUD's objectives list (FUN_004E0DE0), in the menu area:
 // "OBJECTIVES:" at (0.1, 0.25), then per active objective its title at
 // (0.1, y) from y 0.35, the description wrapped in (0.2..0.7) below it and
-// the status word at x 0.725; 0.05 between objectives.
+// the status word at x 0.725; 0.05 between objectives. Ours: when the list
+// would run past 0.9 of the area, the text and gaps shrink until it fits
+// (the original's long lists are not traced).
 void AssetBrowser::drawObjectivesList(const SDL_FRect& area) {
     const auto* f = hud_.font();
     if (!f || !f->loaded()) return;
@@ -153,11 +155,23 @@ void AssetBrowser::drawObjectivesList(const SDL_FRect& area) {
                           static_cast<float>(argb & 0xFF) / 255, 1};
     };
     const SDL_FColor white{1, 1, 1, 1};
+    const auto listed = objectives_.listed();
+    // The list's height at a given fit: titles, descriptions and gaps.
+    auto listHeight = [&](float fit) {
+        float total = 0;
+        for (const auto* n : listed) {
+            const float tall = f->height(scriptText(0, n->description), k * 1.25f * fit, ui::kTextLeft | ui::kTextWrap, w * 0.5f);
+            total += h * 0.06f * fit + std::max(h * 0.04f * fit, tall) + h * 0.05f * fit;
+        }
+        return total;
+    };
+    float fit = 1;
+    while (fit > 0.4f && h * 0.35f + listHeight(fit) > h * 0.9f) fit -= 0.05f;
     f->draw(renderer_, scriptText(0, 1).empty() ? "OBJECTIVES:" : scriptText(0, 1) + ":", x0 + w * 0.1f, y0 + h * 0.25f, k * 1.75f, white, ui::kTextLeft);
     float y = y0 + h * 0.35f;
-    for (const auto* n : objectives_.listed()) {
-        f->draw(renderer_, scriptText(0, n->title), x0 + w * 0.1f, y, k * 1.5f, white, ui::kTextLeft);
-        y += h * 0.06f;
+    for (const auto* n : listed) {
+        f->draw(renderer_, scriptText(0, n->title), x0 + w * 0.1f, y, k * 1.5f * fit, white, ui::kTextLeft);
+        y += h * 0.06f * fit;
         std::uint32_t word = 0, argb = 0;
         game::Objectives::status(n->state, word, argb);
         std::string st = scriptText(0, word);
@@ -165,10 +179,10 @@ void AssetBrowser::drawObjectivesList(const SDL_FRect& area) {
             st = std::format("{}/{}", n->progress, n->target);
             argb = n->progress == n->target ? 0xFF00FF00u : 0xFFFFFF00u;
         }
-        f->draw(renderer_, st, x0 + w * 0.725f, y, k * 1.25f, rgba(argb), ui::kTextLeft);
-        const float tall = f->draw(renderer_, scriptText(0, n->description), x0 + w * 0.2f, y, k * 1.25f, SDL_FColor{1, 1, 0, 1},
+        f->draw(renderer_, st, x0 + w * 0.725f, y, k * 1.25f * fit, rgba(argb), ui::kTextLeft);
+        const float tall = f->draw(renderer_, scriptText(0, n->description), x0 + w * 0.2f, y, k * 1.25f * fit, SDL_FColor{1, 1, 0, 1},
                                    ui::kTextLeft | ui::kTextWrap, w * 0.5f);
-        y += std::max(h * 0.04f, tall) + h * 0.05f;
+        y += std::max(h * 0.04f * fit, tall) + h * 0.05f * fit;
     }
 }
 

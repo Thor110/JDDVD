@@ -158,6 +158,12 @@ float UiFont::measure(std::string_view utf8, float scale, unsigned flags) const 
     return w;
 }
 
+float UiFont::height(std::string_view utf8, float scale, unsigned flags, float wrapWidth) const {
+    const auto lines = layoutLines(decodeUtf8(utf8), (flags & kTextWrap) ? wrapWidth : 0,
+                                   [&](const std::u32string& s) { return lineWidth(s, scale, flags); });
+    return lineHeight(scale) * static_cast<float>(lines.size());
+}
+
 float UiFont::draw(SDL_Renderer* r, std::string_view utf8, float x, float y, float scale, SDL_FColor colour,
                    unsigned flags, float wrapWidth) const {
     const float lh = lineHeight(scale);

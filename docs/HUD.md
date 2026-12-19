@@ -157,7 +157,7 @@ outside this range), then the **death overlay** when health ≤ 0 (section 3.14)
    1. `FUN_004e42f0` right panel (weapon/ammo)
    2. `FUN_004e4c90` left panel (health etc.)
    3. `FUN_004e57f0` law meter
-   4. `FUN_004e0ff0` arrest rap sheet
+   4. `FUN_004e0ff0` arrest rap sheet (layout and rules: docs/GAMEPLAY.md "Challenge and arrest shouts, and the rap sheet")
    5. `FUN_004e7fb0` waypoint markers
    6. `FUN_004e2910` damage direction
    7. `FUN_004e1360` messages and prompts (with a batch flush around it)

@@ -161,13 +161,89 @@ civilians other than hostages answer it; unarmed ones always give up.
 SP_00's arrest training needs the droid, a civilian by its template, to
 give up and be arrested.
 
-Once challenged a character plays its surrender loop ("_surrender_fidget",
-the droid's "_Surrendered"); once arrested it stays where it is and plays
-"_arrested" (else the surrender loop). Earlier rounds hid arrested
-characters after a second and squashed ones with no surrender clip, which
-made the droid shrink and vanish. While a character says a line it plays
+Once challenged a character plays its move into surrender once (row 21
+"_surrender", the droid's "_Surrender"), then holds the loop (row 23
+"_surrender_fidget", the droid's "_Surrendered"). Once arrested it plays
+"_arrest" once (row 35), "_arrested" once (row 36), then the loop
+"_arrest_fidget" (row 37); the droid plays "_Arrest" and then holds its
+"_Arrested" pose (a 0 s clip). Each step's length is its clip's duration,
+counted from the state change (ours: the row order and names give the
+sequence; the original's state machine is not traced). Until this round
+the loops were played straight away, so the droid snapped from standing to
+arrested. Arrested characters stay where they are. Dredd's arms play the
+HUD table's arrest row (action 8, HUD_LDreddArm_Arrest /
+HUD_RDreddArm_Arrest) on an arrest. While a character says a line it plays
 its "_talk" clip (the droid's "_Chat"); which clip the original plays for
 speech is not traced (ours).
+
+### Challenge and arrest shouts, and the rap sheet (traced, not yet played)
+
+From the Ghidra export (in our words):
+
+* Speech by category. A character's speech id is
+  10000 + voice x 29 + offset[category] (FUN_0051E150), with voice from a
+  table by speaker type (0x5F3CF8, i32; FUN_0051D210 lists the types
+  that have one) and offset from a table by category (0x5F3E30, i8).
+  FUN_0051EB90 queues a request (category < 0x12, speaker) in the speech
+  queue (0x681D30, 0x18 bytes a slot).
+* Challenge. The Challenge key (slot 19, Ghidra line ~135886) queues
+  category 0 for the player's speaker, once its previous request is done
+  and a timer has run out: Dredd's "challenge" line.
+* Arrest (message 0x803D to the player, line ~135107): the message
+  carries the perp's charges as (crime, count) byte pairs. Each is added
+  to the player's rap sheet (FUN_005624B0); the sentence is the sum of
+  months[crime] x count over the crime table (0x6174A0, 50 records of
+  0x14 bytes: text id, months, ...). The sentence is rounded up to 1, 3,
+  6, 12, 24, 60, 120, 180, 240 or 1200 months (FUN_005621D0; 0 stays 0)
+  and that picks the speech category 8, 9, 10, 11, 12, 13, 14, 15, 16
+  (others 17) (FUN_00562250): Dredd's arrest line names the sentence.
+  The rap sheet shows for 2.5 s (hud+0x14C).
+* A perp's charges (FUN_00562750, by the character's class at +0x28):
+  classes 1-5 and 0x20 have none; 7-0xB and 0x10-0x14 get one or two
+  crimes of at most 120 months; others one of at most 6 months. A crime is
+  drawn at random among the table's records up to that sentence
+  (FUN_005623C0; the table is in rising sentence order). Some events add
+  charges in play (0x1B, 0x31).
+* The rap sheet (FUN_004E0FF0): labels right-aligned at x 0.37 (flags
+  0x18), values left at x 0.39 (0x10). "Name :" (string 48) at y 0.25 with
+  "surname, first name" or "surname, first name 'nickname'" from the
+  names table (n_En.asr "names": surname 0..98, first name 100..198 for
+  one gender and 200..298 for the other, a nickname 300..387 one time in
+  three; FUN_004E0F70); string 0x1A0 for class 0x21. "Charges :" (49)
+  at y 0.29, then each charge's text wrapped in (0.39..0.79). "Sentence :"
+  (50), then "Life" (65) for 1200 months, else the number with "Month"
+  (63) / "Months" (64) below a year, "Year" (61) / "Years" (62) above.
+
+Report 97600675 printed the tables:
+
+* Voices by speaker type (0x5F3CF8): 46 voices (0..45) over types 1..69;
+  type 0 has none (-1), nor do 2, 39, 45, 50 and 54..56. Category
+  offsets (0x5F3E30): 0, 4, 5, 6, 8, 10, 11, 12, 14, 16, 18, 19, 20, 22,
+  24, 25, 26, 27, 28 for categories 0..18, so a category owns the slots up
+  to the next one's offset (category 0 four, category 3 two, ...); the
+  slot used is offset + a shuffled pick among them (0x680698, refilled by
+  FUN_0051E380; FUN_00514A80). 0x5F3E48 marks categories 8, 9, 16, 17.
+* These are the AI characters' voices (street_judge_male, psi judges,
+  perps, ...): no judge_dredd file is among ids 10000..12999, so Dredd's
+  shouts are found some other way (his speaker type, player +0x78, has
+  no voice in this table). The report now lists every speech id and file
+  under Dredd's speech folders to find them.
+* The crime table (in rising months, as FUN_005623C0 needs): 49 crimes
+  plus the empty record 0, from 1 month (goldfish or hamster without a
+  licence, parking) to 1200 (murder of a judge, record 49). The third
+  word of each record is 2, 5, 8, 10, 15, 20, 25 or 30: not read by the
+  functions traced so far.
+
+Not yet in the game: the voice and offset tables and the crime table are
+data in the executable, which the game never reads; the report now
+prints them (section "arrest") with the speech files each voice has for
+categories 0 and 8..17, so they can be written into our code from the
+next report. Until then E and F play no shout and no rap sheet is drawn.
+
+Placed objects (props, doors, lifts) are now lit the same way from their
+own normals and the model lights strongest at the placement (inferred:
+the same drawing path as characters). They were a flat 0.55 grey, which
+the pixel stage's x 2 made brighter than the original's doors.
 
 Characters in levels are lit as the original's model shader lights the
 menu's models (game/ModelLighting): the three strongest level lights at
@@ -194,12 +270,13 @@ play is not traced.
 Gloss: the model pixel shader (ps.1.1, text in the executable's data) is
 colour = 2 x (light x texture + stage 1 x texture alpha x c0), so a
 texture's alpha is its gloss mask: the character textures' alpha averages
-15 to 135 (the judges about 77), the arms' 24. Ours: stage 1 is
-\graphics\graphicnovel\specularshader4.dds (16 x 16, the only texture
-named so; inferred), sampled per vertex at (normal . eye, (normal . h)^5)
-with h = (eye + strongest light) / 2, and c0 = 1. The skinned vertex
-shader's text also sets those coordinates to a constant; which lines the
-engine keeps, c11.w and c0 are not traced (game/ModelLighting.hpp).
+15 to 135 (the judges about 77), the arms' 24. Last round took stage 1 to
+be \graphics\graphicnovel\specularshader4.dds with c0 = 1; the user's
+comparison showed characters far shinier than the original, so the gloss
+term is off until stage 1's texture and c0 are traced (the report prints
+specularshader4's pixels). The skinned vertex shader's text also sets
+stage 1's coordinates to a constant (c11.w); which lines the engine keeps
+is not traced (game/ModelLighting.hpp).
 
 ## Template names
 

@@ -99,6 +99,15 @@ ActorClips findActorClips(const ClipLibrary& lib, const std::string& file, std::
         if (set.surrender < 0) set.surrender = clipFor(rowEnding("_surrendered"));
         if (set.surrender < 0) set.surrender = clipFor(rowEnding("_surrender"));
         set.arrested = clipFor(rowEnding("_arrested"));
+        // The moves into those states, played once before them (row order
+        // and names: PRIMARY SURRENDER 21 before SURRENDER FIDGET 23, ARREST
+        // 35, ARRESTED 36, ARREST FIDGET 37; the droid's _Surrender before
+        // _Surrendered and _Arrest before _Arrested).
+        set.surrenderStart = clipFor(rowEnding("_surrender"));
+        if (set.surrenderStart == set.surrender) set.surrenderStart = -1;
+        set.arrestStart = clipFor(rowEnding("_arrest"));
+        set.arrestLoop = clipFor(rowEnding("_arrest_fidget"));
+        if (set.arrestLoop < 0) set.arrestLoop = clipFor(rowEnding("_arrest_fidgit"));
         set.talk = clipFor(rowEnding("_talk"));
         if (set.talk < 0) set.talk = clipFor(rowEnding("_chat")); // Serving_Bot_Chat
         if (out.source.empty()) out.source = slave ? std::format("{} (slave of {})", slave->set, slave->parent) : master->set;

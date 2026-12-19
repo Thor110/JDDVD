@@ -70,6 +70,8 @@ public:
     [[nodiscard]] float lineHeight(float scale) const { return font_.lineHeight * scale; }
     // Width of the widest line of `utf8`, in pixels.
     [[nodiscard]] float measure(std::string_view utf8, float scale, unsigned flags = 0) const;
+    // The height draw() would return, drawing nothing.
+    [[nodiscard]] float height(std::string_view utf8, float scale, unsigned flags = 0, float wrapWidth = 0) const;
     // Draws at pixel position (x, y), aligned by `flags`. `wrapWidth` > 0
     // with kTextWrap breaks lines at spaces. Returns the height drawn.
     float draw(SDL_Renderer* r, std::string_view utf8, float x, float y, float scale, SDL_FColor colour,

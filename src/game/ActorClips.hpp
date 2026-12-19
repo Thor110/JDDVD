@@ -12,7 +12,8 @@
 // What is ours (not traced in the executable): which row and column the
 // original reads in each state. We take column 0 of the rows whose clip
 // name ends "_stand" (else row 0), "_walk", "_death" (else "_crumple") and
-// "_surrender_fidget"; "_talk" (else "_chat") while a line plays; HANDS EMPTY for unarmed characters, ONE HANDED
+// "_surrender_fidget" (after the one-shot "_surrender"); "_arrest", then
+// "_arrested", then the loop "_arrest_fidget" once arrested; "_talk" (else "_chat") while a line plays; HANDS EMPTY for unarmed characters, ONE HANDED
 // WEAPON NEUTRAL for armed ones. With no table the clips are found by
 // name.
 
@@ -31,6 +32,9 @@ namespace jddvd::game {
 
 struct ClipSet {
     int stand = -1, walk = -1, death = -1, surrender = -1, arrested = -1, talk = -1;
+    // The one-shot moves into those states (rows "_surrender" and
+    // "_arrest"), and the loop held after "_arrested" ("_arrest_fidget").
+    int surrenderStart = -1, arrestStart = -1, arrestLoop = -1;
 };
 
 // Every clip and table the data holds. `load` decodes clip i (nullopt when

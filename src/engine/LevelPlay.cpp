@@ -2,6 +2,7 @@
 // part of AssetBrowser that turns a level into something to play. The rules
 // themselves live in game/Actors (no SDL there, so they are unit tested).
 
+#include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
 
 #include "core/Log.hpp"
@@ -90,6 +91,7 @@ const AssetBrowser::PropMesh* AssetBrowser::propMesh(std::uint32_t hash) {
         const auto mesh = asura::decodeMesh(entry->id, *data);
         for (const auto& v : mesh.vertices) {
             m.pos.push_back(v.pos);
+            m.normal.push_back(v.normal);
             m.uv.push_back(v.uv);
         }
         m.tris = mesh.triangles();
@@ -136,6 +138,12 @@ void AssetBrowser::spawnProps(bool solid) {
         for (const auto& v : m->pos)
             for (std::size_t i = 0; i < 3; ++i) { mlo[i] = std::min(mlo[i], v[i]); mhi[i] = std::max(mhi[i], v[i]); }
         const auto dataPos = world::fromData(e.position);
+        // Lit as the original lights models (the model lights strongest at
+        // the placement, no ambient, x 2 in the pixel stage; inferred to be
+        // the same path as characters, 0x4726D0). Before this every placed
+        // object was a flat 0.55 grey, which the x 2 made brighter than the
+        // original's doors (user's comparison).
+        const auto lights = game::lightsAt(modelLights_, dataPos, 3);
         float mid2 = 0, gap2 = 0;
         for (std::size_t i = 0; i < 3; ++i) {
             const float mid = (mlo[i] + mhi[i]) * 0.5f;
@@ -154,7 +162,17 @@ void AssetBrowser::spawnProps(bool solid) {
             }
             positions_.push_back(p);
             uvs_.push_back(m->uv[k]);
-            if (!vertexColours_.empty()) vertexColours_.push_back(SDL_FColor{0.55f, 0.55f, 0.55f, 1});
+            if (!vertexColours_.empty()) {
+                SDL_FColor col{0.55f, 0.55f, 0.55f, 1};
+                if (!modelLights_.empty() && k < m->normal.size()) {
+                    auto n = inLevelSpace ? m->normal[k] : rotate(e.rotation, m->normal[k]);
+                    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                    if (len > 1e-6f) for (auto& c : n) c /= len;
+                    const auto c = game::shade(lights, n);
+                    col = SDL_FColor{c[0], c[1], c[2], 1};
+                }
+                vertexColours_.push_back(col);
+            }
             lo = std::min(lo, p[1]);
             hi = std::max(hi, p[1]);
             for (std::size_t i = 0; i < 3; ++i) centre[i] += p[i];
@@ -286,6 +304,7 @@ void AssetBrowser::moverEvent(const MoverDraw& d, std::uint16_t event) {
 }
 
 void AssetBrowser::moverMessage(std::uint32_t id, std::uint16_t type, bool relayed) {
+    const crash::Step step("moverMessage");
     const auto it = moverById_.find(id);
     if (it == moverById_.end()) return;
     if (!relayed) {
@@ -397,6 +416,7 @@ int AssetBrowser::useKind(const UseHit& h) const {
 }
 
 void AssetBrowser::updateMovers(float dt) {
+    const crash::Step step("updateMovers");
     for (auto& d : movers_) {
         if (!d.mover || !(d.flags & 4)) continue;
         const bool opening = (d.flags & 2) != 0;
@@ -651,17 +671,22 @@ void AssetBrowser::shadeActor(const game::Actor& a, const ActorDraw& d, const ga
     if (modelLights_.empty() || vertexColours_.size() < d.firstVertex + m.verts.size()) return;
     const auto lights = game::lightsAt(modelLights_, world::fromData(a.position), 3);
     const float c = std::cos(a.yaw), s = std::sin(a.yaw);
-    // The gloss lookup (stage 1 of the model pixel shader), once.
+    // The gloss lookup (stage 1 of the model pixel shader), once. Off: with
+    // specularshader4 and c0 = 1 (both guesses) characters came out far
+    // shinier than the original (user's comparison screenshots); stage 1's
+    // texture and c0 are not traced, so no gloss is added until they are.
+    constexpr bool kModelGloss = false;
     if (!glossLookupTried_) {
         glossLookupTried_ = true;
-        if (auto it = textureByStem_.find("specularshader4"); it != textureByStem_.end())
+        if (!kModelGloss) log::info("gloss: off (the model shader's stage 1 texture and c0 are not traced)");
+        if (auto it = textureByStem_.find("specularshader4"); kModelGloss && it != textureByStem_.end())
             if (auto td = asura::ResourceIndex::readData(*it->second)) {
                 try {
                     glossLookup_ = image::decodeAuto(*td);
                     log::info("gloss: lookup '{}' {}x{}", it->second->name, glossLookup_->width, glossLookup_->height);
                 } catch (const std::exception&) {}
             }
-        if (!glossLookup_) log::info("gloss: no specularshader4 texture; characters drawn without gloss");
+        if (kModelGloss && !glossLookup_) log::info("gloss: no specularshader4 texture; characters drawn without gloss");
     }
     if (glossLookup_ && vertexGloss_.size() < positions_.size()) vertexGloss_.resize(positions_.size(), {0, 0, 0});
     const auto eyeData = world::fromData(camPos_);
@@ -737,6 +762,7 @@ void AssetBrowser::ensureClipLibrary() {
 // otherwise rigid, tipped over when dead. Crouched when it has given up,
 // staying where they are once arrested.
 void AssetBrowser::updateActorGeometry() {
+    const crash::Step step("updateActorGeometry");
     const Uint64 now = gameTicks();
     const float dt = actorAnimTicks_ ? std::min(0.1f, static_cast<float>(now - actorAnimTicks_) / 1000.0f) : 0.0f;
     actorAnimTicks_ = now;
@@ -756,9 +782,25 @@ void AssetBrowser::updateActorGeometry() {
         // Its clip: death once dead, walk while moving, else idle.
         const auto& set = a.armed && m.armed.stand >= 0 ? m.armed : m.unarmed;
         int want = set.stand;
+        bool once = false; // a one-shot clip: held on its last frame
+        auto clipLength = [&](int c) { return c >= 0 ? m.clips[static_cast<std::size_t>(c)].duration : 0.0f; };
         if (a.state == game::Actor::State::Dead) want = set.death;
-        else if (a.state == game::Actor::State::Surrender && set.surrender >= 0) want = set.surrender;
-        else if (a.state == game::Actor::State::Arrested && (set.arrested >= 0 || set.surrender >= 0)) want = set.arrested >= 0 ? set.arrested : set.surrender;
+        else if (a.state == game::Actor::State::Surrender && set.surrender >= 0) {
+            // The move into it once ("_surrender"), then the loop.
+            want = set.surrender;
+            if (set.surrenderStart >= 0 && a.timer < clipLength(set.surrenderStart)) { want = set.surrenderStart; once = true; }
+        } else if (a.state == game::Actor::State::Arrested && (set.arrested >= 0 || set.surrender >= 0)) {
+            // "_arrest" once, "_arrested" once, then "_arrest_fidget" (the
+            // droid has no loop: its _Arrested is a held pose).
+            float t = a.timer;
+            want = set.arrested >= 0 ? set.arrested : set.surrender;
+            once = set.arrested >= 0;
+            if (set.arrestStart >= 0 && t < clipLength(set.arrestStart)) want = set.arrestStart;
+            else {
+                if (set.arrestStart >= 0) t -= clipLength(set.arrestStart);
+                if (set.arrested >= 0 && set.arrestLoop >= 0 && t >= clipLength(set.arrested)) { want = set.arrestLoop; once = false; }
+            }
+        }
         else if (d.speed > 0.3f && set.walk >= 0) want = set.walk;
         // While it says a line: its talk clip (ours: the original's choice
         // of clip for a speaking character is not traced).
@@ -775,7 +817,7 @@ void AssetBrowser::updateActorGeometry() {
         }
         if (m.skeleton && d.clip >= 0 && near) {
             const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
-            auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
+            auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead && !once);
             // While its line plays, the jaw follows the voice's loudness
             // (ours: the speech files hold no lip data, and how the original
             // moves the "jaw" bone is not traced).
@@ -1015,14 +1057,17 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
             }
         } else if (hit.kind == UseHit::Kind::Actor) {
             const bool done = rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
+            if (done) playViewAction(game::HudAction::Arrest, false, 0.1f); // the arms' manacles move (HUD action 8)
             log::info("action on {} ({}): {}", actors_[hit.index].entityId, actors_[hit.index].templateName,
                       done ? std::format("arrests {}", actors_[ev.arrested.back()].entityId) : std::string("nothing to arrest (not given up, or out of reach)"));
         } else {
             // Nothing in reach: an arrest of whoever gave up nearby still
             // goes through when they are within reach (ours: covers a use ray
             // that misses a short model).
-            if (rules_.arrest(actors_, gamePlayer_, player_.position, ev))
+            if (rules_.arrest(actors_, gamePlayer_, player_.position, ev)) {
+                playViewAction(game::HudAction::Arrest, false, 0.1f);
                 log::info("action: arrests {} (not under the use ray)", actors_[ev.arrested.back()].entityId);
+            }
         }
     } else if (slot == Bind::Reload) {
         const bool was = gamePlayer_.reloadTimer > 0;
@@ -1047,6 +1092,7 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
 }
 
 void AssetBrowser::stepGame(float dt) {
+    const crash::Step step("stepGame");
     const bool fire = (gameView_ && controls_) ? held(frontend::Bind::Fire)
                                                : (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
     game::Events ev;
@@ -1131,6 +1177,7 @@ void AssetBrowser::stepGame(float dt) {
 }
 
 void AssetBrowser::drawGameHud(float w, float h) {
+    const crash::Step step("drawGameHud");
     auto upper = [](std::string s) {
         for (auto& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         return s;

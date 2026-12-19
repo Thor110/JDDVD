@@ -1933,6 +1933,9 @@ void actorAnimationReport(const stdfs::path& root) {
         describe("death", clips.unarmed.death);
         describe("surrender", clips.unarmed.surrender);
         describe("arrested", clips.unarmed.arrested);
+        describe("surrender start", clips.unarmed.surrenderStart);
+        describe("arrest start", clips.unarmed.arrestStart);
+        describe("arrest loop", clips.unarmed.arrestLoop);
         describe("talk", clips.unarmed.talk);
         describe("armed stand", clips.armed.stand);
         describe("armed walk", clips.armed.walk);
@@ -4034,6 +4037,141 @@ void placedMeshTextureReport(const stdfs::path& root) {
     }
 }
 
+// The challenge and arrest: Dredd's shouts and the rap sheet (docs/GAMEPLAY.md).
+// From Dredd.exe: the per-speaker voice table (0x5F3CF8, i32 per speaker
+// type), the per-category offset table (0x5F3E30, i8 per category) and the
+// one after it (0x5F3E48); a speech id is 10000 + voice x 29 + offset
+// (FUN_0051E150). Then the crime table (0x6174A0, 50 records of 0x14
+// bytes: text id, sentence in months, ...), and the speech files each
+// voice has for category 0 (the challenge) and 8..17 (the arrest, by
+// sentence). Last, the gloss lookup's pixels.
+void arrestReport(const stdfs::path& root) {
+    asura::StringTable text;
+    if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr"))
+        if (auto d = fs::readFile(*p))
+            for (const auto& c : asura::load(*d).chunks)
+                if (c.tagString() == "LTXT") text = asura::decodeLTXT(c);
+    stdfs::path game;
+    std::uintmax_t best = 0;
+    std::error_code ec;
+    for (auto it = stdfs::recursive_directory_iterator(root, ec); it != stdfs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec) || fs::toLower(it->path().extension().string()) != ".exe") continue;
+        if (it->file_size(ec) > best) { best = it->file_size(ec); game = it->path(); }
+    }
+    asura::ResourceIndex index;
+    index.build(root);
+    asura::SoundBank bank;
+    bank.build(index);
+    auto speechName = [&](std::uint32_t id) -> std::string {
+        if (const auto* e = bank.speech(id)) return e->name.empty() ? std::string("(unnamed)") : e->name;
+        return "-";
+    };
+    std::vector<std::int32_t> voices;
+    std::vector<std::int8_t> offsets;
+    if (game.empty()) print("no .exe found\n");
+    else if (auto raw = fs::readFile(game); raw && raw->size() > 0x40 && pe::u32(*raw, pe::u32(*raw, 0x3C)) == 0x00004550) {
+        const auto& b = *raw;
+        const std::size_t coff = pe::u32(b, 0x3C) + 4, opt = coff + 20;
+        const std::uint32_t imageBase = pe::u32(b, opt + 28);
+        struct Sec { std::uint32_t va, raw, rawSize; };
+        std::vector<Sec> secs;
+        for (std::size_t i = 0, st = opt + pe::u16(b, coff + 16); i < pe::u16(b, coff + 2); ++i)
+            secs.push_back({pe::u32(b, st + i * 40 + 12), pe::u32(b, st + i * 40 + 20), pe::u32(b, st + i * 40 + 16)});
+        auto off = [&](std::uint32_t va, std::size_t n) -> std::optional<std::size_t> {
+            for (const auto& sc : secs)
+                if (va - imageBase >= sc.va && va - imageBase < sc.va + sc.rawSize) {
+                    const std::size_t o = va - imageBase - sc.va + sc.raw;
+                    if (o + n <= b.size()) return o;
+                }
+            return std::nullopt;
+        };
+        print("=== voice per speaker type (0x5F3CF8, i32; types FUN_0051D210 accepts) ===\n");
+        std::string line;
+        for (std::uint32_t t = 0; t < 0x49; ++t) {
+            const auto o = off(0x5F3CF8 + t * 4, 4);
+            const auto v = o ? static_cast<std::int32_t>(pe::u32(b, *o)) : -1;
+            voices.push_back(v);
+            line += std::format(" {}:{}", t, v);
+        }
+        print(line + "\n=== offset per speech category (0x5F3E30, i8) ===\n");
+        line.clear();
+        for (std::uint32_t c = 0; c < 0x18; ++c) {
+            const auto o = off(0x5F3E30 + c, 1);
+            const auto v = o ? static_cast<std::int8_t>(b[*o]) : std::int8_t{-1};
+            offsets.push_back(v);
+            line += std::format(" {}:{}", c, v);
+        }
+        print(line + "\n=== per category (0x5F3E48, i32) ===\n");
+        line.clear();
+        for (std::uint32_t c = 0; c < 0x12; ++c)
+            if (const auto o = off(0x5F3E48 + c * 4, 4)) line += std::format(" {}:{}", c, static_cast<std::int32_t>(pe::u32(b, *o)));
+        print(line + "\n=== crime table (0x6174A0, 50 x 0x14: text id, months, three more words) ===\n");
+        for (std::uint32_t i = 0; i < 50; ++i) {
+            const auto o = off(0x6174A0 + i * 0x14, 0x14);
+            if (!o) { print(std::format("  {:2} (not in the file)\n", i)); continue; }
+            const auto id = pe::u32(b, *o), months = pe::u32(b, *o + 4);
+            print(std::format("  {:2} text {} months {} | 0x{:X} 0x{:X} 0x{:X} | {}\n", i, id, months, pe::u32(b, *o + 8), pe::u32(b, *o + 12),
+                              pe::u32(b, *o + 16), id < text.strings.size() ? text.get(id) : std::string("-")));
+        }
+    }
+    // Every distinct voice: its challenge line (category 0) and its arrest
+    // lines by sentence (categories 8..17).
+    std::vector<std::int32_t> distinct;
+    for (const auto v : voices)
+        if (v >= 0 && v < 400 && std::find(distinct.begin(), distinct.end(), v) == distinct.end()) distinct.push_back(v);
+    std::sort(distinct.begin(), distinct.end());
+    print("=== speech files by voice and category (id = 10000 + voice x 29 + offset) ===\n");
+    for (const auto v : distinct) {
+        std::string types;
+        for (std::size_t t = 0; t < voices.size(); ++t)
+            if (voices[t] == v) types += std::format(" {}", t);
+        print(std::format("  voice {} (speaker types{}):\n", v, types));
+        for (std::size_t c = 0; c < offsets.size() && c < 0x12; ++c) {
+            const auto id = static_cast<std::uint32_t>(10000 + v * 29 + offsets[c]);
+            print(std::format("    cat {:2} id {} {}\n", c, id, speechName(id)));
+        }
+    }
+    // Every speech id whose file is Dredd's (any range): the player's
+    // shouts are not in the AI voices' range (report 97600675: none there).
+    std::vector<std::pair<std::uint32_t, std::string>> dreddLines;
+    for (const auto& [id, e] : bank.speechEntries())
+        if (fs::toLower(e.name).find("judge_dredd") != std::string::npos) dreddLines.emplace_back(id, e.name);
+    std::sort(dreddLines.begin(), dreddLines.end());
+    for (const auto& [id, n] : dreddLines)
+        print(std::format("  dredd speech {}{}: {}\n", id, id >= 10000 && id < 11400 ? std::format(" (voice {}, slot {})", (id - 10000) / 29, (id - 10000) % 29) : std::string(), n));
+    print(std::format("{} speech ids name a judge_dredd file\n", dreddLines.size()));
+    // And every indexed resource under a judge_dredd speech folder (type 3
+    // sounds included), with its sound id when it has one.
+    std::size_t files = 0;
+    for (const auto& e : index.entries()) {
+        const auto n = fs::toLower(e.name);
+        if (n.find("spch_en") == std::string::npos || n.find("judge_dredd") == std::string::npos) continue;
+        print(std::format("  dredd file {} ({} id {}, speech id {})\n", e.name, e.container.filename().string(), e.id, bank.speechIdOf(e)));
+        ++files;
+    }
+    print(std::format("{} indexed files in Dredd's speech folders\n", files));
+    // The gloss lookup the character shader was taken to use (now off).
+    for (const auto& e : index.entries()) {
+        if (!e.isTexture() || fs::toLower(e.name).find("specularshader4") == std::string::npos) continue;
+        auto d = asura::ResourceIndex::readData(e);
+        if (!d) continue;
+        try {
+            const auto img = image::decodeAuto(*d);
+            print(std::format("=== {} {}x{} {}: rows of r,g,b,a ===\n", e.name, img.width, img.height, img.sourceFormat));
+            for (std::uint32_t y = 0; y < img.height && y < 16; ++y) {
+                std::string row = "  ";
+                for (std::uint32_t x = 0; x < img.width && x < 16; ++x) {
+                    const std::size_t o = (static_cast<std::size_t>(y) * img.width + x) * 4;
+                    row += std::format("{:02X}{:02X}{:02X}{:02X} ", img.rgba[o], img.rgba[o + 1], img.rgba[o + 2], img.rgba[o + 3]);
+                }
+                print(row + "\n");
+            }
+        } catch (const std::exception& ex) {
+            print(std::string("gloss lookup: ") + ex.what() + "\n");
+        }
+    }
+}
+
 void frontendReport(const stdfs::path& root) {
     asura::StringTable text;
     if (auto p = fs::resolveCaseInsensitive(root, "Misc/English.asr")) {
@@ -4294,6 +4432,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
+    guarded("arrest: voice and speech category tables, crime table, Dredd's speech files, gloss lookup pixels", [&] { arrestReport(root); });
     guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });
     guarded("speech files: RIFF chunks (lip or mouth data?)", [&] { speechChunkReport(root); });
     guarded("speech: tannoys (ENTI 0x8016), script lines and HUD text; objectives (objs) and marker points (ENTI 0x800B)", [&] { speechReport(root); });

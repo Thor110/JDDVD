@@ -20,7 +20,7 @@ is copied.
 | Marker points (ENTI 0x800B): shown on 3, hidden on 4, removed on 2 | engine/ObjectivesPlay | Record from the code; messages inferred |
 | Objective's own marker (0x560F90) | engine/ObjectivesPlay | From the code |
 | Marker drawing (0x4E6330): diamond, pointer, distance, off-screen pointer | engine/GameHud | From the code (docs/HUD.md 3.10) |
-| The objectives list on the Scores key (Tab, page 0x1D) | frontend (page 0x1D) + engine/ObjectivesPlay | A menu page: opening it pauses play and sounds like the pause page (0x486240), Tab or Escape closes it, left/right switch with the pause page. The page's own layout is not in the export: we draw the HUD's list layout (0x4E0DE0) in the menu area until the report dumps 0x48D8E0. Until this round it was an overlay while Tab was held, over a running game |
+| The objectives list on the Scores key (Tab, page 0x1D) | frontend (page 0x1D) + engine/ObjectivesPlay | A menu page: opening it pauses play and sounds like the pause page (0x486240), Tab or Escape closes it, left/right switch with the pause page. The page's own layout is not in the export: we draw the HUD's list layout (0x4E0DE0) in the menu area until the report dumps 0x48D8E0. When the list would run past 0.9 of the area its text and gaps shrink until it fits (ours; the user saw it run off the screen). Until this round it was an overlay while Tab was held, over a running game |
 
 The report's first section lists every `objs` chunk as decoded and every
 marker point; its executable section dumps the vtables and handlers below
