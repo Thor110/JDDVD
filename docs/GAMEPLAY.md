@@ -180,14 +180,26 @@ Action did to a character. Action with nothing under the use ray still
 arrests a character who gave up within reach (ours: the droid's model is
 short enough for the 2 m use ray to pass over it).
 
-Lip movement: no lip-sync code or phoneme data has been found in the
-executable. The data holds separate mouth and jaw clips for cutscenes
-(dredd_jaw, dredd_mouth, icarus_mouth_1, female_mouth), which suggests the
-original animates mouths with ordinary clips; how in-game speech drives
-them is not traced. The report now lists each character skeleton's bone
-names (a jaw or mouth bone would show where speech moves the face) and
-the RIFF chunks of the speech files (a lip or cue chunk would hold mouth
-timing).
+Lip movement: no lip-sync code or phoneme data is in the executable, and
+the speech files hold only fmt, data, LIST (and a few cue and JUNK)
+chunks: no mouth timing. Every PCChars skeleton has a "jaw" bone (8,
+between "eyebrow" and the left clavicle), and the cutscenes carry mouth
+and jaw clips (dredd_jaw, dredd_mouth, icarus_mouth_1, female_mouth).
+Ours: while a character's line plays, its jaw opens with the voice's
+loudness (the RMS of the next 60 ms of the line, x 4, up to 0.35 rad,
+smoothed), turned about the line between the clavicles the way that
+moves the chin down (game::openJaw). How the original moves the jaw in
+play is not traced.
+
+Gloss: the model pixel shader (ps.1.1, text in the executable's data) is
+colour = 2 x (light x texture + stage 1 x texture alpha x c0), so a
+texture's alpha is its gloss mask: the character textures' alpha averages
+15 to 135 (the judges about 77), the arms' 24. Ours: stage 1 is
+\graphics\graphicnovel\specularshader4.dds (16 x 16, the only texture
+named so; inferred), sampled per vertex at (normal . eye, (normal . h)^5)
+with h = (eye + strongest light) / 2, and c0 = 1. The skinned vertex
+shader's text also sets those coordinates to a constant; which lines the
+engine keeps, c11.w and c0 are not traced (game/ModelLighting.hpp).
 
 ## Template names
 

@@ -476,8 +476,9 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   0x8009 {line, a, b, c} build one and push it. SP_00 sends a = 150 or 100,
   b = 1, 2, 4 or 5 and c = 1 or 0.5: what a and b do is not known. Ours:
   the line plays with its subtitle when the order reaches the top, the NPC
-  faces the player, and the order ends c seconds after the line has
-  finished (inferred).
+  faces the player, and the order ends when the line has finished
+  (inferred; an earlier round also waited c seconds, which made SP_00's
+  lecture slower than the original's).
 * The level gives each NPC its starting stack in the AI block of its
   record, read by 0x549380 (formats/asura/CharacterAi.hpp has the layout):
   version 11 or 12, a gate word, 62 words of fields, then lists whose

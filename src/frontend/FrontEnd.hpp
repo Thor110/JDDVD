@@ -29,7 +29,7 @@ namespace jddvd::frontend {
 // Screen ids, as the game numbers them.
 namespace screen {
 constexpr int kMain = 0x00, kLevelSelect = 0x01, kStory = 0x02, kBattle = 0x07, kOptions = 0x0D,
-              kControls = 0x0F, kKeyBindings = 0x10, kAudioVideo = 0x11, kProfiles = 0x12, kYesNo = 0x1A, kPause = 0x1B,
+              kControls = 0x0F, kKeyBindings = 0x10, kAudioVideo = 0x11, kProfiles = 0x12, kYesNo = 0x1A, kPause = 0x1B, kObjectives = 0x1D,
               kLoadSave = 0x23, kCredits = 0x24, kGraphics = 0x25;
 }
 
@@ -45,6 +45,7 @@ public:
         std::function<void(const Profile&)> applyVideo;               // resolution, full screen
         std::function<void(std::uint32_t track, bool loop, float fade)> playMusic; // game/Music track numbers
         std::function<std::uint32_t()> musicTrack;                    // the track playing, 0 for none
+        std::function<void(const SDL_FRect& area, float alpha)> drawObjectives; // page 0x1D's list, drawn by the game
     };
 
     FrontEnd(SDL_Window* window, SDL_Renderer* renderer, const asura::ResourceIndex& index, std::filesystem::path dataRoot,
@@ -57,6 +58,8 @@ public:
     void start();
     // In game: the pause menu over the level.
     void openPause();
+    // In game: the objectives page (0x1D, the Scores key), which pauses too.
+    void openObjectives();
     [[nodiscard]] bool inGame() const { return state_ == State::Game; }
     [[nodiscard]] bool paused() const { return state_ == State::Game && menus_.active(); }
     // True while the front end wants every input event (everything but play).
@@ -98,6 +101,7 @@ private:
     void renderTitle(const Ui& u) const;
     void renderLoading(const Ui& u) const;
     void renderBrightness(int width, int height) const;
+    void drawTabArrows(const Ui& u, float alpha) const;
 
     SDL_Window* window_;
     SDL_Renderer* renderer_;

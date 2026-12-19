@@ -42,4 +42,11 @@ struct Pose {
 // stays where it is.
 void skin(const std::vector<asura::MeshVertex>& vertices, const Pose& bind, const Pose& pose, std::vector<Vec3>& out);
 
+// Opens the mouth: turns the skeleton's "jaw" bone (every PCChars skeleton
+// has one, bone 8, with no children) by `radians` about the line between
+// the clavicles, the way that moves the vertices it carries down (y down in
+// data space). Nothing without a jaw bone. Ours: what the original does
+// with the jaw during speech is not traced.
+void openJaw(const asura::Skeleton& skeleton, const std::vector<asura::MeshVertex>& vertices, Pose& pose, float radians);
+
 } // namespace jddvd::game

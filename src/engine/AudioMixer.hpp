@@ -35,9 +35,14 @@ public:
     void setGain(int voice, float gain);
     void setPitch(int voice, float ratio); // playback speed, 1 = as recorded
     [[nodiscard]] bool playing(int voice) const;
+    // How loud a one-shot voice is where it is playing now: the RMS of the
+    // next 60 ms of its samples, 0..1 (0 once finished or for a loop).
+    [[nodiscard]] float loudness(int voice) const;
     void stop(int voice);
     void stopAll();
     void update(); // tops up looping voices; call once per frame
+    // Pauses or resumes every voice (the device keeps running for music).
+    void setPaused(bool paused);
 
 private:
     struct Voice {
@@ -50,6 +55,7 @@ private:
     [[nodiscard]] const Voice* find(int voice) const;
     SDL_AudioDeviceID device_ = 0;
     int nextId_ = 0;
+    bool paused_ = false;
     std::vector<Voice> voices_;
 };
 

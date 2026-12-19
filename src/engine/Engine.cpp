@@ -126,6 +126,7 @@ void Engine::initFrontEnd() {
     hooks.applyVideo = [this](const frontend::Profile& p) { applyVideo(p); };
     hooks.playMusic = [this](std::uint32_t track, bool loop, float fade) { browser_->music(track, loop, fade); };
     hooks.musicTrack = [this] { return browser_->musicTrack(); };
+    hooks.drawObjectives = [this](const SDL_FRect& area, float) { browser_->drawObjectivesList(area); };
     frontend_ = std::make_unique<frontend::FrontEnd>(window_, renderer_, index_, data_->root, profiles, std::move(hooks));
     browser_->setControls(&frontend_->profile());
     browser_->setHudFont(&frontend_->titleFont());
@@ -159,6 +160,11 @@ void Engine::applyVideo(const frontend::Profile& p) {
     }
 }
 
+SDL_Scancode Engine::scoresKey() const {
+    const auto code = frontend_->profile().bindings[static_cast<std::size_t>(frontend::Bind::Scores)];
+    return code > 0 && code < SDL_SCANCODE_COUNT ? static_cast<SDL_Scancode>(code) : SDL_SCANCODE_TAB;
+}
+
 SDL_Scancode Engine::pauseKey() const {
     const auto code = frontend_->profile().bindings[static_cast<std::size_t>(frontend::Bind::Pause)];
     return code > 0 && code < SDL_SCANCODE_COUNT ? static_cast<SDL_Scancode>(code) : SDL_SCANCODE_ESCAPE;
@@ -167,6 +173,8 @@ SDL_Scancode Engine::pauseKey() const {
 void Engine::frontEndFrame(double frameTime) {
     // The mouse belongs to the game while playing, to the menus otherwise.
     const bool capture = frontend_->inGame() && !frontend_->paused() && config_.screenshot.empty();
+    // An in-game menu pauses play and its sounds (0x486240).
+    if (browser_) browser_->setPaused(frontend_->paused());
     if (capture != SDL_GetWindowRelativeMouseMode(window_)) SDL_SetWindowRelativeMouseMode(window_, capture);
     // scripted keys (tests and bug reports)
     if (!script_.empty()) {
@@ -206,6 +214,7 @@ void Engine::frontEndFrame(double frameTime) {
             }
             if (frontend_->wantsInput()) frontend_->handleEvent(e);
             else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == pauseKey()) frontend_->openPause();
+            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == scoresKey()) frontend_->openObjectives();
             if (e.type == SDL_EVENT_TEXT_INPUT) SDL_free(const_cast<char*>(e.text.text));
         }
     } else if (!screenshotReady_) {
@@ -240,6 +249,7 @@ int Engine::run() {
             if (frontend_) {
                 if (frontend_->wantsInput()) frontend_->handleEvent(e);
                 else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == pauseKey()) frontend_->openPause();
+                else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == scoresKey()) frontend_->openObjectives();
                 else browser_->handleGameEvent(e);
             } else if (browser_ && e.type == SDL_EVENT_KEY_DOWN) {
                 browser_->handleKey(e.key.key, e.key.repeat);

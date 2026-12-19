@@ -651,6 +651,20 @@ void AssetBrowser::shadeActor(const game::Actor& a, const ActorDraw& d, const ga
     if (modelLights_.empty() || vertexColours_.size() < d.firstVertex + m.verts.size()) return;
     const auto lights = game::lightsAt(modelLights_, world::fromData(a.position), 3);
     const float c = std::cos(a.yaw), s = std::sin(a.yaw);
+    // The gloss lookup (stage 1 of the model pixel shader), once.
+    if (!glossLookupTried_) {
+        glossLookupTried_ = true;
+        if (auto it = textureByStem_.find("specularshader4"); it != textureByStem_.end())
+            if (auto td = asura::ResourceIndex::readData(*it->second)) {
+                try {
+                    glossLookup_ = image::decodeAuto(*td);
+                    log::info("gloss: lookup '{}' {}x{}", it->second->name, glossLookup_->width, glossLookup_->height);
+                } catch (const std::exception&) {}
+            }
+        if (!glossLookup_) log::info("gloss: no specularshader4 texture; characters drawn without gloss");
+    }
+    if (glossLookup_ && vertexGloss_.size() < positions_.size()) vertexGloss_.resize(positions_.size(), {0, 0, 0});
+    const auto eyeData = world::fromData(camPos_);
     for (std::size_t k = 0; k < m.verts.size(); ++k) {
         auto n = m.verts[k].normal;
         if (parts) {
@@ -664,6 +678,19 @@ void AssetBrowser::shadeActor(const game::Actor& a, const ActorDraw& d, const ga
         if (len > 1e-6f) for (auto& v : nd) v /= len;
         const auto col = game::shade(lights, nd);
         vertexColours_[d.firstVertex + k] = SDL_FColor{col[0], col[1], col[2], 1};
+        if (glossLookup_ && glossLookup_->width > 0) {
+            // The vertex in data space, from its drawn position.
+            const auto at = world::fromData(positions_[d.firstVertex + k]);
+            std::array<float, 3> toEye{eyeData[0] - at[0], eyeData[1] - at[1], eyeData[2] - at[2]};
+            const float el = std::sqrt(toEye[0] * toEye[0] + toEye[1] * toEye[1] + toEye[2] * toEye[2]);
+            if (el > 1e-6f) for (auto& v : toEye) v /= el;
+            const auto uv = game::glossCoords(lights, nd, toEye);
+            const auto& img = *glossLookup_;
+            const auto px = static_cast<std::uint32_t>(std::clamp(uv[0], 0.0f, 1.0f) * static_cast<float>(img.width - 1) + 0.5f);
+            const auto py = static_cast<std::uint32_t>(std::clamp(uv[1], 0.0f, 1.0f) * static_cast<float>(img.height - 1) + 0.5f);
+            const std::size_t o = (static_cast<std::size_t>(py) * img.width + px) * 4;
+            vertexGloss_[d.firstVertex + k] = {img.rgba[o] / 255.0f, img.rgba[o + 1] / 255.0f, img.rgba[o + 2] / 255.0f};
+        }
     }
 }
 
@@ -710,7 +737,7 @@ void AssetBrowser::ensureClipLibrary() {
 // otherwise rigid, tipped over when dead. Crouched when it has given up,
 // staying where they are once arrested.
 void AssetBrowser::updateActorGeometry() {
-    const Uint64 now = SDL_GetTicks();
+    const Uint64 now = gameTicks();
     const float dt = actorAnimTicks_ ? std::min(0.1f, static_cast<float>(now - actorAnimTicks_) / 1000.0f) : 0.0f;
     actorAnimTicks_ = now;
     skinnedActors_ = 0;
@@ -748,7 +775,18 @@ void AssetBrowser::updateActorGeometry() {
         }
         if (m.skeleton && d.clip >= 0 && near) {
             const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
-            const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
+            auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
+            // While its line plays, the jaw follows the voice's loudness
+            // (ours: the speech files hold no lip data, and how the original
+            // moves the "jaw" bone is not traced).
+            if (!m.multiPart && mixer_ && !a.orders.empty() && a.orders.back().voice >= 0) {
+                const float loud = mixer_->loudness(a.orders.back().voice);
+                auto& jaw = d.jaw;
+                jaw += (std::min(1.0f, loud * 4.0f) - jaw) * std::min(1.0f, dt * 18.0f);
+                game::openJaw(*m.skeleton, m.verts, pose, jaw * 0.35f);
+            } else {
+                d.jaw = 0;
+            }
             if (m.multiPart) posePartsInto(m, pose, skinned);
             else game::skin(m.verts, m.bind, pose, skinned);
             // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
@@ -904,7 +942,7 @@ void AssetBrowser::queueViewWeapon() {
 // original's pickup models are not mapped yet).
 void AssetBrowser::queuePickups() {
     const float cy = std::cos(camYaw_), sy = std::sin(camYaw_), cp = std::cos(camPitch_), sp = std::sin(camPitch_);
-    const float spin = static_cast<float>(SDL_GetTicks()) * 0.002f;
+    const float spin = static_cast<float>(gameTicks()) * 0.002f;
     auto toView = [&](float x, float y, float z) {
         x -= camPos_[0]; y -= camPos_[1]; z -= camPos_[2];
         const float rx = x * cy - z * sy, rz = x * sy + z * cy;
@@ -1110,7 +1148,7 @@ void AssetBrowser::drawGameHud(float w, float h) {
         const SDL_FRect all{0, 0, w, h};
         SDL_RenderFillRect(renderer_, &all);
     }
-    const Uint64 now = SDL_GetTicks();
+    const Uint64 now = gameTicks();
     const float hudDt = hudTicks_ ? std::min(0.1f, static_cast<float>(now - hudTicks_) / 1000.0f) : 0.0f;
     hudTicks_ = now;
     if (hud_.loaded()) {
@@ -1134,7 +1172,6 @@ void AssetBrowser::drawGameHud(float w, float h) {
         s.law = lawMeter_;
         hudMarkers(s);
         hud_.draw(renderer_, w, h, s, hudDt);
-        if (gameView_ && controls_ && held(frontend::Bind::Scores)) drawObjectivesList(w, h);
         if (const auto snd = hud_.takeSound()) playHudSound(snd);
         if (gameMessageTime_ > 0 && !gameMessage_.empty())
             if (const auto* f = hud_.font(); f && f->loaded())

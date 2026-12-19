@@ -87,6 +87,7 @@ void AssetBrowser::clearLoaded() {
     levelMesh_.reset();
     clearMaterialTextures();
     vertexColours_.clear();
+    vertexGloss_.clear();
     triangleMaterials_.clear();
     textLists_.clear();
     levelInfo_.clear();
@@ -646,7 +647,7 @@ void AssetBrowser::stopAmbience() {
 // the distance every frame (0x428C90). Not done: panning (flag bit 1) and
 // the occlusion test (bit 3: 0.2 when out of sight).
 void AssetBrowser::updateAmbience() {
-    const Uint64 now = SDL_GetTicks();
+    const Uint64 now = gameTicks();
     const float dt = ambienceTicks_ ? std::min(static_cast<float>(now - ambienceTicks_) / 1000.0f, 0.25f) : 0.0f;
     ambienceTicks_ = now;
     if (!mixer_ || ambientVoices_.empty()) return;
@@ -1018,8 +1019,22 @@ void AssetBrowser::frameGeometry() {
 
 // Free-fly camera: W/S forward/back, A/D strafe, Space/C up/down, arrow-free
 // look on I/K/J/L, Shift for speed. Movement uses held keys, scaled by frame time.
-void AssetBrowser::updateFlyCamera() {
+Uint64 AssetBrowser::gameTicks() const {
     const Uint64 now = SDL_GetTicks();
+    return now - pausedFor_ - (paused_ ? now - pausedAt_ : 0);
+}
+
+void AssetBrowser::setPaused(bool paused) {
+    if (paused == paused_) return;
+    const Uint64 now = SDL_GetTicks();
+    if (paused) pausedAt_ = now;
+    else pausedFor_ += now - pausedAt_;
+    paused_ = paused;
+    if (mixer_) mixer_->setPaused(paused);
+}
+
+void AssetBrowser::updateFlyCamera() {
+    const Uint64 now = gameTicks();
     const float dt = lastFrameTicks_ ? std::min(0.1f, static_cast<float>(now - lastFrameTicks_) / 1000.0f) : 0.0f;
     lastFrameTicks_ = now;
     if (!fly_) return;
@@ -1702,6 +1717,14 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
                 r = 0.55f; g = 0.62f; b = 0.72f;
             }
             c[k] = {v[0], v[1], v[2], uv[0], flipV_ ? 1.0f - uv[1] : uv[1], r, g, b};
+            if (idx < vertexGloss_.size() && tex && lighting_ != 0) {
+                // the model shader's gloss term, doubled with the rest
+                const auto& gl = vertexGloss_[idx];
+                const float f = lighting_ == 2 ? 2.0f : 1.0f;
+                c[k].sr = gl[0] * f;
+                c[k].sg = gl[1] * f;
+                c[k].sb = gl[2] * f;
+            }
         }
         rasterizer_.draw(c[0], c[1], c[2], tex);
     };

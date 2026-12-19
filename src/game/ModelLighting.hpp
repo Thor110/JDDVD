@@ -39,6 +39,16 @@ struct ShadeLight {
 // The strongest `most` lights at `at`, as direction and colour.
 [[nodiscard]] std::vector<ShadeLight> lightsAt(const std::vector<ModelLight>& lights, const std::array<float, 3>& at, std::size_t most = 3);
 
+// Gloss (the model pixel shader, ps.1.1 in the executable's data):
+//   colour = 2 x (vertex light x texture + stage1 x texture alpha x c0).
+// The skinned vertex shader's text sets stage 1's coordinates to
+// (normal . toEye, (normal . h)^5) with h = (toEye + light 1's direction) x
+// c11.w, then has two lines that set both to c11.w; which lines the engine
+// keeps, c11.w and c0 are not traced. Ours: the first pair, c11.w = 0.5.
+// Stage 1's texture is taken to be \graphics\graphicnovel\specularshader4.dds
+// (16 x 16, the only texture so named; inferred).
+[[nodiscard]] std::array<float, 2> glossCoords(const std::vector<ShadeLight>& lights, const std::array<float, 3>& normal, const std::array<float, 3>& toEye);
+
 // A vertex's colour from its (unit) normal.
 [[nodiscard]] std::array<float, 3> shade(const std::vector<ShadeLight>& lights, const std::array<float, 3>& normal);
 

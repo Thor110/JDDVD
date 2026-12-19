@@ -129,7 +129,7 @@ void Rasterizer::clear(std::uint32_t argb) {
 
 void Rasterizer::project(const Vertex& v, Screen& out) const {
     const float w = 1.0f / v.z;
-    out = {cx_ + v.x * w * focal_, cy_ - v.y * w * focal_, w, v.u * w, v.v * w, v.r * w, v.g * w, v.b * w};
+    out = {cx_ + v.x * w * focal_, cy_ - v.y * w * focal_, w, v.u * w, v.v * w, v.r * w, v.g * w, v.b * w, v.sr * w, v.sg * w, v.sb * w};
 }
 
 void Rasterizer::draw(const Vertex& a, const Vertex& b, const Vertex& c, const Texture* texture) {
@@ -174,7 +174,7 @@ void Rasterizer::draw(const Vertex& a, const Vertex& b, const Vertex& c, const T
                 const float f = d0 / (d0 - d1);
                 auto lerp = [f](float x, float y) { return x + (y - x) * f; };
                 nxt[m++] = {lerp(p0.x, p1.x), lerp(p0.y, p1.y), lerp(p0.z, p1.z), lerp(p0.u, p1.u), lerp(p0.v, p1.v),
-                            lerp(p0.r, p1.r), lerp(p0.g, p1.g), lerp(p0.b, p1.b)};
+                            lerp(p0.r, p1.r), lerp(p0.g, p1.g), lerp(p0.b, p1.b), lerp(p0.sr, p1.sr), lerp(p0.sg, p1.sg), lerp(p0.sb, p1.sb)};
             }
         }
         n = m;
@@ -182,10 +182,11 @@ void Rasterizer::draw(const Vertex& a, const Vertex& b, const Vertex& c, const T
         std::swap(cur, nxt);
     }
     for (int i = 0; i < n; ++i) cur[i].z = std::max(cur[i].z, nearZ_); // rounding on the near cut
+    const bool gloss = a.sr + a.sg + a.sb + b.sr + b.sg + b.sb + c.sr + c.sg + c.sb > 0;
     Screen s[kMax];
     for (int i = 0; i < n; ++i) project(cur[i], s[i]);
     for (int i = 1; i + 1 < n; ++i) {
-        Tri t{{s[0], s[i], s[i + 1]}, texture, 0, 0};
+        Tri t{{s[0], s[i], s[i + 1]}, texture, 0, 0, gloss};
         t.minY = std::min({t.p[0].y, t.p[1].y, t.p[2].y});
         t.maxY = std::max({t.p[0].y, t.p[1].y, t.p[2].y});
         const float minX = std::min({t.p[0].x, t.p[1].x, t.p[2].x}), maxX = std::max({t.p[0].x, t.p[1].x, t.p[2].x});
@@ -226,6 +227,8 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
     const float dVdx = A0 * p0.vw + A1 * p1.vw + A2 * p2.vw, dVdy = B0 * p0.vw + B1 * p1.vw + B2 * p2.vw;
     const float dRdx = A0 * p0.rw + A1 * p1.rw + A2 * p2.rw, dGdx = A0 * p0.gw + A1 * p1.gw + A2 * p2.gw, dBdx = A0 * p0.bw + A1 * p1.bw + A2 * p2.bw;
     const float texW = tex ? static_cast<float>(tex->width) : 0.0f, texH = tex ? static_cast<float>(tex->height) : 0.0f;
+    const bool gloss = t.gloss && tex;
+    const float dSRdx = A0 * p0.srw + A1 * p1.srw + A2 * p2.srw, dSGdx = A0 * p0.sgw + A1 * p1.sgw + A2 * p2.sgw, dSBdx = A0 * p0.sbw + A1 * p1.sbw + A2 * p2.sbw;
     for (int y = y0; y <= y1; ++y) {
         const float py = static_cast<float>(y) + 0.5f;
         // The row's span: where all three edge functions are >= -slack
@@ -249,6 +252,7 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
         const float W0 = e0 * p0.w + e1 * p1.w + e2 * p2.w;
         const float R0 = e0 * p0.rw + e1 * p1.rw + e2 * p2.rw, G0 = e0 * p0.gw + e1 * p1.gw + e2 * p2.gw, Bc0 = e0 * p0.bw + e1 * p1.bw + e2 * p2.bw;
         const float U0 = e0 * p0.uw + e1 * p1.uw + e2 * p2.uw, V0 = e0 * p0.vw + e1 * p1.vw + e2 * p2.vw;
+        const float SR0 = e0 * p0.srw + e1 * p1.srw + e2 * p2.srw, SG0 = e0 * p0.sgw + e1 * p1.sgw + e2 * p2.sgw, SB0 = e0 * p0.sbw + e1 * p1.sbw + e2 * p2.sbw;
         std::uint32_t* crow = colour_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
         float* drow = depth_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
         for (int x = xs; x <= xe; ++x, e0 += A0, e1 += A1, e2 += A2) {
@@ -283,6 +287,13 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
                 r *= texel[1];
                 g *= texel[2];
                 b *= texel[3];
+                if (gloss) {
+                    // + gloss x texel alpha (the model pixel shader)
+                    const float a = texel[0];
+                    r += (SR0 + k * dSRdx) * z * a;
+                    g += (SG0 + k * dSGdx) * z * a;
+                    b += (SB0 + k * dSBdx) * z * a;
+                }
                 if (additive) {
                     // source alpha, one (the original's blend mode 5): the
                     // texel's alpha scales what is added

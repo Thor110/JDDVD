@@ -53,4 +53,15 @@ std::array<float, 3> shade(const std::vector<ShadeLight>& lights, const std::arr
     return c;
 }
 
+std::array<float, 2> glossCoords(const std::vector<ShadeLight>& lights, const std::array<float, 3>& normal, const std::array<float, 3>& toEye) {
+    const float ne = normal[0] * toEye[0] + normal[1] * toEye[1] + normal[2] * toEye[2];
+    std::array<float, 3> h = toEye;
+    if (!lights.empty())
+        for (std::size_t i = 0; i < 3; ++i) h[i] += lights.front().direction[i];
+    for (auto& v : h) v *= 0.5f;
+    const float nh = normal[0] * h[0] + normal[1] * h[1] + normal[2] * h[2];
+    const float nh2 = nh * nh;
+    return {ne, nh2 * nh2 * nh};
+}
+
 } // namespace jddvd::game

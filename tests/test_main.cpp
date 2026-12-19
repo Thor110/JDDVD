@@ -2441,6 +2441,67 @@ void testModelLighting() {
     CHECK(threw);
 }
 
+void testGlossAndJaw() {
+    // Gloss coordinates: facing the eye with the light behind it, n.e = 1
+    // and (n . (e + l) / 2)^5 = 1.
+    std::vector<game::ShadeLight> lights{{{0, 0, 1}, {1, 1, 1}}};
+    const auto uv = game::glossCoords(lights, {0, 0, 1}, {0, 0, 1});
+    CHECK(std::fabs(uv[0] - 1) < 1e-5f && std::fabs(uv[1] - 1) < 1e-5f);
+    const auto side = game::glossCoords(lights, {1, 0, 0}, {0, 0, 1});
+    CHECK(std::fabs(side[0]) < 1e-5f && std::fabs(side[1]) < 1e-5f);
+
+    // The rasterizer adds gloss x texel alpha: an opaque grey texel at
+    // colour 0.5 with gloss 0.25 gives 128 + 64.
+    render::Rasterizer r;
+    r.resize(16, 16);
+    r.setProjection(8, 8, 8, 0.1f);
+    image::Image grey;
+    grey.width = grey.height = 2;
+    for (int i = 0; i < 4; ++i)
+        for (std::uint8_t c : {std::uint8_t(255), std::uint8_t(255), std::uint8_t(255), std::uint8_t(255)}) grey.rgba.push_back(c);
+    auto tex = render::makeTexture(grey);
+    tex.cutout = false;
+    render::Vertex a{-2, -2, 2, 0, 1, 0.5f, 0.5f, 0.5f, 0.25f, 0.25f, 0.25f}, b{2, -2, 2, 1, 1, 0.5f, 0.5f, 0.5f, 0.25f, 0.25f, 0.25f},
+        c{2, 2, 2, 1, 0, 0.5f, 0.5f, 0.5f, 0.25f, 0.25f, 0.25f}, d{-2, 2, 2, 0, 0, 0.5f, 0.5f, 0.5f, 0.25f, 0.25f, 0.25f};
+    r.clear(0xFF000000);
+    r.draw(a, b, c, &tex);
+    r.draw(a, c, d, &tex);
+    r.flush(1);
+    const auto px = r.pixels()[8 * 16 + 8] & 0xFF;
+    CHECK(px >= 190 && px <= 193);
+
+    // The jaw: a skeleton with clavicles along x and a jaw bone whose one
+    // vertex sits below and in front of it turns that vertex down (y down
+    // in data space).
+    asura::Skeleton sk;
+    auto bone = [&](const char* name, std::array<float, 3> pos) {
+        asura::Bone bn;
+        bn.name = name;
+        bn.pos = pos;
+        sk.bones.push_back(bn);
+    };
+    bone("Bip01", {0, 0, 0});
+    bone("Bip01 L Clavicle", {-1, 0, 0});
+    bone("Bip01 R Clavicle", {1, 0, 0});
+    bone("jaw", {0, -1, 0});
+    asura::MeshVertex v;
+    v.pos = {0, -1, 0.5f};
+    v.bones = {3, 0, 0, 0};
+    v.weights = {1, 0, 0, 0};
+    std::vector<asura::MeshVertex> verts{v};
+    const auto bind = game::bindPose(sk);
+    auto pose = bind;
+    game::openJaw(sk, verts, pose, 0.3f);
+    std::vector<game::Vec3> out;
+    game::skin(verts, bind, pose, out);
+    CHECK(out.size() == 1 && out[0][1] > v.pos[1] + 0.1f);
+    // No jaw bone: nothing changes.
+    sk.bones[3].name = "Bip01 Head";
+    auto same = bind;
+    game::openJaw(sk, verts, same, 0.3f);
+    CHECK(same.rot[3] == bind.rot[3]);
+}
+
 void testMusicCue() {
     // ar_01's cue as the report shows it: id, type 0x18 (flags 0x41), 2, 1,
     // 1, 35, 0.5f, 1.
@@ -2771,6 +2832,7 @@ int main() {
         {"Mover", testMover},
         {"Cutscene", testCutscene},
         {"ModelLighting", testModelLighting},
+        {"GlossAndJaw", testGlossAndJaw},
         {"Ambience", testAmbience},
         {"LevelVisibility", testLevelVisibility},
         {"Particles", testParticles},

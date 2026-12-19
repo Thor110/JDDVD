@@ -137,24 +137,26 @@ void AssetBrowser::hudMarkers(HudState& s) const {
             if (const auto p = entityPosition(n->markerId)) add(*p, hud_.colour);
 }
 
-// The objectives on the Scores key (Tab): page 0x1D's own layout is not
-// in the export yet, so this is the HUD's objectives list (FUN_004E0DE0):
+// The objectives on the Scores key (Tab), drawn in page 0x1D, which pauses
+// the game: the page's own layout is not in the export yet, so this is the
+// HUD's objectives list (FUN_004E0DE0), in the menu area:
 // "OBJECTIVES:" at (0.1, 0.25), then per active objective its title at
 // (0.1, y) from y 0.35, the description wrapped in (0.2..0.7) below it and
 // the status word at x 0.725; 0.05 between objectives.
-void AssetBrowser::drawObjectivesList(float w, float h) {
+void AssetBrowser::drawObjectivesList(const SDL_FRect& area) {
     const auto* f = hud_.font();
     if (!f || !f->loaded()) return;
+    const float w = area.w, h = area.h, x0 = area.x, y0 = area.y;
     const float k = w / 1280.0f;
     auto rgba = [](std::uint32_t argb) {
         return SDL_FColor{static_cast<float>(argb >> 16 & 0xFF) / 255, static_cast<float>(argb >> 8 & 0xFF) / 255,
                           static_cast<float>(argb & 0xFF) / 255, 1};
     };
     const SDL_FColor white{1, 1, 1, 1};
-    f->draw(renderer_, scriptText(0, 1).empty() ? "OBJECTIVES:" : scriptText(0, 1) + ":", w * 0.1f, h * 0.25f, k * 1.75f, white, ui::kTextLeft);
-    float y = h * 0.35f;
+    f->draw(renderer_, scriptText(0, 1).empty() ? "OBJECTIVES:" : scriptText(0, 1) + ":", x0 + w * 0.1f, y0 + h * 0.25f, k * 1.75f, white, ui::kTextLeft);
+    float y = y0 + h * 0.35f;
     for (const auto* n : objectives_.listed()) {
-        f->draw(renderer_, scriptText(0, n->title), w * 0.1f, y, k * 1.5f, white, ui::kTextLeft);
+        f->draw(renderer_, scriptText(0, n->title), x0 + w * 0.1f, y, k * 1.5f, white, ui::kTextLeft);
         y += h * 0.06f;
         std::uint32_t word = 0, argb = 0;
         game::Objectives::status(n->state, word, argb);
@@ -163,8 +165,8 @@ void AssetBrowser::drawObjectivesList(float w, float h) {
             st = std::format("{}/{}", n->progress, n->target);
             argb = n->progress == n->target ? 0xFF00FF00u : 0xFFFFFF00u;
         }
-        f->draw(renderer_, st, w * 0.725f, y, k * 1.25f, rgba(argb), ui::kTextLeft);
-        const float tall = f->draw(renderer_, scriptText(0, n->description), w * 0.2f, y, k * 1.25f, SDL_FColor{1, 1, 0, 1},
+        f->draw(renderer_, st, x0 + w * 0.725f, y, k * 1.25f, rgba(argb), ui::kTextLeft);
+        const float tall = f->draw(renderer_, scriptText(0, n->description), x0 + w * 0.2f, y, k * 1.25f, SDL_FColor{1, 1, 0, 1},
                                    ui::kTextLeft | ui::kTextWrap, w * 0.5f);
         y += std::max(h * 0.04f, tall) + h * 0.05f;
     }

@@ -1,7 +1,9 @@
 #include "game/Skinning.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <string_view>
 
 namespace jddvd::game {
 
@@ -100,6 +102,52 @@ void skin(const std::vector<asura::MeshVertex>& vertices, const Pose& bind, cons
         if (total > 1e-6f) out[k] = {sum[0] / total, sum[1] / total, sum[2] / total};
         else out[k] = v.pos;
     }
+}
+
+namespace {
+int boneNamed(const asura::Skeleton& skeleton, std::string_view want) {
+    for (std::size_t i = 0; i < skeleton.bones.size(); ++i) {
+        const auto& n = skeleton.bones[i].name;
+        if (n.size() != want.size()) continue;
+        bool same = true;
+        for (std::size_t k = 0; k < n.size() && same; ++k)
+            same = std::tolower(static_cast<unsigned char>(n[k])) == std::tolower(static_cast<unsigned char>(want[k]));
+        if (same) return static_cast<int>(i);
+    }
+    return -1;
+}
+} // namespace
+
+void openJaw(const asura::Skeleton& skeleton, const std::vector<asura::MeshVertex>& vertices, Pose& pose, float radians) {
+    const int jaw = boneNamed(skeleton, "jaw");
+    const int left = boneNamed(skeleton, "Bip01 L Clavicle"), right = boneNamed(skeleton, "Bip01 R Clavicle");
+    if (jaw < 0 || left < 0 || right < 0 || radians == 0) return;
+    const auto j = static_cast<std::size_t>(jaw), l = static_cast<std::size_t>(left), r = static_cast<std::size_t>(right);
+    if (j >= pose.rot.size() || l >= pose.pos.size() || r >= pose.pos.size()) return;
+    Vec3 axis{pose.pos[r][0] - pose.pos[l][0], pose.pos[r][1] - pose.pos[l][1], pose.pos[r][2] - pose.pos[l][2]};
+    const float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    if (len < 1e-6f) return;
+    for (auto& a : axis) a /= len;
+    // Which way is down for the chin: the centre of the jaw's vertices in
+    // the bind pose, about the bone, turned a little each way.
+    const Pose bind = bindPose(skeleton);
+    Vec3 centre{};
+    float weight = 0;
+    for (const auto& v : vertices)
+        for (std::size_t k = 0; k < 4; ++k)
+            if (v.weights[k] > 0 && static_cast<std::size_t>(std::lround(v.bones[k])) == j) {
+                for (std::size_t c = 0; c < 3; ++c) centre[c] += (v.pos[c] - bind.pos[j][c]) * v.weights[k];
+                weight += v.weights[k];
+            }
+    float sign = 1;
+    if (weight > 0) {
+        for (auto& c : centre) c /= weight;
+        const float h = std::sin(0.1f), w = std::cos(0.1f);
+        const Quat q{axis[0] * h, axis[1] * h, axis[2] * h, w};
+        if (quatRotate(q, centre)[1] < centre[1]) sign = -1; // moved up: turn the other way
+    }
+    const float h = std::sin(sign * radians / 2), w = std::cos(sign * radians / 2);
+    pose.rot[j] = quatMul(Quat{axis[0] * h, axis[1] * h, axis[2] * h, w}, pose.rot[j]);
 }
 
 } // namespace jddvd::game

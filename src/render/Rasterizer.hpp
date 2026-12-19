@@ -48,10 +48,13 @@ Texture makeTexture(const image::Image& img);
 
 // A corner in view space (x right, y up, z forward, in level units) with
 // texture coordinates and a colour (1 = the texture as is; up to 2 brightens).
+// sr, sg, sb: a gloss colour added per pixel times the texel's alpha (the
+// model pixel shader's second term; 0 for everything else).
 struct Vertex {
     float x = 0, y = 0, z = 0;
     float u = 0, v = 0;
     float r = 1, g = 1, b = 1;
+    float sr = 0, sg = 0, sb = 0;
 };
 
 class Rasterizer {
@@ -82,11 +85,13 @@ private:
     struct Screen {
         float x, y, w; // w = 1/z
         float uw, vw, rw, gw, bw;
+        float srw, sgw, sbw;
     };
     struct Tri {
         Screen p[3];
         const Texture* texture;
         float minY, maxY;
+        bool gloss = false;
     };
     void project(const Vertex& v, Screen& out) const;
     void rasterize(const Tri& t, int rowBegin, int rowEnd);

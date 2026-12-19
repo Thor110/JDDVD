@@ -1,6 +1,8 @@
 #include "engine/AudioMixer.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace jddvd {
@@ -74,10 +76,54 @@ void AudioMixer::setPitch(int voice, float ratio) {
 
 bool AudioMixer::playing(int voice) const { return find(voice) != nullptr; }
 
+float AudioMixer::loudness(int voice) const {
+    const auto* v = find(voice);
+    if (!v || v->loop || !v->clip) return 0;
+    const auto& c = *v->clip;
+    const int queued = SDL_GetAudioStreamQueued(v->stream);
+    if (queued < 0) return 0;
+    const std::size_t total = c.pcm.size();
+    const std::size_t at = total - std::min<std::size_t>(total, static_cast<std::size_t>(queued));
+    const std::size_t frameBytes = static_cast<std::size_t>(SDL_AUDIO_FRAMESIZE(c.spec));
+    if (frameBytes == 0 || c.spec.freq <= 0) return 0;
+    const std::size_t frames = static_cast<std::size_t>(c.spec.freq) * 60 / 1000;
+    const std::size_t end = std::min(total, at + frames * frameBytes);
+    double sum = 0;
+    std::size_t n = 0;
+    const bool s16 = c.spec.format == SDL_AUDIO_S16LE || c.spec.format == SDL_AUDIO_S16BE;
+    const bool u8 = c.spec.format == SDL_AUDIO_U8;
+    if (s16) {
+        for (std::size_t i = at - at % 2; i + 1 < end; i += 2) {
+            const auto lo = c.pcm[i], hi = c.pcm[i + 1];
+            const auto sample = static_cast<std::int16_t>(c.spec.format == SDL_AUDIO_S16LE ? (lo | (hi << 8)) : (hi | (lo << 8)));
+            const double x = sample / 32768.0;
+            sum += x * x;
+            ++n;
+        }
+    } else if (u8) {
+        for (std::size_t i = at; i < end; ++i) {
+            const double x = (static_cast<int>(c.pcm[i]) - 128) / 128.0;
+            sum += x * x;
+            ++n;
+        }
+    }
+    return n ? static_cast<float>(std::sqrt(sum / static_cast<double>(n))) : 0.0f;
+}
+
 void AudioMixer::stop(int voice) {
     if (auto* v = find(voice)) {
         SDL_DestroyAudioStream(v->stream);
         *v = {};
+    }
+}
+
+void AudioMixer::setPaused(bool paused) {
+    if (paused == paused_) return;
+    paused_ = paused;
+    for (auto& v : voices_) {
+        if (!v.stream) continue;
+        if (paused) SDL_UnbindAudioStream(v.stream);
+        else SDL_BindAudioStream(device_, v.stream);
     }
 }
 

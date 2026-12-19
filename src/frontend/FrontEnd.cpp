@@ -524,7 +524,56 @@ void FrontEnd::build() {
                 returnToMenus();
             });
         }));
+        // The left and right tabs (0.03, 0.5) and (0.97, 0.5) go to the
+        // second tab, page 0x1D (FUN_00487790).
+        p.key = [this](SDL_Keycode k) {
+            if (k != SDLK_LEFT && k != SDLK_RIGHT) return false;
+            menus_.open(screen::kObjectives, false);
+            return true;
+        };
+        p.draw = [this](const Ui& u, float alpha) { drawTabArrows(u, alpha); };
     }
+    // The objectives tab (page 0x1D, constructor FUN_0048d6b0): opened by
+    // the Scores key or from the pause page's arrows; the game stays
+    // paused. Its own list layout is only partly traced
+    // (docs/OBJECTIVES.md 6.2): the game draws the HUD's list layout in it.
+    {
+        auto& p = menus_.add(screen::kObjectives);
+        p.listHidden = true;
+        p.layout = Page::kNoBackRow;
+        p.onBack = [this] {
+            menus_.closeAll();
+            if (hooks_.resume) hooks_.resume();
+        };
+        p.key = [this](SDL_Keycode k) {
+            const auto scores = profile_.bindings[static_cast<std::size_t>(Bind::Scores)];
+            const bool scoresKey = k == SDLK_TAB || (scores > 0 && scores < SDL_SCANCODE_COUNT &&
+                                                     k == SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(scores), SDL_KMOD_NONE, false));
+            if (scoresKey) {
+                menus_.closeAll();
+                if (hooks_.resume) hooks_.resume();
+                return true;
+            }
+            if (k == SDLK_LEFT || k == SDLK_RIGHT) {
+                menus_.open(screen::kPause, false);
+                return true;
+            }
+            return false;
+        };
+        p.draw = [this](const Ui& u, float alpha) {
+            if (hooks_.drawObjectives) hooks_.drawObjectives(u.area, alpha);
+            drawTabArrows(u, alpha);
+        };
+    }
+}
+
+// The pause and objectives pages' tabs: "bird-Arrow-left.tga" at (0.03,
+// 0.5) and mirrored at (0.97, 0.5), 1.0 x 1.36, colour 0xFF4DC7FF.
+void FrontEnd::drawTabArrows(const Ui& u, float alpha) const {
+    if (!u.sprite("bird-Arrow-left.tga", 0.03f, 0.5f, 1.0f, 1.36f, kItemColour, alpha))
+        u.text(u.titleFont, "<", 0.03f, 0.5f, 1.5f, kItemColour, ui::kTextCentre | ui::kTextVCentre, alpha);
+    if (!u.sprite("bird-Arrow-left.tga", 0.97f, 0.5f, 1.0f, 1.36f, kItemColour, alpha, SDL_FLIP_HORIZONTAL))
+        u.text(u.titleFont, ">", 0.97f, 0.5f, 1.5f, kItemColour, ui::kTextCentre | ui::kTextVCentre, alpha);
 }
 
 void FrontEnd::buildKeyBindings() {
@@ -778,6 +827,11 @@ void FrontEnd::start() {
 void FrontEnd::openPause() {
     if (state_ != State::Game || menus_.active()) return;
     menus_.open(screen::kPause, false);
+}
+
+void FrontEnd::openObjectives() {
+    if (state_ != State::Game || menus_.active()) return;
+    menus_.open(screen::kObjectives, false);
 }
 
 void FrontEnd::toggleFullscreen() {

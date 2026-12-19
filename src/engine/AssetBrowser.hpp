@@ -56,6 +56,10 @@ namespace jddvd {
 
 class AssetBrowser {
 public:
+    // Stops the game's clock and its sounds while an in-game menu is open.
+    // Page 0x1D's objectives list, inside the menu area.
+    void drawObjectivesList(const SDL_FRect& area);
+    void setPaused(bool paused);
     enum class Mode { Textures, Sounds, Models, Levels, Animations };
 
     AssetBrowser(SDL_Renderer* renderer, const asura::ResourceIndex& index);
@@ -134,6 +138,9 @@ private:
     std::vector<std::array<float, 2>> uvs_;
     std::vector<std::array<std::uint32_t, 3>> triangles_;
     std::vector<SDL_FColor> triangleColors_; // per triangle when set (level structure)
+    std::vector<std::array<float, 3>> vertexGloss_; // per vertex when set: the model shader's gloss colour (characters)
+    std::optional<image::Image> glossLookup_;       // stage 1 of the model pixel shader (specularshader4.dds; inferred)
+    bool glossLookupTried_ = false;
     std::vector<SDL_FColor> vertexColours_;  // per vertex when set (level mesh: baked lighting, as stored)
     std::vector<std::uint32_t> triangleMaterials_;
     std::vector<SDL_Texture*> materialTextures_; // by material index
@@ -169,6 +176,12 @@ private:
     // Is the action bound to `slot` held (key or mouse button)?
     [[nodiscard]] bool held(frontend::Bind slot) const;
     Uint64 lastFrameTicks_ = 0;
+    // The game's clock: milliseconds like SDL_GetTicks, stopped while the
+    // game is paused (an in-game menu is open: the original pauses play
+    // and sounds, 0x486240).
+    [[nodiscard]] Uint64 gameTicks() const;
+    bool paused_ = false;
+    Uint64 pausedAt_ = 0, pausedFor_ = 0;
     void updateFlyCamera();
     std::array<float, 3> center_{};
     float radius_ = 1.0f;
@@ -285,6 +298,7 @@ private:
         std::size_t firstTriangle = 0, triangleCount = 0;
         int clip = -1;                                    // playing now
         float animTime = 0;
+        float jaw = 0;                                    // mouth opening 0..1 while speaking (ours)
         std::array<float, 3> lastPosition{};
         float speed = 0;                                  // smoothed, units a second
     };
@@ -470,7 +484,7 @@ private:
     bool markerMessage(std::uint32_t id, std::uint16_t type);
     [[nodiscard]] std::optional<std::array<float, 3>> entityPosition(std::uint32_t id) const;
     void hudMarkers(HudState& s) const;
-    void drawObjectivesList(float w, float h);
+
     // Plays speech `id` (a speech-list id), at `at` with the near / far
     // fall-off when far > 0, else at full volume. The voice, or -1.
     int playSpeech(std::uint32_t id, const std::array<float, 3>* at, float nearD, float farD);

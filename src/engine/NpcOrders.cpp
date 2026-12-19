@@ -105,9 +105,12 @@ void AssetBrowser::stepOrders(float dt) {
         o->time += dt;
         a.sayTime = 1.0f; // stand and face the player (game::Rules::step)
         const bool playing = o->voice >= 0 && mixer_ && mixer_->playing(o->voice);
-        // Without a voice, give the line b seconds (its default is 5).
+        // Without a voice, give the line b seconds (its default is 5). With
+        // one, the next order starts when it ends (ours: until this round
+        // the order also waited c seconds more, and the user found the
+        // lecture slower than the original's).
         const float spoken = o->voice >= 0 ? 0.0f : std::max(0.0f, o->b);
-        if (!playing && o->time >= spoken + o->c) {
+        if (!playing && o->time >= spoken) {
             a.orders.pop_back();
             a.sayTime = 0;
         }

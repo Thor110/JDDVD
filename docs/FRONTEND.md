@@ -363,7 +363,7 @@ Widget behaviour (`FUN_0049c480` input, `FUN_0049beb0` draw, `FUN_0049c230` refr
 | 0x1A | FUN_00493b90 | list | **0x294** | static 0x614b40 ×2 | 2 | **Yes/No confirmation** (message text set by FUN_004933c0) |
 | 0x1B | FUN_0048c2b0 | list | **0x20D** | runtime (FUN_00565e00()+9 rows) | 2 | **In-game pause menu** |
 | 0x1C | FUN_0048c280 | list | 0x33E | none | 1 | in-game page (value-column style) |
-| 0x1D | FUN_0048d6b0 | tab page | – | – | – | in-game second tab (opened from the pause menu's side arrows; key binding +0x64 in SP) |
+| 0x1D | FUN_0048d6b0 | tab page | – | – | – | in-game second tab (opened from the pause menu's side arrows; key binding +0x64 in SP). Ours: built, pauses, shows the objectives list |
 | 0x1E | FUN_0048def0 | list | 0x273 | runtime | 2 | **death / mission-failed menu** (opened when the player dies, FUN_004ad5a0) |
 | 0x20 | FUN_00567960 | info | – | – | – | network connection status (strings 0x412, 0x27A, 0x46A–0x46F, 0x2B2, 0x47E, 0xA2, 0x40E) |
 | 0x21 | FUN_0048c5a0 | tab page | – | – | – | multiplayer in-game scoreboard tab (side arrows go to 0x1B) |
