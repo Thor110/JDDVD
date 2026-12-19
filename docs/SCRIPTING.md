@@ -511,7 +511,18 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   rules' walking speed and end at the last point; other orders keep the
   NPC where it is. What w0, w2..w4 of order 11 mean (0.5, 3, 0, 0.25 for
   SP_00's judge: perhaps a speed or how close to get to each point) is not
-  traced, and the NPC does not wait for the player.
+  traced, and the NPC does not wait for the player. It turns towards each
+  point at the turning rate and walks only while facing within a radian
+  of it (ours). Order 11's constructor keeps the AI's +0x248 and its
+  destructor puts it back, and 0x5325D0 / 0x538290 step an index at AI
+  +0x254 through +0x24C points on an arrival event (type 4), wrapping to
+  0 when AI byte +0x258 is set and otherwise stopping at the last: the
+  route is followed by the AI's movement layer (not traced further).
+* Arrest and death lists: a character's record names the lists it sends
+  when arrested or killed (docs/FORMATS.md, character tail). SP_00's droid
+  (100164) sends list 57 on arrest: 3 to 100178, 3 to Tek Judge 100017, 4
+  to 100225, 3 to timer 100256 (list 9 after 2 s: 0x8003 to 100118, then
+  timer 100262 and list 8, "Perfect! ..."), 2 to marker 100165.
 * The character's starting flags are the word before the u32 4 that
   precedes the AI block. Bit 2 (4) is the active flag at +0x5D4 that
   messages 3 and 4 set and clear. SP_00: judges 12 or 13, the serving

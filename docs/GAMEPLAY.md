@@ -174,7 +174,12 @@ arrested. Arrested characters stay where they are. Dredd's arms play the
 HUD table's arrest row (action 8, HUD_LDreddArm_Arrest /
 HUD_RDreddArm_Arrest) on an arrest. While a character says a line it plays
 its "_talk" clip (the droid's "_Chat"); which clip the original plays for
-speech is not traced (ours).
+speech is not traced (ours). It keeps its feet where they are and turns
+its upper body towards Dredd, up to 1.4 radians, shared between the
+spine, neck and head bones (game::turnUpperBody; ours, from the user's
+comparison: the original's look-at code is not in the export). An NPC on
+a route turns towards each point at the turning rate instead of at once
+(ours).
 
 ### Challenge and arrest shouts, and the rap sheet
 
@@ -256,8 +261,15 @@ In the game now (game/RapSheet, engine/Speech.cpp):
   charges, and punks as 10, which get up to two crimes of 10 years or
   less). The serving droid is class 26: one crime of at most 6 months.
   The original's tutorial droid showed arson (15 years), which these rules
-  cannot give, so its charge comes from elsewhere (a level message or
-  event, not traced).
+  cannot give: its charge is in its own record (docs/FORMATS.md,
+  character tail: crime 41 x 1), which we now use; characters whose record
+  has no charges get FUN_00562750's random ones.
+* After an arrest or a death the character's record names a message list
+  to send (the tail's lists [3] and [2]); SP_00's droid sends list 57,
+  which moves the tutorial on ("Perfect! Now if only arresting perps was
+  that easy, Dredd." and Tek Judge Bellis's objective). Ours sends it
+  once, the step after the character is arrested or dies (inferred from
+  which characters carry which list).
 * F (an arrest) sums the sentence, says Dredd's sentence line (cutting
   his previous line short, as 0x803D does) and shows the rap sheet for
   2.5 s: the name from the names table, at most two charges (a new one

@@ -263,8 +263,10 @@ void AssetBrowser::loadLevelEntities(const std::filesystem::path& container) {
                 }
                 e.position = world::fromData(e.position); // rotations stay as stored: use world::yawFromData
                 if (auto mk = asura::decodeMarker(*data)) addMarker(e, *mk);
-                if (e.type == 0x8001)
+                if (e.type == 0x8001) {
                     if (auto ai = asura::decodeCharacterAi(*data)) characterAi_[e.id] = std::move(*ai);
+                    if (auto t = asura::decodeCharacterTail(*data)) characterTail_[e.id] = std::move(*t);
+                }
                 if (auto t = asura::decodeTannoy(*data)) {
                     tannoyById_[e.id] = tannoys_.size();
                     tannoys_.push_back({e.id, *t, e.position, -1});

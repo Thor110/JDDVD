@@ -55,6 +55,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace jddvd::asura {
@@ -97,6 +98,32 @@ struct CharacterAi {
 // id first). nullopt when no block of version 11 or 12 is found or its
 // counts run past the record.
 [[nodiscard]] std::optional<CharacterAi> decodeCharacterAi(std::span<const std::byte> payload);
+
+// The character's own words at the end of its record, just before the
+// 76-byte placement (ours, from the report's 128 SP_00/SP_01 records, which
+// all fit; the reader is not in the export):
+//   u32 lists[4]      message lists the character sends on events, 0xFFFF
+//                     for none. lists[2] is set on vampires the player
+//                     kills and on the hostage Tek Judge (inferred: on
+//                     death); lists[3] on the tutorial's serving droid
+//                     (list 57, which starts "Perfect! ..." and moves Tek
+//                     Judge Bellis on) and on graffiti artists (inferred:
+//                     on arrest). lists[0] and [1] are unused there.
+//   u32 6, u32 class (the NPC template's word at +24), u32 character
+//   (model number), u32 0, 0, 0, f32 health, u32, f32 2.5, u32 0,
+//   u32 n, n x {u32 crime, u32 count} (the perp's rap sheet as
+//   FUN_00562540 reads one: version 0, then n pairs), u32 0, u32 2, u32.
+struct CharacterTail {
+    static constexpr std::uint32_t kNoList = 0xFFFF;
+    std::array<std::uint32_t, 4> lists{kNoList, kNoList, kNoList, kNoList};
+    std::uint32_t npcClass = 0, character = 0;
+    float health = 0;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> charges;
+    [[nodiscard]] std::uint32_t onDeath() const { return lists[2]; }
+    [[nodiscard]] std::uint32_t onArrest() const { return lists[3]; }
+};
+// nullopt when the end of the record does not fit that layout.
+[[nodiscard]] std::optional<CharacterTail> decodeCharacterTail(std::span<const std::byte> payload);
 
 // The order the NPC runs first (the top of its stack), or nullptr.
 [[nodiscard]] inline const AiOrder* topOrder(const CharacterAi& ai) { return ai.orders.empty() ? nullptr : &ai.orders.back(); }

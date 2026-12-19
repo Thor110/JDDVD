@@ -49,4 +49,14 @@ void skin(const std::vector<asura::MeshVertex>& vertices, const Pose& bind, cons
 // with the jaw during speech is not traced.
 void openJaw(const asura::Skeleton& skeleton, const std::vector<asura::MeshVertex>& vertices, Pose& pose, float radians);
 
+// Turns the upper body by `radians` about the vertical: the angle is shared
+// evenly between "Bip01 Spine", "Spine1", "Spine2", "Neck" and "Head"
+// (those the skeleton has), each turning itself and every bone under it,
+// so the hips and legs stay put. Positive turns the way a positive actor
+// yaw does. Nothing when none of those bones exist. Ours: the original's
+// look-at code is not in the export; the user's comparison shows NPCs
+// turning only the top half of the body towards Dredd while they talk.
+void turnUpperBody(const asura::Skeleton& skeleton, Pose& pose, float radians);
+
 } // namespace jddvd::game
+

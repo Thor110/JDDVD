@@ -116,4 +116,25 @@ std::optional<CharacterAi> decodeCharacterAi(std::span<const std::byte> p) {
     return ai;
 }
 
+std::optional<CharacterTail> decodeCharacterTail(std::span<const std::byte> p) {
+    if (p.size() < 76 + 4 * 18) return std::nullopt;
+    const std::size_t end = p.size() - 76;
+    // Walk back from the end: the word 6 whose sheet ends three words
+    // before the placement.
+    for (std::size_t back = 4 * 14; back + 16 <= end; back += 4) {
+        const std::size_t at = end - back;
+        if (wordAt(p, at) != 6) continue;
+        const std::uint32_t n = wordAt(p, at + 40);
+        if (n > 16 || at + 44 + 8 * std::size_t{n} != end - 12) continue;
+        CharacterTail t;
+        for (std::size_t i = 0; i < 4; ++i) t.lists[i] = wordAt(p, at - 16 + 4 * i);
+        t.npcClass = wordAt(p, at + 4);
+        t.character = wordAt(p, at + 8);
+        t.health = std::bit_cast<float>(wordAt(p, at + 24));
+        for (std::uint32_t k = 0; k < n; ++k) t.charges.emplace_back(wordAt(p, at + 44 + 8 * k), wordAt(p, at + 48 + 8 * k));
+        return t;
+    }
+    return std::nullopt;
+}
+
 } // namespace jddvd::asura

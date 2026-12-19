@@ -150,4 +150,35 @@ void openJaw(const asura::Skeleton& skeleton, const std::vector<asura::MeshVerte
     pose.rot[j] = quatMul(Quat{axis[0] * h, axis[1] * h, axis[2] * h, w}, pose.rot[j]);
 }
 
+void turnUpperBody(const asura::Skeleton& skeleton, Pose& pose, float radians) {
+    if (radians == 0) return;
+    static constexpr std::string_view kChain[] = {"Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck", "Bip01 Head"};
+    std::vector<std::size_t> found;
+    for (const auto name : kChain) {
+        const int b = boneNamed(skeleton, name);
+        if (b >= 0 && static_cast<std::size_t>(b) < pose.rot.size() && static_cast<std::size_t>(b) < pose.pos.size()) found.push_back(static_cast<std::size_t>(b));
+    }
+    if (found.empty()) return;
+    const auto n = std::min({skeleton.bones.size(), pose.rot.size(), pose.pos.size()});
+    const float share = radians / static_cast<float>(found.size());
+    const Quat q{0, std::sin(share / 2), 0, std::cos(share / 2)};
+    for (const auto b : found) {
+        // The bone and everything under it turn about the bone.
+        std::vector<bool> under(n, false);
+        under[b] = true;
+        for (std::size_t i = b + 1; i < n; ++i) {
+            const auto parent = skeleton.bones[i].parent;
+            if (parent < i && under[parent]) under[i] = true;
+        }
+        const Vec3 pivot = pose.pos[b];
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!under[i]) continue;
+            pose.rot[i] = quatMul(q, pose.rot[i]);
+            const Vec3 rel{pose.pos[i][0] - pivot[0], pose.pos[i][1] - pivot[1], pose.pos[i][2] - pivot[2]};
+            const auto moved = quatRotate(q, rel);
+            pose.pos[i] = {pivot[0] + moved[0], pivot[1] + moved[1], pivot[2] + moved[2]};
+        }
+    }
+}
+
 } // namespace jddvd::game

@@ -2169,6 +2169,26 @@ void testCharacterAi() {
     for (int i = 0; i < 19; ++i) w(0);
     ai = asura::decodeCharacterAi(b);
     CHECK(ai && ai->orders.size() == 4 && !ai->ordersComplete && ai->stoppedAt == 5);
+    // The record's tail: four lists, then 6, class, character, health and a
+    // rap sheet of one charge, then 0, 2 and a word, then the placement.
+    {
+        std::vector<std::byte> t(40, std::byte{0x11});
+        auto tw = [&](std::uint32_t v) {
+            for (int i = 0; i < 4; ++i) t.push_back(static_cast<std::byte>(v >> (8 * i)));
+        };
+        tw(0xFFFF); tw(0xFFFF); tw(0xFFFF); tw(57);
+        tw(6); tw(26); tw(41); tw(0); tw(0); tw(0); tw(std::bit_cast<std::uint32_t>(50.0f)); tw(0);
+        tw(std::bit_cast<std::uint32_t>(2.5f)); tw(0);
+        tw(1); tw(41); tw(1);
+        tw(0); tw(2); tw(0xDEAD);
+        for (int i = 0; i < 19; ++i) tw(0);
+        auto tail = asura::decodeCharacterTail(t);
+        CHECK(tail && tail->onArrest() == 57 && tail->onDeath() == asura::CharacterTail::kNoList);
+        CHECK(tail && tail->npcClass == 26 && tail->character == 41 && tail->health == 50.0f);
+        CHECK(tail && tail->charges.size() == 1 && tail->charges[0].first == 41 && tail->charges[0].second == 1);
+        std::vector<std::byte> none(240, std::byte{0});
+        CHECK(!asura::decodeCharacterTail(none));
+    }
     // Nothing that looks like an AI block.
     std::vector<std::byte> junk(200, std::byte{0});
     CHECK(!asura::decodeCharacterAi(junk));
@@ -2518,6 +2538,29 @@ void testGlossAndJaw() {
     auto same = bind;
     game::openJaw(sk, verts, same, 0.3f);
     CHECK(same.rot[3] == bind.rot[3]);
+    // The upper body turns: a spine above the root with a head on it and a
+    // leg beside it; a quarter turn makes the head face +x instead of +z and leaves
+    // the leg alone.
+    asura::Skeleton body;
+    auto part = [&](const char* name, std::uint32_t parent, std::array<float, 3> pos) {
+        asura::Bone bn;
+        bn.name = name;
+        bn.parent = parent;
+        bn.pos = pos;
+        body.bones.push_back(bn);
+    };
+    part("Bip01", 0, {0, 0, 0});
+    part("Bip01 Spine", 0, {0, -1, 0});
+    part("Bip01 Head", 1, {0, 0, 1});
+    part("Bip01 L Thigh", 0, {0.2f, 0, 0});
+    auto turned = game::bindPose(body);
+    game::turnUpperBody(body, turned, std::numbers::pi_v<float> / 2);
+    // Half the turn at the spine (which carries the head round by an
+    // eighth), half at the head (which turns about itself).
+    CHECK(std::fabs(turned.pos[2][0] - std::sqrt(0.5f)) < 1e-4f && std::fabs(turned.pos[2][2] - std::sqrt(0.5f)) < 1e-4f);
+    const auto face = game::quatRotate(turned.rot[2], {0, 0, 1});
+    CHECK(std::fabs(face[0] - 1) < 1e-4f && std::fabs(face[2]) < 1e-4f);
+    CHECK(turned.pos[3] == game::bindPose(body).pos[3]);
 }
 
 void testMusicCue() {

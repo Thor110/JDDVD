@@ -1298,6 +1298,15 @@ void speechReport(const stdfs::path& root) {
                                                ai->hasLinks, ai->block[11], ai->block[16], ai->orderCount, ai->block[60], ai->block[61])
                                  : std::string(": no AI block found")));
             print(std::format("    before the AI block:{}\n", words(0, ai ? ai->offset : std::min<std::size_t>(d->size(), 160))));
+            if (const auto tail = asura::decodeCharacterTail(*d)) {
+                std::string sheet;
+                for (const auto& [crime, count] : tail->charges) sheet += std::format(" crime {} x{}", crime, count);
+                print(std::format("    tail: lists {} {} {} {} (death {}, arrest {}), class {}, character {}, health {:g}, sheet:{}\n", tail->lists[0],
+                                  tail->lists[1], tail->lists[2], tail->lists[3], tail->onDeath(), tail->onArrest(), tail->npcClass, tail->character,
+                                  tail->health, sheet.empty() ? std::string(" none") : sheet));
+            } else {
+                print("    tail: does not fit the layout\n");
+            }
             if (!ai) continue;
             print(std::format("    block:{}\n", words(ai->offset + 8, ai->offset + 8 + 62 * 4)));
             for (std::size_t i = 0; i < ai->points.size(); ++i)

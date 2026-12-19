@@ -444,6 +444,8 @@ private:
     // characters by entity id, the starting stacks they give, and the
     // per-step run of the current order.
     std::unordered_map<std::uint32_t, asura::CharacterAi> characterAi_;
+    std::unordered_map<std::uint32_t, asura::CharacterTail> characterTail_;
+    void reportActorEnds();
     void startingOrders(game::Actor& a);
     void stepOrders(float dt);
     void walkRoute(game::Actor& a, game::Actor::Order& o, float dt);

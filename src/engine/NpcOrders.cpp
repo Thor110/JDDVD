@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <numbers>
 
 namespace jddvd {
 
@@ -130,7 +131,15 @@ void AssetBrowser::walkRoute(game::Actor& a, game::Actor::Order& o, float dt) {
         const float dx = to[0] - a.position[0], dz = to[2] - a.position[2];
         const float d = std::sqrt(dx * dx + dz * dz);
         if (d < 0.05f) { ++o.next; continue; }
-        a.yaw = std::atan2(dx, dz); // face the way it walks (the camera's yaw convention)
+        // Turn towards the point at the rules' turning rate rather than at
+        // once, and only walk while facing roughly that way (ours: order
+        // 11's update is not in the export; an earlier round snapped the
+        // yaw, and the user found the first judge's walk unlike the
+        // original's).
+        const float diff = std::remainder(std::atan2(dx, dz) - a.yaw, 2 * std::numbers::pi_v<float>); // the camera's yaw convention
+        const float turn = rules_.tuning.turnRate * dt;
+        a.yaw = std::remainder(a.yaw + std::clamp(diff, -turn, turn), 2 * std::numbers::pi_v<float>);
+        if (std::fabs(diff) > 1.0f) break;
         const float t = std::min(1.0f, step / d);
         a.position[0] += dx * t;
         a.position[2] += dz * t;

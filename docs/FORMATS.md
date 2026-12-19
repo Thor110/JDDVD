@@ -813,6 +813,20 @@ docs/SCRIPTING.md section 6a give the details and what is still unknown
 (each order type's data, from its reader; most carry none, and orders 11
 and 28 hold routes of level points).
 
+The words just before the placement are the character's own (ours: read
+from the report's 128 SP_00/SP_01 records, which all fit; the reader is
+not in the export; `decodeCharacterTail`):
+
+```
+u32 lists[4]   message lists sent on events, 0xFFFF none: [2] on death
+               (inferred: vampires, the hostage Tek Judge), [3] on arrest
+               (inferred: the serving droid's list 57, graffiti artists)
+u32 6, u32 class (the template's word at +24), u32 character (model
+number), u32 0, 0, 0, f32 health, u32, f32 2.5, u32 0
+u32 n, n x {u32 crime, u32 count}   the perp's own charges
+u32 0, u32 2, u32
+```
+
 ### Glass panes (ENTI type 6) — `src/formats/asura/Entity.cpp`
 
 345 records in 16 files (SP_00 has the training course's panes, named

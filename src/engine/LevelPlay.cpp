@@ -579,7 +579,21 @@ void AssetBrowser::spawnActors() {
         a.model = model;
         a.character = t->character;
         a.npcClass = t->field24;
-        a.charges = game::startingCharges(a.npcClass, rapRandom_); // 0x562750 when the perp is made
+        if (auto tail = characterTail_.find(e.id); tail != characterTail_.end()) {
+            // The record's own rap sheet and event lists (the tutorial's
+            // droid: arson, and list 57 on arrest).
+            a.npcClass = tail->second.npcClass;
+            a.character = tail->second.character;
+            for (const auto& [crime, count] : tail->second.charges)
+                if (crime < game::kCrimeCount) game::addCharge(a.charges, crime, count);
+            a.deathList = tail->second.onDeath();
+            a.arrestList = tail->second.onArrest();
+            log::info("character {} ({}): class {}, model {}, {} charges, lists on death {} and arrest {}", e.id, e.name, a.npcClass, a.character,
+                      a.charges.size(), a.deathList == 0xFFFF ? std::string("-") : std::to_string(a.deathList),
+                      a.arrestList == 0xFFFF ? std::string("-") : std::to_string(a.arrestList));
+        } else {
+            a.charges = game::startingCharges(a.npcClass, rapRandom_); // 0x562750 when the perp is made
+        }
         a.position = e.position;
         a.yaw = world::yawFromData(asura::entityYaw(e.rotation));
         a.faction = game::factionOf(e.name);
@@ -841,6 +855,7 @@ void AssetBrowser::updateActorGeometry() {
             } else {
                 d.jaw = 0;
             }
+            game::turnUpperBody(*m.skeleton, pose, a.lookYaw);
             if (m.multiPart) posePartsInto(m, pose, skinned);
             else game::skin(m.verts, m.bind, pose, skinned);
             // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
@@ -1110,6 +1125,23 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
     updateActorGeometry();
 }
 
+// A character that died or was arrested sends its list (its record's
+// tail: lists[2] on death, lists[3] on arrest; inferred from which
+// characters carry them). The tutorial's droid sends 57 when arrested,
+// which moves the training on.
+void AssetBrowser::reportActorEnds() {
+    for (auto& a : actors_) {
+        if (a.endReported) continue;
+        const bool dead = a.state == game::Actor::State::Dead, arrested = a.state == game::Actor::State::Arrested;
+        if (!dead && !arrested) continue;
+        a.endReported = true;
+        const auto list = dead ? a.deathList : a.arrestList;
+        log::info("character {} ({}) {}: {}", a.entityId, a.templateName, dead ? "died" : "arrested",
+                  list == 0xFFFF ? std::string("no list") : std::format("sends list {}", list));
+        if (list != 0xFFFF) script_.sendList(static_cast<std::uint16_t>(list), a.entityId);
+    }
+}
+
 void AssetBrowser::stepGame(float dt) {
     const crash::Step step("stepGame");
     const bool fire = (gameView_ && controls_) ? held(frontend::Bind::Fire)
@@ -1131,6 +1163,7 @@ void AssetBrowser::stepGame(float dt) {
         }
     }
     const auto stepEv = rules_.step(actors_, gamePlayer_, walkWorld_, player_.position, player_.eye(), dt);
+    reportActorEnds();
     for (auto& a : actors_)
         if (a.alive()) pushOutOfMovers(a.position, a.radius, a.height);
     // Our "Punch!", "Perp down" and "Civilian casualty!" texts are gone:

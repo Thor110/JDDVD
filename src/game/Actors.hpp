@@ -47,6 +47,10 @@ struct Actor {
     std::uint32_t character = 0;     // model number (game::kCharacterNames), the rap sheet's name pick
     std::uint32_t npcClass = 0;      // the NPC template's word at +24 (inferred: the class 0x562750 reads)
     std::vector<Charge> charges;     // the perp's rap sheet (game/RapSheet)
+    // Message lists the character sends when it dies or is arrested (its
+    // record's tail, asura::CharacterTail); 0xFFFF for none.
+    std::uint32_t deathList = 0xFFFF, arrestList = 0xFFFF;
+    bool endReported = false;        // its death or arrest list went out
     Vec3 position{};                 // feet, engine space (y up)
     float yaw = 0;                   // engine yaw (as the camera's)
     Faction faction = Faction::Civilian;
@@ -59,10 +63,13 @@ struct Actor {
     // The original's NPCs do nothing (no AI, no speech, no moving) until a
     // level script sends them message 3, and stop again on 4 (0x4D0830).
     bool active = false;
-    // Order 5, "say a line to a target" (messages 0x8008 / 0x8009): stand,
-    // face the player and talk while sayTime runs.
+    // Order 5, "say a line to a target" (messages 0x8008 / 0x8009): stand
+    // and talk while sayTime runs, the upper body turned towards the player
+    // by lookYaw (radians on top of yaw; game::turnUpperBody), the feet
+    // where they are.
     std::uint32_t speech = 0;
     float sayTime = 0;
+    float lookYaw = 0;
     // The order stack (the AI's list at +0x4AC, docs/SCRIPTING.md 6a): the
     // back is on top, the order the NPC carries out. The level's AI block
     // gives the starting stack; 0x8008 / 0x8009 push a say order; 0x8005
@@ -173,6 +180,8 @@ struct Tuning {
     float pickupRange = 1.25f;      // the original's pickup prompt radius (0x61572C)
     float walkSpeed = 2.2f;         // perps and undead closing in
     float turnRate = 4.0f;          // radians per second
+    // How far a talking NPC turns its upper body from its feet (ours).
+    float lookLimit = 1.4f;
     float challengeRange = 15;      // "Freeze!" reaches this far
     float surrenderChance = 0.5f;
     float arrestRange = 2.5f;

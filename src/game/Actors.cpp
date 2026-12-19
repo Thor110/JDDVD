@@ -153,12 +153,16 @@ Events Rules::step(std::vector<Actor>& actors, Player& player, const CollisionWo
         a.fireCooldown = std::max(0.0f, a.fireCooldown - dt);
         if (!a.alive() || !a.active) continue;
         if (a.sayTime > 0) {
-            // Saying a line: stand still and turn to the player.
+            // Saying a line: stand still and turn the upper body to the
+            // player, as far as lookLimit (the user's comparison: the
+            // original's speakers keep their feet and turn the top half).
             a.sayTime = std::max(0.0f, a.sayTime - dt);
-            const float diff = wrapAngle(yawTowards(a.position, feet) - a.yaw);
-            a.yaw = wrapAngle(a.yaw + std::clamp(diff, -tuning.turnRate * dt, tuning.turnRate * dt));
+            const float want = std::clamp(wrapAngle(yawTowards(a.position, feet) - a.yaw), -tuning.lookLimit, tuning.lookLimit);
+            a.lookYaw += std::clamp(want - a.lookYaw, -tuning.turnRate * dt, tuning.turnRate * dt);
             continue;
         }
+        // Not talking: the upper body turns back to the feet.
+        a.lookYaw -= std::clamp(a.lookYaw, -tuning.turnRate * dt, tuning.turnRate * dt);
         if (a.state == Actor::State::Surrender || !a.hostile() || player.dead()) continue;
         const float dist = distance(a.position, feet);
         const bool sees = dist < tuning.sightRange && lineOfSight(world, a.eye(), eye);
