@@ -254,6 +254,9 @@ void AssetBrowser::spawnProps(bool solid) {
                 for (std::size_t k = 0; k < d.base.size(); ++k)
                     for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + d.path[i];
             moverById_[d.id] = movers_.size();
+            log::info("mover {}: box ({:.2f} {:.2f} {:.2f})..({:.2f} {:.2f} {:.2f}), rotation ({:.2f} {:.2f} {:.2f} {:.2f}){}, path ({:.2f} {:.2f} {:.2f}), flags 0x{:X}",
+                      d.id, d.lo[0], d.lo[1], d.lo[2], d.hi[0], d.hi[1], d.hi[2], e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3],
+                      inLevelSpace ? ", mesh in level space" : "", d.path[0], d.path[1], d.path[2], e.moverFlags);
         }
         if (e.lift) {
             // The model stands where the path puts it (the placement is

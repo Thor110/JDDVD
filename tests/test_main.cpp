@@ -2048,8 +2048,10 @@ void testAmbience() {
 void testIndexedTags() {
     // Every chunk tag the engine reads through ResourceIndex::chunksIn must be
     // indexed: without TTXT the HUD found no sprites and fell back to the
-    // debug HUD, without ATBL no animation table loaded in play.
-    for (const char* want : {"TTXT", "ATBL", "PCLT", "PTXT", "LTXT", "ENTI", "SMSG", "CUTS", "MLIN", "MTRL", "TEXT", "LITE"}) {
+    // debug HUD, without ATBL no animation table loaded in play, without
+    // plrd SP_00 started armed.
+    for (const char* want : {"TTXT", "ATBL", "PCLT", "PTXT", "LTXT", "ENTI", "SMSG", "CUTS", "MLIN", "MTRL", "TEXT", "LITE", "plrd", "objs", "NAV1",
+                             "CTAC", "CTAT", "CTEV", "CTTR", "EMOD", "HSKN", "PHON", "SKYB", "SNDN", "STPS", "esfx", "HCAN"}) {
         bool found = false;
         for (const char* t : asura::ResourceIndex::kIndexedChunkTags) found |= std::string_view(t) == want;
         CHECK(found);

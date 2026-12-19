@@ -70,7 +70,7 @@ public:
     [[nodiscard]] const std::vector<ResourceEntry>& chunks() const { return chunks_; }
     static constexpr const char* kIndexedChunkTags[] = {"EMOD", "TEXT", "SNDN", "PHON", "HCAN", "HSKN", "esfx", "MRVB", "ENTI", "STPS", "SKYB", "MTRL", "npct", "SMSG",
                                                      "CUTS", "CTAC", "CTTR", "CTAT", "CTEV", "LITE", "MLIN", "NAV1",
-                                                     "TTXT", "ATBL", "PCLT", "PTXT", "LTXT", "objs"};
+                                                     "TTXT", "ATBL", "PCLT", "PTXT", "LTXT", "objs", "plrd", "hobo"};
     // Chunks of `tag` from the same container as `e`, in file order.
     [[nodiscard]] std::vector<const ResourceEntry*> chunksIn(const std::filesystem::path& container, std::string_view tag) const;
     // Chunks of any of `tags` from that container, in file order (the

@@ -1873,10 +1873,33 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
                     }
                     front += ok ? 1 : 0;
                 }
+                // Each triangle's middle against the depth buffer: the
+                // door's own depth there (drawn), something nearer (hidden
+                // behind it) or something farther / nothing (not drawn).
+                std::size_t onScreen = 0, drawn = 0, nearer = 0, farther = 0;
+                for (std::size_t t = d.firstTriangle; t < d.firstTriangle + d.triangleCount && t < triangles_.size(); ++t) {
+                    const auto& tri = triangles_[t];
+                    std::array<float, 3> c{};
+                    for (const auto v : tri)
+                        for (std::size_t i = 0; i < 3; ++i) c[i] += view[v][i] / 3.0f;
+                    if (!(c[2] > nearZ)) continue;
+                    const float sx = static_cast<float>(rw) / 2 + c[0] / c[2] * focal * s, sy = (oy - top) * s - c[1] / c[2] * focal * s;
+                    if (!(sx >= 0 && sy >= 0 && sx < static_cast<float>(rw) && sy < static_cast<float>(rh))) continue;
+                    ++onScreen;
+                    const float stored = rasterizer_.depthAt(static_cast<int>(sx), static_cast<int>(sy)), mine = 1.0f / c[2];
+                    if (std::fabs(stored - mine) <= mine * 0.03f) ++drawn;
+                    else if (stored > mine) ++nearer;
+                    else ++farther;
+                }
                 const auto m = d.firstTriangle < triangleMaterials_.size() ? triangleMaterials_[d.firstTriangle] : 0u;
                 const auto* tex = m < rasterTextures_.size() ? &rasterTextures_[m] : nullptr;
-                log::info("  door {} at {:.1f}: open {:.2f}, flags 0x{:X}, {}/{} triangles in front, {} bad vertices, material {} ({})", d.id, dist, d.open, d.flags,
-                          front, d.triangleCount, bad, m,
+                const auto shownLo = std::array<float, 3>{d.lo[0] + d.path[0] * d.open, d.lo[1] + d.path[1] * d.open, d.lo[2] + d.path[2] * d.open};
+                const auto& at = positions_[d.firstVertex];
+                log::info("  door {} at {:.1f}: open {:.2f}, flags 0x{:X}, {}/{} triangles in front, {} on screen ({} drawn, {} behind something, {} not drawn), "
+                          "box from ({:.2f} {:.2f} {:.2f}) size ({:.2f} {:.2f} {:.2f}), first vertex now ({:.2f} {:.2f} {:.2f}), eye ({:.2f} {:.2f} {:.2f}), "
+                          "{} bad vertices, material {} ({})",
+                          d.id, dist, d.open, d.flags, front, d.triangleCount, onScreen, drawn, nearer, farther, shownLo[0], shownLo[1], shownLo[2],
+                          d.hi[0] - d.lo[0], d.hi[1] - d.lo[1], d.hi[2] - d.lo[2], at[0], at[1], at[2], camPos_[0], camPos_[1], camPos_[2], bad, m,
                           tex && tex->width > 0 ? std::format("{}x{}{}{}", tex->width, tex->height, tex->cutout ? ", cut out by alpha" : "", tex->alphaBlend ? ", blended" : "")
                                                 : std::string("no texture"));
             }
