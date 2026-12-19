@@ -478,7 +478,44 @@ Built by the game factory (0x551530 case 0x15 → 0x4B5B70): class 0x4B5920,
   characters) is held on its top (a ray down onto the lift's own
   triangles). The three sounds play as it sets off, once a second while it
   runs and as it stops (inferred: what plays them is not traced). The lift's
-  walls do not push bodies yet.
+  walls do not push bodies yet. Most levels place a lift's model away from
+  the path's point (the report's lift section; their saves hold the
+  point): the model is moved onto the point at the first step, as the
+  original's per-frame move would.
+
+### 5b. Buttons (ENTI 0x17) and animated placed objects
+
+Built by the game factory (0x551530 case 0x17 → 0x4B8180): class 0x4B7EC0,
+0xA8 bytes, vtable 0x5EF640, on the placed-object base 0x4B79D0. Its part
+at +0x8C is a **switch** (engine class 0x17, constructor 0x452E20).
+Implemented in `src/engine/PlacedAnims.cpp`.
+
+* Record: id, type, the own u32 (skipped by 0x4B80D0), then the switch
+  (reader 0x4530B0): u32 version (skipped), f32 a timer (100; the update
+  0x452F80 counts it up and caps it, the press sets it to 0), u32 a word
+  (505 in SP_00: read as the press sound, inferred), u32 (0), u32 flags,
+  u32 two u16 lists (low: the press list, high: a toggle's second list).
+  Then the object flags (0x4B7510: count 1, flags 0), a skipped word, the
+  object block (0x4B8D70) and the placement.
+* The placement's model block (0x4513B0) keeps four words: the rigid
+  mesh's hash and three more that props leave 0. The buttons fill them:
+  the hash (`asura::textHash`) of a multi-part model's name ("door_button")
+  and of the clip it starts in ("door_button_off"); the fourth (0xE31CDF29)
+  is not identified. Our decoder used to want those words 0 and so dropped
+  the buttons: SP_00's lift buttons were not drawn.
+* Flags: 1 enabled, 2 pressed while disabled, 4 toggles, 8 the toggle is on.
+* Messages (0x4531E0): 3 enable, 4 disable, 5 press, 0xF press a toggling
+  button that is off, 0x10 one that is on, 0x15 reset. Others go to the
+  base (0x4B8E10 → 0x451AF0): **8 plays a clip** (0x451110; payload: u32
+  the clip's name hash, a word not identified, u32 0, f32 0.2: read as the
+  blend time); 2 sends the event-3 lists and removes the object.
+* Press (0x452FB0): enabled → timer 0, then a toggling button alternates
+  its two lists, any other sends its press list; disabled → flag 2 only.
+* Use: kind 1 "use" while enabled; Action presses it (section 8).
+* SP_00: button 100173 (in the lift) sends list 60: lift 0xD 0 (down) and
+  message 8 "door_button_on" to itself; 100175 sends list 61 (0xD 1, up).
+* Ours: the start clip loops, a clip from message 8 plays once and holds;
+  the model is lit once, at its placement; the use ray hits its box.
 
 ## 6. Characters (ENTI 0x8001), handler 0x4D0830
 
@@ -690,8 +727,9 @@ as words; v1 {line, a on, a0, a1}; v0 {-, a0, a1} with line 0x150
     "speak"**: what an NPC says comes from the level script (0x8008/0x8009).
     Its use method 0x4D1420 runs the same tests: follower → toggle follow
     (0x547F30), medic → medical aid (0x548040), ...
-  * One placed-object family (vtable 0x5EF640): kind = bit 0 of a byte in
-    its component (1 "use"); use calls 0x452FB0. The other placed-object
+  * One placed-object family (vtable 0x5EF640, the buttons, ENTI 0x17,
+    section 5b): kind = bit 0 of its switch's flags (1 "use"); use calls
+    0x452FB0, the press. The other placed-object
     vtables have empty use methods.
 * NPC reply lines (0x535930..0x535F40, the speech ids the decompiler lost;
   each call picks one at random): {0x280 0x283} {0x26F 0x101 0x273}

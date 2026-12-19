@@ -128,6 +128,16 @@ Entity decodeENTI(std::span<const std::byte> p) {
             if (!ok) e.liftStops.clear();
         }
     }
+    if (e.type == kButtonEntity && p.size() >= 36) {
+        // 0x4B80D0 skips the own word (8), 0x4530B0 the version (12).
+        e.buttonTimer = f32(p, 16);
+        e.buttonSound = u32(p, 20);
+        e.buttonFlags = u32(p, 28);
+        const auto lists = u32(p, 32);
+        e.buttonList = static_cast<std::uint16_t>(lists & 0xFFFF);
+        e.buttonListOff = static_cast<std::uint16_t>(lists >> 16);
+        e.button = std::isfinite(e.buttonTimer);
+    }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
         e.musicEnabled = (u32(p, 12) & 1) != 0;
         const auto version = u32(p, 16);
@@ -170,8 +180,17 @@ Entity decodeENTI(std::span<const std::byte> p) {
     // 0x8009). Searched for, since what comes before it varies in length.
     if (e.placed) {
         for (std::size_t t = e.placementOffset + 36; t + 40 <= p.size(); t += 4) {
-            if (u32(p, t + 4) != 0 || u32(p, t + 8) != 0 || u32(p, t + 12) != 0 || u32(p, t + 16) != 1 || u32(p, t + 20) != 0xFFFFFFFFu) continue;
+            if (u32(p, t + 16) != 1 || u32(p, t + 20) != 0xFFFFFFFFu) continue;
+            // Right after the placement the three words may be anything
+            // (an animated object's model and clip hashes); further on,
+            // only zeros, as before.
+            const bool zeros = u32(p, t + 4) == 0 && u32(p, t + 8) == 0 && u32(p, t + 12) == 0;
+            const bool direct = t == e.placementOffset + 36 && t + 40 + std::size_t{u32(p, t + 36)} * 4 == p.size();
+            if (!zeros && !direct) continue;
             e.modelHash = u32(p, t);
+            e.modelHier = u32(p, t + 4);
+            e.modelAnim = u32(p, t + 8);
+            e.modelExtra = u32(p, t + 12);
             const auto n = u32(p, t + 36);
             if (n > 0 && n <= 64 && t + 40 + n * 4 == p.size())
                 for (std::uint32_t i = 0; i < n; ++i) {

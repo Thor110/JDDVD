@@ -142,6 +142,8 @@ void AssetBrowser::clearLoaded() {
     actorDropped_.clear();
     movers_.clear();
     moverById_.clear();
+    placedAnims_.clear();
+    placedAnimById_.clear();
     propMeshes_.clear();
     propInfo_.clear();
     levelTriangles_ = 0;
@@ -550,6 +552,7 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
     }
     if (markerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
     if (propMessage(m.target, static_cast<std::uint16_t>(m.id))) return;
+    if (placedAnimMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
     for (const auto& a : actors_)
         if (a.entityId == m.target) {
             actorMessage(m.target, m);
@@ -813,6 +816,8 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         propMeshes_.clear(); // their materials belong to the previous level
         movers_.clear();
         moverById_.clear();
+        placedAnims_.clear();
+        placedAnimById_.clear();
         propRanges_.clear();
         propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);

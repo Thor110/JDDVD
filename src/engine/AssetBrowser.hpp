@@ -352,6 +352,34 @@ private:
         float liftLoop = 0; // seconds since the running sound last played
     };
     std::unordered_map<std::uint32_t, std::size_t> moverById_;
+    // Placed objects drawn by a multi-part model and its clips (the model
+    // block names both by hash; src/engine/PlacedAnims.cpp): SP_00's lift
+    // buttons (ENTI 0x17). Message 8 plays a clip (0x451110); buttons are
+    // pressed with Action (use kind 1, use 0x452FB0) or message 5.
+    struct PlacedAnim {
+        std::uint32_t id = 0;
+        std::uint16_t type = 0;
+        ActorMesh* mesh = nullptr;
+        std::uint32_t firstVertex = 0;
+        std::array<float, 3> position{};          // engine space
+        std::array<float, 4> rotation{0, 0, 0, 1}; // data space
+        std::array<float, 3> lo{}, hi{};          // engine space, as last posed
+        int clip = -1, prevClip = -1;
+        float time = 0, prevTime = 0, blend = 0;   // blend: seconds the switch takes
+        bool loop = true, prevLoop = true;
+        bool dirty = true;
+        bool button = false;
+        std::uint32_t buttonFlags = 0, buttonSound = 0;
+        std::uint16_t buttonList = 0xFFFF, buttonListOff = 0xFFFF;
+        std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
+    };
+    std::vector<PlacedAnim> placedAnims_;
+    std::unordered_map<std::uint32_t, std::size_t> placedAnimById_;
+    bool spawnPlacedAnim(const asura::Entity& e);
+    void updatePlacedAnims(float dt);
+    int placedAnimClip(PlacedAnim& p, std::uint32_t hash);
+    bool placedAnimMessage(std::uint32_t id, std::uint16_t type, std::span<const std::byte> payload);
+    void pressButton(PlacedAnim& p, std::string_view why);
     // The floor under `feet` on a lift: true with its height when a lift's
     // top is within `above` over the feet or `below` under them.
     bool liftFloor(const std::array<float, 3>& feet, float above, float below, float& y) const;
@@ -449,7 +477,7 @@ private:
     // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye
     // along the view; the first entity it meets.
     struct UseHit {
-        enum class Kind { Nothing, Mover, Actor } kind = Kind::Nothing;
+        enum class Kind { Nothing, Mover, Actor, Object } kind = Kind::Nothing;
         std::size_t index = 0;
     };
     [[nodiscard]] UseHit useRay() const;

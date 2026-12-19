@@ -10,6 +10,11 @@
 #include <SDL3/SDL_main.h>
 
 #include <cstdio>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 #include <exception>
 #include <optional>
 #include <string>
@@ -61,6 +66,15 @@ int runInstall(const std::filesystem::path& source) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    // A GUI program has no console; started from a terminal, write to it
+    // (--help, --install's progress).
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        FILE* f = nullptr;
+        (void)freopen_s(&f, "CONOUT$", "w", stdout);
+        (void)freopen_s(&f, "CONOUT$", "w", stderr);
+    }
+#endif
     std::optional<std::filesystem::path> dataPath, installPath, viewPath;
     bool browse = false;
     auto browseMode = jddvd::AssetBrowser::Mode::Textures;

@@ -85,6 +85,7 @@ add_library(jddvd_core STATIC
     src/formats/bink/BinkTables.cpp
     src/formats/image/Dds.cpp
     src/formats/image/Tga.cpp
+    src/formats/image/Ico.cpp
     src/install/Installer.cpp
     src/formats/DataSurvey.cpp
 )
@@ -115,6 +116,7 @@ if(JDDVD_BUILD_GAME)
         src/engine/AssetBrowser.cpp
         src/engine/LevelPlay.cpp
         src/engine/Cutscenes.cpp
+        src/engine/PlacedAnims.cpp
         src/engine/ViewArms.cpp
         src/engine/ObjectivesPlay.cpp
         src/engine/NpcOrders.cpp
@@ -134,7 +136,9 @@ if(JDDVD_BUILD_GAME)
     target_link_libraries(jddvd PRIVATE jddvd_core SDL3::SDL3 jddvd_warnings)
     if(WIN32)
         target_link_libraries(jddvd PRIVATE dbghelp) # crash reports name the calls
-        set_target_properties(jddvd PROPERTIES WIN32_EXECUTABLE $<CONFIG:Release>)
+        # No console window in any build: the log goes to jddvd.log; run
+        # from a terminal, the program writes to that terminal (main.cpp).
+        set_target_properties(jddvd PROPERTIES WIN32_EXECUTABLE TRUE)
     endif()
     if(APPLE)
         set_target_properties(jddvd PROPERTIES MACOSX_BUNDLE OFF)

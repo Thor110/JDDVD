@@ -3363,13 +3363,21 @@ void animationTableReport(const stdfs::path& root) {
 // whether the placement sits on the path's point at its position (the
 // engine places the model there and moves it by the difference).
 void liftReport(const stdfs::path& root) {
-    std::size_t total = 0, decoded = 0, onPath = 0;
+    std::size_t total = 0, decoded = 0, onPath = 0, buttons = 0;
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
         for (const auto& c : a.chunks) {
             if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
             try {
                 const auto e = asura::decodeENTI(c.payload);
+                if (e.type == asura::kButtonEntity) {
+                    print(std::format("  {:<12} button {:6} at ({:.2f} {:.2f} {:.2f}) {} timer {:g} sound {} flags 0x{:X} list {} / {}; model 0x{:08X} multi-part 0x{:08X} clip 0x{:08X} word 0x{:08X}, events {}\n",
+                                      file, e.id, e.position[0], e.position[1], e.position[2], e.button ? "decoded" : "NOT decoded", e.buttonTimer,
+                                      e.buttonSound, e.buttonFlags, e.buttonList, e.buttonListOff, e.modelHash, e.modelHier, e.modelAnim, e.modelExtra,
+                                      e.events.size()));
+                    ++buttons;
+                    continue;
+                }
                 if (e.type != asura::kLiftEntity) continue;
                 ++total;
                 std::string line = std::format("  {:<12} id {:6} placement +{} at ({:.2f} {:.2f} {:.2f})", file, e.id, e.placementOffset, e.position[0],
@@ -3398,7 +3406,7 @@ void liftReport(const stdfs::path& root) {
             } catch (const std::exception&) {}
         }
     });
-    print(std::format("{} lifts, {} decoded, {} placed on their path point\n", total, decoded, onPath));
+    print(std::format("{} lifts, {} decoded, {} placed on their path point; {} buttons (ENTI 0x17)\n", total, decoded, onPath, buttons));
 }
 
 void navigationReport(const stdfs::path& root) {
@@ -4576,7 +4584,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
-    guarded("lifts: ENTI 0x15 path followers (stops, speed, flags, sounds)", [&] { liftReport(root); });
+    guarded("lifts and buttons: ENTI 0x15 path followers, ENTI 0x17 switches", [&] { liftReport(root); });
     guarded("navigation: NAV1 decoded (nodes, links, SP_00 in full)", [&] { navigationReport(root); });
     guarded("arrest: voice and speech category tables, crime table, Dredd's speech files, gloss lookup pixels", [&] { arrestReport(root); });
     guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });

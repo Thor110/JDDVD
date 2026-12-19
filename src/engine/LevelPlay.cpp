@@ -113,6 +113,11 @@ void AssetBrowser::spawnProps(bool solid) {
     for (const auto& e : entities_) {
         if (!e.placed || e.modelHash == 0 || e.type == kCharacterEntity) continue;
         if ((e.type == kPropEntity) != solid) continue;
+        // An animated object (its model block names a multi-part model).
+        if (!solid && e.modelHier != 0 && spawnPlacedAnim(e)) {
+            ++placed;
+            continue;
+        }
         const PropMesh* m = propMesh(e.modelHash);
         if (!m) {
             propsMissing_ += solid ? 1 : 0;
@@ -234,13 +239,16 @@ void AssetBrowser::spawnProps(bool solid) {
             d.liftPath.flags = e.liftFlags;
             d.liftPath.target = e.liftTarget;
             d.liftPath.position = d.liftPath.previous = e.liftPosition;
-            d.placedAt = d.liftPath.point();
+            // The original moves the scene node to the path's point every
+            // frame (0x450BC0), so a lift placed elsewhere (most levels'
+            // records; their saves hold the path's point) starts there.
+            d.placedAt = e.position;
             d.liftSounds = e.liftSounds;
             d.floor = std::make_shared<game::CollisionWorld>();
             for (std::size_t t = firstTriangle; t < triangles_.size(); ++t)
                 d.floor->addTriangle(positions_[triangles_[t][0]], positions_[triangles_[t][1]], positions_[triangles_[t][2]]);
             d.floor->build(4.0f);
-            const auto at = world::fromData(e.position);
+            const auto at = d.liftPath.point();
             log::info("lift {}: {} stops, speed {:.2f}, flags 0x{:X}, at stop {:.2f} heading for {}, placed {:.2f} from its path point", e.id,
                       d.liftPath.stops.size(), d.liftPath.speed, d.liftPath.flags, d.liftPath.position, d.liftPath.target,
                       std::hypot(at[0] - d.placedAt[0], at[1] - d.placedAt[1], at[2] - d.placedAt[2]));
@@ -248,6 +256,7 @@ void AssetBrowser::spawnProps(bool solid) {
         }
         movers_.push_back(std::move(d));
     }
+    if (!solid) updatePlacedAnims(0); // posed before the first step
     if (solid) propsSolid_ = placed;
     else
         propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model ({} movers){}", propsSolid_,
@@ -461,12 +470,30 @@ AssetBrowser::UseHit AssetBrowser::useRay() const {
         }
         if (ok && t0 < bestD) { bestD = t0; best = {UseHit::Kind::Mover, m}; }
     }
+    for (std::size_t m = 0; m < placedAnims_.size(); ++m) {
+        const auto& p = placedAnims_[m];
+        if (!p.button) continue;
+        float t0 = 0, t1 = bestD;
+        bool ok = p.lo[0] <= p.hi[0];
+        for (std::size_t i = 0; i < 3 && ok; ++i) {
+            const float lo = p.lo[i] - 0.05f, hi = p.hi[i] + 0.05f; // ours: a thin button is still hit
+            if (std::fabs(dir[i]) < 1e-6f) { ok = eye[i] >= lo && eye[i] <= hi; continue; }
+            float a = (lo - eye[i]) / dir[i], b = (hi - eye[i]) / dir[i];
+            if (a > b) std::swap(a, b);
+            t0 = std::max(t0, a);
+            t1 = std::min(t1, b);
+            ok = t0 <= t1;
+        }
+        if (ok && t0 < bestD) { bestD = t0; best = {UseHit::Kind::Object, m}; }
+    }
     return best;
 }
 
 // The prompt index an object shows (its "use kind"), as the original's
 // getters decide it (doors 0x4B5250, NPCs 0x4CF560; docs/SCRIPTING.md 8).
 int AssetBrowser::useKind(const UseHit& h) const {
+    // Buttons (vtable 0x5EF640): bit 0 of the switch's flags, 1 "use".
+    if (h.kind == UseHit::Kind::Object) return (placedAnims_[h.index].buttonFlags & 1) ? 1 : 0;
     if (h.kind == UseHit::Kind::Mover) {
         const auto& d = movers_[h.index];
         if (!d.usable) return 0;
@@ -1160,7 +1187,10 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         }
     } else if (slot == Bind::Action) {
         if (rules_.collect(pickups_, gamePlayer_, player_.position) != game::Rules::Offer::Nothing) {
-        } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Mover) {
+        } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Object) {
+            // A button's use is its press (0x452FB0).
+            pressButton(placedAnims_[hit.index], "Action");
+        } else if (hit.kind == UseHit::Kind::Mover) {
             // The door's use (0x4B51F0): close if open, else open; a locked
             // one only records the try and plays its "denied" sound.
             // Only a usable door (object flags bit 0) reacts.
@@ -1316,6 +1346,7 @@ void AssetBrowser::stepGame(float dt) {
     objectives_.step();
     stepCutscenes(dt);
     stepParticles(dt);
+    updatePlacedAnims(dt);
     updateActorGeometry();
     // Where the player is, in the data's space (as volumes are given), every 2 s.
     if (walkTicks_ % 120 == 0) {

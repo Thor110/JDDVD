@@ -70,6 +70,9 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | HUD | partial | Drawn in play since round 42 (TTXT was not indexed, so play fell back to the debug HUD); parts shown or hidden by the level script (message 0x800B, hud+0x194); the original's panels, bars, law needle, crosshair, damage arrows, selector and prompts from the user's hud.asr (docs/HUD.md); our invented "Punch!", "Perp down" and "Civilian casualty!" texts removed | Sniper scope, grenade reticle, objective markers, message queues; real law, shield, medi-pack and grenade values |
 | Objectives (objs) | partial | Tab opens page 0x1D, which pauses play and sounds; drawn as its draw method (0x48D8E0) lays it out: the menu panel titled OBJECTIVES, PRIMARY and SECONDARY groups, blue titles, statuses right-aligned by colour with "Arrested: n" for arrest objectives, yellow descriptions while in progress; the side arrows come from the menu atlas. Decoded (docs/OBJECTIVES.md); triggers (5), 0x8001, 0x8002, action slots, HUD texts, rewards, fatal failure, kind 5 arrests; marker points and the objectives' own markers drawn | Counters (kinds 2, 6, 8, 9), rescue (7), kinds 0/1; page 0x1D's scroll; the results page and mission failed screen |
 | Startup movies (FMVs) | partial | The sequence (vug, sierra, rebel); our Bink video decoder with the format tables from FFmpeg (LGPL, approved), byte-identical to FFmpeg on 68 synthetic files | Confirm on the user's FMVs (report "movies" section); the original resizes its window to the movie, ours letterboxes; audio/video sync over a long movie |
+| Window and full screen | done | The profile's size and full-screen setting; the window stays hidden while loading and shows once they are applied; full screen is checked against the display's bounds (Windows can shift a window that is not in front) and asked again when it is not, also whenever the window comes back to the front (ours); no console window on Windows (output goes to a terminal it was started from) | Loading still runs without pumping window events for a few seconds |
+| Icon | partial | The window icon from the .ico a store install keeps beside the game (GOG's goggame-*.ico), read at run time from the player's files | The executable's own icon (Explorer, shortcuts) needs an icon compiled in, which must not be the game's; Steam and disc installs have no .ico beside the data |
+| Buttons (ENTI 0x17) | partial | The switch's record, messages 3/4/5/0xF/0x10, press with lists and toggles, use kind 1 and Action (docs/SCRIPTING.md 5b); drawn by its multi-part model with its clips (message 8 plays one) | The model block's fourth word; the timer's use; the press sound (inferred) |
 | Cutscenes (CUTS) | partial | See "Cutscene tracks" above | Camera takeover in levels, speech, skipping |
 | Level end and level order | missing | | Exits, next level, scoring screen |
 | Save and load | missing | Save files found | Decode the save format; write it |
@@ -89,3 +92,12 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Lip movement | partial | The jaw bone opens with the voice's loudness while a line plays; talk clips from the character's table (ours) | No lip data in the speech files and no lip code found: how the original moves the jaw is not traced |
 | Rigid mesh materials | done (check) | The mesh header's fourth word is its material in the file's material table (0x483BF0): the last MTRL before the mesh, through the last TEXT before that MTRL. This textures the props stored after an empty TEXT (SP_00's computers, 100149/100150) | The 8 trailing bytes' second word names another resource (0x476210, not traced) |
 | Door brightness | open | Placed objects lit by the three strongest model lights at their placement; one door of the two-door room looks too bright (user). The log now prints each placed object's lights and mean colour | Spot/box lights and their visibility test (0x401FE0); whether the original lights doors this way at all |
+
+## Future work (after the game is complete)
+
+* **Level editor.** The asset viewer (`--browse`: textures, sounds,
+  models, levels, animations) and `asura-tool`'s decoders and report are
+  the start of one: viewing, exporting and (later) importing and writing
+  back levels, entities, scripts and models. Not started; the decoders
+  would need writers, and every format's round trip tested on synthetic
+  data, before anything is written to the player's files.

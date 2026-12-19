@@ -75,6 +75,12 @@ private:
     std::unique_ptr<frontend::FrontEnd> frontend_;
     void initFrontEnd();
     void applyVideo(const frontend::Profile& p);
+    // Full screen as the profile asks and actually covering the display:
+    // Windows can place a window that is not in front elsewhere while SDL
+    // still calls it full screen (the user's screenshot: shifted, under the
+    // taskbar).
+    [[nodiscard]] bool fullscreenInPlace() const;
+    void setWindowIcon();
     void frontEndFrame(double frameTime);
     // The profile's pause key (Esc by default).
     [[nodiscard]] SDL_Scancode pauseKey() const;

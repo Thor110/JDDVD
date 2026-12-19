@@ -52,6 +52,8 @@
 #include "formats/asura/ResourceIndex.hpp"
 #include "formats/asura/Resources.hpp"
 #include "formats/image/Image.hpp"
+#include "formats/image/Ico.hpp"
+#include <zlib.h>
 #include "game/WorldSpace.hpp"
 #include "install/Installer.hpp"
 
@@ -2620,6 +2622,84 @@ void testLift() {
     CHECK(p.target == 1 && p.moving());
 }
 
+void testButton() {
+    using namespace jddvd;
+    // A synthetic button laid out as SP_00's lift buttons are: id, type
+    // 0x17, own word 0, version 0, timer 100, sound 7, 0, flags 1, lists
+    // (60, none), the object block, the placement and a model block whose
+    // next words name a multi-part model and a clip by name hash.
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto f = [&](float v) { w(std::bit_cast<std::uint32_t>(v)); };
+    w(777); w(0x17); w(0); w(0); f(100); w(7); w(0); w(1); w(0xFFFF003Cu); w(1); w(0); w(0); w(2); w(0);
+    w(6); f(1); f(2); f(3); f(0); f(0); f(0); f(1); f(100);
+    w(0x1234); w(asura::textHash("door_button")); w(asura::textHash("door_button_off")); w(5); w(1); w(0xFFFFFFFFu); w(64); w(2); w(0); w(0);
+    const auto e = asura::decodeENTI(b);
+    CHECK(e.button);
+    CHECK(e.buttonTimer == 100.0f && e.buttonSound == 7 && e.buttonFlags == 1);
+    CHECK(e.buttonList == 60 && e.buttonListOff == 0xFFFF);
+    CHECK(e.placed && e.modelHash == 0x1234);
+    CHECK(e.modelHier == 0xF07220E3u); // "door_button", as SP_00's buttons name it
+    CHECK(e.modelAnim == 0x370DD413u); // "door_button_off"
+    CHECK(e.modelExtra == 5);
+    CHECK(asura::textHash("door_button_on") == 0xF14282BBu); // what list 60's message 8 plays
+}
+
+void testIco() {
+    using namespace jddvd;
+    std::vector<std::byte> b;
+    auto u8 = [&](unsigned v) { b.push_back(static_cast<std::byte>(v)); };
+    auto u16 = [&](unsigned v) { u8(v & 0xFF); u8(v >> 8); };
+    auto u32 = [&](std::uint32_t v) { u16(v & 0xFFFF); u16(v >> 16); };
+    // A 2x2 32-bit DIB (bottom-up: the first row stored is the bottom one).
+    std::vector<std::byte> dib;
+    {
+        std::swap(b, dib);
+        u32(40); u32(2); u32(4); u16(1); u16(32); u32(0); u32(0); u32(0); u32(0); u32(0); u32(0);
+        for (std::uint32_t px : {0xFF0000FFu, 0xFF00FF00u, 0x80FF0000u, 0xFFFFFFFFu}) u32(px); // BGRA little-endian: blue, green / red half, white
+        for (int i = 0; i < 8; ++i) u8(0); // AND mask
+        std::swap(b, dib);
+    }
+    // A 3x1 RGB PNG, filter 1 (sub).
+    std::vector<std::byte> png;
+    {
+        const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        for (auto c : sig) png.push_back(static_cast<std::byte>(c));
+        auto be = [&](std::uint32_t v) { for (int i = 3; i >= 0; --i) png.push_back(static_cast<std::byte>(v >> (8 * i))); };
+        auto chunk = [&](const char* tag, const std::vector<unsigned char>& body) {
+            be(static_cast<std::uint32_t>(body.size()));
+            for (int i = 0; i < 4; ++i) png.push_back(static_cast<std::byte>(tag[i]));
+            for (auto c : body) png.push_back(static_cast<std::byte>(c));
+            be(0); // CRC: not checked
+        };
+        chunk("IHDR", {0, 0, 0, 3, 0, 0, 0, 1, 8, 2, 0, 0, 0});
+        const unsigned char raw[10] = {1, 10, 20, 30, 1, 1, 1, 5, 5, 5};
+        std::vector<unsigned char> z(64);
+        uLongf zl = static_cast<uLongf>(z.size());
+        CHECK(compress(z.data(), &zl, raw, sizeof raw) == Z_OK);
+        z.resize(zl);
+        chunk("IDAT", z);
+        chunk("IEND", {});
+    }
+    const auto p = image::decodePng(png);
+    CHECK(p && p->width == 3 && p->height == 1);
+    CHECK(p && p->rgba[4] == 11 && p->rgba[8] == 16 && p->rgba[11] == 255);
+    u16(0); u16(1); u16(2);
+    const std::uint32_t at1 = 6 + 32, at2 = at1 + static_cast<std::uint32_t>(dib.size());
+    u8(2); u8(2); u8(0); u8(0); u16(1); u16(32); u32(static_cast<std::uint32_t>(dib.size())); u32(at1);
+    u8(3); u8(1); u8(0); u8(0); u16(1); u16(32); u32(static_cast<std::uint32_t>(png.size())); u32(at2);
+    b.insert(b.end(), dib.begin(), dib.end());
+    b.insert(b.end(), png.begin(), png.end());
+    const auto ico = image::decodeIco(b);
+    CHECK(ico && ico->width == 2 && ico->height == 2); // the larger one (4 pixels against 3)
+    // Top row: half red, white. Bottom row: blue, green.
+    CHECK(ico && ico->rgba[0] == 255 && ico->rgba[1] == 0 && ico->rgba[3] == 0x80);
+    CHECK(ico && ico->rgba[8] == 0 && ico->rgba[10] == 255);
+    CHECK(!image::decodeIco(std::span<const std::byte>(b).first(4)));
+}
+
 void testNavigation() {
     using namespace jddvd;
     std::vector<std::byte> b;
@@ -3087,6 +3167,8 @@ int main() {
         {"CharacterAi", testCharacterAi},
         {"Navigation", testNavigation},
         {"Lift", testLift},
+        {"Button", testButton},
+        {"Ico", testIco},
         {"Glass", testGlass},
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},

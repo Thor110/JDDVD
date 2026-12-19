@@ -751,7 +751,10 @@ placed, the likely doors and movers), 0x15, 0x17, 0x8004 and 0x8009. Only
 for the shortest props is that the word right after the placement value,
 which is where the decoder used to read it, so most doors and other
 objects were missed. The decoder takes the hash only when the tail's 1 and
-0xFFFFFFFF are in place.
+0xFFFFFFFF are in place. The three words after the hash (0x4513B0 keeps
+them) are 0 for props; an animated object (the ENTI 0x17 buttons) holds
+the name hash (`textHash`) of its multi-part model and of its starting
+clip there, and a word not yet identified (SCRIPTING.md 5b).
 
 **Lifts (type 0x15).** After the id and type word: u32 0 (the lift's own
 word), then the path follower read by 0x450910: u32 version (2), u32 stop

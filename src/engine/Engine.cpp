@@ -1,8 +1,14 @@
 #include "engine/Engine.hpp"
 
 #include "core/Log.hpp"
+#include "core/FileSystem.hpp"
+#include "formats/image/Ico.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <vector>
 #include <format>
 #include <string>
 #include <thread>
@@ -37,10 +43,13 @@ bool Engine::init() {
         return false;
     }
     if (!SDL_CreateWindowAndRenderer("JDDVD - engine skeleton", config_.windowWidth, config_.windowHeight,
-                                     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &window_, &renderer_)) {
+                                     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN, &window_, &renderer_)) {
         log::error("window creation failed: {}", SDL_GetError());
         return false;
     }
+    // Centred from the start, so the window loading shows in is never off
+    // to one side before the profile's video settings apply.
+    SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_SetRenderVSync(renderer_, config_.vsync ? 1 : 0);
     SDL_SetRenderLogicalPresentation(renderer_, static_cast<int>(kLogicalW), static_cast<int>(kLogicalH),
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -62,7 +71,20 @@ bool Engine::init() {
         SDL_SetTextureBlendMode(viewTexture_, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(viewTexture_, SDL_SCALEMODE_NEAREST);
     }
+    setWindowIcon();
+    // Hidden until the profile's video settings are in place (the front
+    // end applies them as it starts): a window shown while loading and
+    // made full screen later could be left off centre if the player clicked
+    // away meanwhile.
     if (!browserRequested_ && !viewImage_ && data_) initFrontEnd();
+    SDL_ShowWindow(window_);
+    if (frontend_ && frontend_->profile().fullscreen) {
+        SDL_SyncWindow(window_);
+        if (!fullscreenInPlace()) {
+            log::info("video: full screen not in place after showing the window: asking again");
+            applyVideo(frontend_->profile());
+        }
+    }
     if (browserRequested_) {
         if (!data_) {
             log::error("--browse needs game data (use --data or --install)");
@@ -153,11 +175,68 @@ void Engine::applyVideo(const frontend::Profile& p) {
         else
             SDL_SetWindowFullscreenMode(window_, nullptr); // no such mode: borderless at the desktop size
         SDL_SetWindowFullscreen(window_, true);
+        // Windows can turn a full-screen request down, or place the window
+        // elsewhere, while it is not in front (the player clicked away
+        // during loading): then once more, out of full screen and back in;
+        // and again whenever the window comes back to the front.
+        SDL_SyncWindow(window_);
+        if (!fullscreenInPlace() && (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) == 0) {
+            SDL_SetWindowFullscreen(window_, false);
+            SDL_SyncWindow(window_);
+            SDL_SetWindowFullscreen(window_, true);
+            SDL_SyncWindow(window_);
+        }
+        int x = 0, y = 0, w = 0, h = 0;
+        SDL_GetWindowPosition(window_, &x, &y);
+        SDL_GetWindowSize(window_, &w, &h);
+        log::info("video: full screen {}x{} asked; window {} at ({}, {}) {}x{}{}", p.screenWidth, p.screenHeight,
+                  (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) ? "full screen" : "a window", x, y, w, h,
+                  fullscreenInPlace() ? "" : " (not covering the display: asked again when it comes to the front)");
     } else {
         SDL_SetWindowFullscreen(window_, false);
         SDL_SetWindowSize(window_, p.screenWidth, p.screenHeight);
         SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     }
+}
+
+bool Engine::fullscreenInPlace() const {
+    if (!(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN)) return false;
+    SDL_Rect bounds{};
+    if (!SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window_), &bounds)) return true; // cannot tell: trust the flag
+    int x = 0, y = 0, w = 0, h = 0;
+    SDL_GetWindowPosition(window_, &x, &y);
+    SDL_GetWindowSize(window_, &w, &h);
+    return x == bounds.x && y == bounds.y && w >= bounds.w && h >= bounds.h;
+}
+
+// The window's icon: the icon file a store install keeps beside the game
+// (GOG: goggame-<id>.ico), read from the player's own files. Ours: the
+// original's own icon sits in its executable, which the engine never reads.
+void Engine::setWindowIcon() {
+    if (!data_) return;
+    std::error_code ec;
+    std::filesystem::path best;
+    for (const auto& entry : std::filesystem::directory_iterator(data_->root, ec)) {
+        if (!entry.is_regular_file(ec) || fs::toLower(entry.path().extension().string()) != ".ico") continue;
+        if (best.empty() || fs::toLower(entry.path().filename().string()).starts_with("goggame")) best = entry.path();
+    }
+    if (best.empty()) {
+        log::info("icon: no .ico beside the game data; default icon");
+        return;
+    }
+    std::ifstream in(best, std::ios::binary);
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto img = image::decodeIco(std::as_bytes(std::span(bytes)));
+    if (!img) {
+        log::info("icon: {} did not decode", best.filename().string());
+        return;
+    }
+    SDL_Surface* s = SDL_CreateSurfaceFrom(static_cast<int>(img->width), static_cast<int>(img->height), SDL_PIXELFORMAT_RGBA32,
+                                           const_cast<std::uint8_t*>(img->rgba.data()), static_cast<int>(img->width * 4));
+    if (!s) return;
+    SDL_SetWindowIcon(window_, s);
+    SDL_DestroySurface(s);
+    log::info("icon: {} ({}x{})", best.filename().string(), img->width, img->height);
 }
 
 SDL_Scancode Engine::scoresKey() const {
@@ -246,6 +325,17 @@ int Engine::run() {
                 else SDL_SetWindowFullscreen(window_, (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) == 0);
                 continue;
             }
+            // Back in front (or restored) while the profile wants full
+            // screen but the window is not: ask again, so a click away
+            // during start-up does not leave a window stuck off centre.
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_RESTORED || e.type == SDL_EVENT_WINDOW_SHOWN) {
+                if (frontend_ && frontend_->profile().fullscreen && !fullscreenInPlace()) {
+                    log::info("video: window back in front but not full screen over the display: asking again");
+                    applyVideo(frontend_->profile());
+                }
+            }
+            if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN) log::info("video: window entered full screen");
+            if (e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) log::info("video: window left full screen");
             if (frontend_) {
                 if (frontend_->wantsInput()) frontend_->handleEvent(e);
                 else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == pauseKey()) frontend_->openPause();

@@ -48,6 +48,12 @@ struct Entity {
     // source path), so the model it shows. 0 when the tail is not there.
     // Check it against the meshes before using it.
     std::uint32_t modelHash = 0;
+    // The model block's next three words (0x4513B0 keeps them with the
+    // hash; props leave them 0). An animated object names its multi-part
+    // model by its name's hash (asura::textHash: SP_00's lift buttons
+    // "door_button") and the clip it starts in ("door_button_off"); the
+    // third word is not identified yet.
+    std::uint32_t modelHier = 0, modelAnim = 0, modelExtra = 0;
     std::string name;                  // the first embedded name, if any (e.g. "Hostage_CasualFemale")
 
     // Movers (type 0x13: doors, lifts), as the original reads them (0x44F790,
@@ -87,6 +93,19 @@ struct Entity {
     float liftSpeed = 1, liftPosition = 0;
     std::uint32_t liftFlags = 0, liftTarget = 0;
     std::array<std::uint32_t, 3> liftSounds{};
+
+    // Buttons (type 0x17, 0xA8 bytes; built by 0x4B8180, class 0x4B7EC0 on
+    // the placed-object base 0x4B79D0; vtable 0x5EF640). Its switch part
+    // (engine class 0x17, 0x452E20; reader 0x4530B0) follows the lift-like
+    // own word and a version word: f32 a timer (100), u32 a sound id (505
+    // in SP_00, inferred: played when pressed), u32 (0), u32 flags (bit 0
+    // enabled, bit 2 toggles between two lists, bit 3 the toggle's state),
+    // then u16 the list it sends when pressed and u16 the list a toggle's
+    // second press sends (0xFFFF none). docs/SCRIPTING.md 5b.
+    bool button = false;
+    float buttonTimer = 0;
+    std::uint32_t buttonSound = 0, buttonFlags = 0;
+    std::uint16_t buttonList = 0xFFFF, buttonListOff = 0xFFFF;
 
     // A placed object's event table: (event, stored-message list) pairs.
     // Read after the 40-byte block that holds the model hash: its last word
@@ -142,6 +161,7 @@ struct Entity {
 inline constexpr std::uint16_t kCutsceneEntity = 3;
 inline constexpr std::uint16_t kMoverEntity = 0x13;
 inline constexpr std::uint16_t kLiftEntity = 0x15;
+inline constexpr std::uint16_t kButtonEntity = 0x17;
 inline constexpr std::uint16_t kGlassEntity = 6;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 
