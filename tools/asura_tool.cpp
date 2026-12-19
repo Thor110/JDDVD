@@ -35,6 +35,7 @@
 #include "formats/asura/Cutscene.hpp"
 #include "formats/asura/Logic.hpp"
 #include "game/Script.hpp"
+#include "game/Lift.hpp"
 #include "formats/asura/Npc.hpp"
 #include "game/CharacterNames.hpp"
 #include "formats/asura/SoundBank.hpp"
@@ -3358,6 +3359,48 @@ void animationTableReport(const stdfs::path& root) {
 // NAV1 as asura::decodeNAV1 reads it: per level the counts, whether the
 // links are symmetric, the link words b and c and the u16 lists; SP_00's
 // nodes in full, with a path across the level.
+// Lifts (ENTI 0x15): the path follower's fields and stops as decoded, and
+// whether the placement sits on the path's point at its position (the
+// engine places the model there and moves it by the difference).
+void liftReport(const stdfs::path& root) {
+    std::size_t total = 0, decoded = 0, onPath = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
+            try {
+                const auto e = asura::decodeENTI(c.payload);
+                if (e.type != asura::kLiftEntity) continue;
+                ++total;
+                std::string line = std::format("  {:<12} id {:6} placement +{} at ({:.2f} {:.2f} {:.2f})", file, e.id, e.placementOffset, e.position[0],
+                                               e.position[1], e.position[2]);
+                if (e.lift) {
+                    ++decoded;
+                    game::LiftPath p;
+                    p.stops = e.liftStops;
+                    p.position = e.liftPosition;
+                    const auto at = p.point();
+                    const float gap = std::hypot(at[0] - e.position[0], at[1] - e.position[1], at[2] - e.position[2]);
+                    onPath += gap < 0.01f ? 1 : 0;
+                    line += std::format(" speed {:g} flags 0x{:X} target {} position {:g} sounds {} {} {} stops", e.liftSpeed, e.liftFlags, e.liftTarget,
+                                        e.liftPosition, e.liftSounds[0], e.liftSounds[1], e.liftSounds[2]);
+                    for (const auto& st : e.liftStops) line += std::format(" ({:.2f} {:.2f} {:.2f})", st[0], st[1], st[2]);
+                    line += std::format(" placement {:.3f} from the path point, events {}", gap, e.events.size());
+                } else {
+                    line += " not decoded; words:";
+                    for (std::size_t k = 8; k + 4 <= c.payload.size() && k < 120; k += 4) {
+                        std::uint32_t v;
+                        std::memcpy(&v, c.payload.data() + k, 4);
+                        line += std::format(" {:08X}", v);
+                    }
+                }
+                print(line + "\n");
+            } catch (const std::exception&) {}
+        }
+    });
+    print(std::format("{} lifts, {} decoded, {} placed on their path point\n", total, decoded, onPath));
+}
+
 void navigationReport(const stdfs::path& root) {
     forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
         const auto file = path.filename().string();
@@ -4533,6 +4576,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
+    guarded("lifts: ENTI 0x15 path followers (stops, speed, flags, sounds)", [&] { liftReport(root); });
     guarded("navigation: NAV1 decoded (nodes, links, SP_00 in full)", [&] { navigationReport(root); });
     guarded("arrest: voice and speech category tables, crime table, Dredd's speech files, gloss lookup pixels", [&] { arrestReport(root); });
     guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });

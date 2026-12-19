@@ -75,6 +75,7 @@ add_library(jddvd_core STATIC
     src/game/Ambience.cpp
     src/game/LevelVisibility.cpp
     src/game/Navigation.cpp
+    src/game/Lift.cpp
     src/game/Particles.cpp
     src/frontend/Profile.cpp
     src/render/Rasterizer.cpp

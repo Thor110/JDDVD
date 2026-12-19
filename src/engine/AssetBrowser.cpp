@@ -539,7 +539,7 @@ void AssetBrowser::updateMusic() {
 // characters, player 1 (1000) and the music player.
 void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t sender) {
     if (moverById_.contains(m.target)) {
-        moverMessage(m.target, m.id, false);
+        moverMessage(m.target, m.id, false, m.payload);
         return;
     }
     if (m.target == 1000) {
@@ -1113,6 +1113,7 @@ void AssetBrowser::updateFlyCamera() {
             prevEye_ = player_.eye();
             player_.step(walkWorld_, walkInput_, kStep);
             pushOutOfMovers(player_.position, player_.params.radius, player_.height());
+            standOnLifts(player_.position, &player_.velocity, &player_.grounded);
             stepGame(kStep);
             updateMovers(kStep);
             ++walkTicks_;

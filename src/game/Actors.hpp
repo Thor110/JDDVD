@@ -60,6 +60,10 @@ struct Actor {
     float timer = 0;                 // seconds in the current state
     float fireCooldown = 0;
     float radius = 0.4f, height = 1.8f;
+    // Stepped off a ledge and not yet on a floor (ours: NPC movement is
+    // not traced), and how fast it falls.
+    bool falling = false;
+    float fallSpeed = 0;
     // The original's NPCs do nothing (no AI, no speech, no moving) until a
     // level script sends them message 3, and stop again on 4 (0x4D0830).
     bool active = false;

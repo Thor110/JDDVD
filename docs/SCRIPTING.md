@@ -3,7 +3,7 @@
 Implemented in `src/game/Script.hpp` (stores, delivery, entities) and
 `src/formats/asura/Logic.hpp` (records). What runs: timers (1), relays (11),
 counters (13), ambient switches (14, matched to PHON emitters by their unique id), trigger volumes (0x14), type 0x1C, music cues (0x18); doors and
-lifts (section 5), character activation and spoken-line orders (section 6).
+lifts (sections 5 and 5a), character activation and spoken-line orders (section 6).
 Not yet: cutscene triggers (3, no cutscene player), effect emitters (10),
 player 1's messages (section 7), the spoken lines' sounds and subtitles. Store ranges come from the executable at 0x5E577C (report 38): store
 0 holds ids 0..29999, store 1 holds 30000..59999.
@@ -438,6 +438,47 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   SP_00, door 100011 closes and locks behind the player, list 18). The test
   sample (count 2, flags 0x12F720) shows the shape.
 * Not yet: portals (a closed door hiding the rooms behind it).
+
+### 5a. Lifts (ENTI 0x15)
+
+Built by the game factory (0x551530 case 0x15 → 0x4B5B70): class 0x4B5920,
+0xB4 bytes, vtable 0x5EF494. Its part at +0x7C is a **path follower**
+(engine class 0x15, constructor 0x450500); messages go to the path first
+(0x4B5B30 → 0x450DF0), then to the object base (0x4B8E10). Implemented in
+`game/LiftPath` (src/game/Lift.cpp) and `AssetBrowser::updateMovers`.
+
+* Record: id, type, the lift's own u32 (0), then the path (reader 0x450910):
+  u32 version (2 in the data). Version 2: u32 stop count, f32 speed, u32
+  flags, u32 target stop, f32 position, f32 previous position, f32 timer,
+  three sound ids, then count × (x, y, z) stops, data space. Version 1 has
+  eight words: count, speed, flags, target, position (also the previous
+  one), three sounds; no timer. The object block and the placement follow.
+  SP_00's lift 100169: two stops, (−5.533, 14.25, −12.12) at the bottom and
+  (−5.533, 9, −12.12) at the top, speed 1, flags 1, target 0, position 1,
+  sounds 506 507 508; placed at stop 1.
+* Position is a stop index, fractional between two stops. The point is the
+  straight line between the two stops around it (0x4506B0).
+* Flags: 1 enabled, 2 moving, 4 back and forth by itself (when it stops, it
+  heads for the other end, 0x4507E0).
+* Messages (0x450DF0): 3 enable, 4 disable, 5 head for the other end (when
+  enabled), **0xD** head for the stop in the payload's u32 (clamped to the
+  last); "moving" is set only when the lift is not already there. 0x15
+  resets it (a virtual call).
+* Motion (0x450BC0, every frame): when enabled and moving, the position
+  moves towards the target at `speed / length of the current segment` stop
+  indices a second (0x450760 keeps 1 / length per segment, 0x450670 scales
+  it by the speed), so `speed` is units a second; arriving clears "moving".
+  The scene node is moved to the path's point. A lift meant to move that has
+  not moved for a second (its node is blocked) sends itself 0xD back
+  towards the stop it came from.
+* SP_00: list 58 (the top button) sends 0xD 1, list 62 (the bottom
+  trigger) 0xD 0, lists 60 and 61 also 0xD.
+* Ours: the model is placed at the path's point and moved with it; it is
+  not in the level collision, so whatever stands on it (the player and
+  characters) is held on its top (a ray down onto the lift's own
+  triangles). The three sounds play as it sets off, once a second while it
+  runs and as it stops (inferred: what plays them is not traced). The lift's
+  walls do not push bodies yet.
 
 ## 6. Characters (ENTI 0x8001), handler 0x4D0830
 

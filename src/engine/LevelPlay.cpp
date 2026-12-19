@@ -122,6 +122,7 @@ void AssetBrowser::spawnProps(bool solid) {
         }
         ++placed;
         const auto first = static_cast<std::uint32_t>(positions_.size());
+        const std::size_t firstTriangle = triangles_.size();
         float lo = 1e30f, hi = -1e30f;
         std::array<float, 3> centre{};
         // Some meshes may be stored where they stand in the level rather than
@@ -224,6 +225,27 @@ void AssetBrowser::spawnProps(bool solid) {
                     for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + d.path[i];
             moverById_[d.id] = movers_.size();
         }
+        if (e.lift) {
+            // The model stands where the path puts it (the placement is
+            // the path's point at its starting position, as in SP_00).
+            d.lift = true;
+            for (const auto& st : e.liftStops) d.liftPath.stops.push_back(world::fromData(st));
+            d.liftPath.speed = e.liftSpeed;
+            d.liftPath.flags = e.liftFlags;
+            d.liftPath.target = e.liftTarget;
+            d.liftPath.position = d.liftPath.previous = e.liftPosition;
+            d.placedAt = d.liftPath.point();
+            d.liftSounds = e.liftSounds;
+            d.floor = std::make_shared<game::CollisionWorld>();
+            for (std::size_t t = firstTriangle; t < triangles_.size(); ++t)
+                d.floor->addTriangle(positions_[triangles_[t][0]], positions_[triangles_[t][1]], positions_[triangles_[t][2]]);
+            d.floor->build(4.0f);
+            const auto at = world::fromData(e.position);
+            log::info("lift {}: {} stops, speed {:.2f}, flags 0x{:X}, at stop {:.2f} heading for {}, placed {:.2f} from its path point", e.id,
+                      d.liftPath.stops.size(), d.liftPath.speed, d.liftPath.flags, d.liftPath.position, d.liftPath.target,
+                      std::hypot(at[0] - d.placedAt[0], at[1] - d.placedAt[1], at[2] - d.placedAt[2]));
+            moverById_[d.id] = movers_.size();
+        }
         movers_.push_back(std::move(d));
     }
     if (solid) propsSolid_ = placed;
@@ -312,10 +334,19 @@ void AssetBrowser::moverEvent(const MoverDraw& d, std::uint16_t event) {
         if (ev == event) script_.sendList(list, d.id);
 }
 
-void AssetBrowser::moverMessage(std::uint32_t id, std::uint16_t type, bool relayed) {
+void AssetBrowser::moverMessage(std::uint32_t id, std::uint16_t type, bool relayed, std::span<const std::byte> payload) {
     const crash::Step step("moverMessage");
     const auto it = moverById_.find(id);
     if (it == moverById_.end()) return;
+    if (auto& l = movers_[it->second]; l.lift) {
+        // Lifts (0x4B5B30): the path takes 3, 4, 5 and 0xD (a u32 stop).
+        std::uint32_t stop = 0;
+        if (payload.size() >= 4) std::memcpy(&stop, payload.data(), 4);
+        const bool took = l.liftPath.message(type, stop);
+        log::info("lift {}: message 0x{:X}{} -> {}heading for stop {}, at {:.2f}", id, type, type == 0xD ? std::format(" (stop {})", stop) : std::string(),
+                  took ? "" : "not taken, ", l.liftPath.target, l.liftPath.position);
+        return;
+    }
     if (!relayed) {
         // The first pass sends a copy to every linked mover and to itself.
         const auto linked = movers_[it->second].linked;
@@ -379,6 +410,33 @@ void AssetBrowser::pushOutOfMovers(std::array<float, 3>& feet, float radius, flo
     }
 }
 
+// Lifts are not in walkWorld_ (it holds the level and the solid props):
+// what stands on one is held on its top as it moves (ours; the original
+// moves the lift's own collision with its scene node).
+bool AssetBrowser::liftFloor(const std::array<float, 3>& feet, float above, float below, float& y) const {
+    bool found = false;
+    for (const auto& d : movers_) {
+        if (!d.lift || !d.floor) continue;
+        const game::Vec3 from{feet[0] - d.shift[0], feet[1] - d.shift[1] + above, feet[2] - d.shift[2]};
+        float hit = 0;
+        game::Vec3 n{};
+        if (!d.floor->raycast(from, {0, -1, 0}, above + below, hit, n) || n[1] <= 0.458f) continue;
+        const float top = from[1] - hit + d.shift[1];
+        if (!found || top > y) y = top;
+        found = true;
+    }
+    return found;
+}
+
+void AssetBrowser::standOnLifts(std::array<float, 3>& feet, std::array<float, 3>* velocity, bool* grounded) const {
+    float y = 0;
+    if (!liftFloor(feet, 0.6f, 0.25f, y)) return;
+    if (velocity && (*velocity)[1] > 0.5f && feet[1] > y) return; // jumping off it
+    feet[1] = y;
+    if (velocity) (*velocity)[1] = 0;
+    if (grounded) *grounded = true;
+}
+
 AssetBrowser::UseHit AssetBrowser::useRay() const {
     constexpr float kReach = 2.0f; // 0x5EFE50
     const auto eye = player_.eye();
@@ -429,6 +487,30 @@ int AssetBrowser::useKind(const UseHit& h) const {
 void AssetBrowser::updateMovers(float dt) {
     const crash::Step step("updateMovers");
     for (auto& d : movers_) {
+        if (d.lift) {
+            // 0x450BC0 once a step; the sounds are ours (inferred: the
+            // three ids play as it sets off, while it runs, as it stops).
+            const auto before = d.shift;
+            const int ev = d.liftPath.step(dt);
+            const auto at = d.liftPath.point();
+            d.shift = {at[0] - d.placedAt[0], at[1] - d.placedAt[1], at[2] - d.placedAt[2]};
+            const std::array<float, 3> centre{d.centre[0] + d.shift[0], d.centre[1] + d.shift[1], d.centre[2] + d.shift[2]};
+            if (ev > 0) {
+                playSoundAt(d.liftSounds[0], centre);
+                log::info("lift {}: sets off for stop {}", d.id, d.liftPath.target);
+            } else if (ev < 0) {
+                playSoundAt(d.liftSounds[2], centre);
+                log::info("lift {}: arrives at stop {}", d.id, d.liftPath.target);
+            }
+            if (d.liftPath.moving()) {
+                d.liftLoop += dt;
+                if (d.liftLoop >= 1.0f) { d.liftLoop = 0; playSoundAt(d.liftSounds[1], centre); }
+            } else d.liftLoop = 0;
+            if (before != d.shift)
+                for (std::size_t k = 0; k < d.base.size(); ++k)
+                    for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + d.shift[i];
+            continue;
+        }
         if (!d.mover || !(d.flags & 4)) continue;
         const bool opening = (d.flags & 2) != 0;
         const float rate = d.time > 1e-4f ? 1.0f / d.time : 1e4f;
@@ -1176,7 +1258,10 @@ void AssetBrowser::stepGame(float dt) {
     const auto stepEv = rules_.step(actors_, gamePlayer_, walkWorld_, player_.position, player_.eye(), dt);
     reportActorEnds();
     for (auto& a : actors_)
-        if (a.alive()) pushOutOfMovers(a.position, a.radius, a.height);
+        if (a.alive()) {
+            pushOutOfMovers(a.position, a.radius, a.height);
+            standOnLifts(a.position, nullptr, nullptr);
+        }
     // Our "Punch!", "Perp down" and "Civilian casualty!" texts are gone:
     // nothing in the original was found to show them.
     (void)stepEv;

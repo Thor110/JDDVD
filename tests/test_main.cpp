@@ -43,6 +43,7 @@
 #include "game/Character.hpp"
 #include "game/Actors.hpp"
 #include "game/Skinning.hpp"
+#include "game/Lift.hpp"
 #include "game/ActorClips.hpp"
 #include "game/Music.hpp"
 #include "game/CharacterNames.hpp"
@@ -2566,6 +2567,59 @@ void testGlossAndJaw() {
     CHECK(turned.pos[3] == game::bindPose(body).pos[3]);
 }
 
+void testLift() {
+    using namespace jddvd;
+    // A synthetic lift record laid out as the path follower's reader takes
+    // it: id, type 0x15, the lift's u32 0, version 2, two stops, speed 1,
+    // enabled, heading for 0, at 1, was at 1, timer 0, three sounds, the
+    // stops, then a placement at stop 1.
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto f = [&](float v) { w(std::bit_cast<std::uint32_t>(v)); };
+    w(4242); w(0x15); w(0); w(2); w(2); f(1); w(1); w(0); f(1); f(1); f(0); w(11); w(12); w(13);
+    f(2); f(10); f(3); f(2); f(6); f(3);
+    w(2); w(0); w(6); f(2); f(6); f(3); f(0); f(0); f(0); f(1); f(100);
+    for (int i = 0; i < 10; ++i) w(0);
+    const auto e = asura::decodeENTI(b);
+    CHECK(e.lift);
+    CHECK(e.liftStops.size() == 2);
+    CHECK(e.liftSpeed == 1.0f && e.liftFlags == 1 && e.liftTarget == 0 && e.liftPosition == 1.0f);
+    CHECK(e.liftSounds[0] == 11 && e.liftSounds[2] == 13);
+    CHECK(e.liftStops[1][1] == 6.0f);
+    CHECK(e.placed && e.placementOffset == 88);
+
+    game::LiftPath p;
+    p.stops = e.liftStops;
+    p.speed = e.liftSpeed;
+    p.flags = e.liftFlags;
+    p.target = e.liftTarget;
+    p.position = p.previous = e.liftPosition;
+    CHECK(!p.moving());
+    CHECK(p.message(0xD, 1));      // already there: stays
+    CHECK(!p.moving());
+    CHECK(p.message(0xD, 7));      // clamped to the last stop
+    CHECK(p.target == 1);
+    CHECK(p.message(0xD, 0));
+    CHECK(p.moving());
+    CHECK(p.step(0.5f) == 1);      // sets off: half a unit of the 4 down
+    CHECK(std::fabs(p.point()[1] - 6.5f) < 1e-4f);
+    int arrived = 0;
+    for (int i = 0; i < 10; ++i) arrived += p.step(0.5f) < 0 ? 1 : 0;
+    CHECK(arrived == 1);
+    CHECK(p.position == 0.0f && p.point()[1] == 10.0f);
+    p.message(4);                  // disabled: sent, but does not move
+    p.message(0xD, 1);
+    p.step(0.5f);
+    CHECK(p.position == 0.0f);
+    p.step(0.6f);                  // a second without moving: sent back
+    CHECK(p.target == 0);
+    p.message(3);
+    p.message(5);                  // to the other end
+    CHECK(p.target == 1 && p.moving());
+}
+
 void testNavigation() {
     using namespace jddvd;
     std::vector<std::byte> b;
@@ -3032,6 +3086,7 @@ int main() {
         {"Objectives", testObjectives},
         {"CharacterAi", testCharacterAi},
         {"Navigation", testNavigation},
+        {"Lift", testLift},
         {"Glass", testGlass},
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},

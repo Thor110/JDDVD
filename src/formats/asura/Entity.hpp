@@ -71,6 +71,23 @@ struct Entity {
     std::array<std::uint32_t, 9> moverSounds{};
     std::vector<std::uint32_t> moverLinked, moverPortals;
 
+    // Lifts (type 0x15; built by 0x4B5B70, class 0x4B5920, 0xB4 bytes).
+    // The lift carries a path follower (0x450500, docs/SCRIPTING.md
+    // "Lifts") whose reader (0x450910) takes, after the id, the type and
+    // the lift's own u32 0: u32 version (2 in the shipped data; 1 has no
+    // separate previous position, timer or third sound), then u32 stop
+    // count, f32 speed (units a second), u32 flags (bit 0 enabled, bit 1
+    // moving, bit 2 goes back and forth by itself), u32 the stop it heads
+    // for, f32 where it is (a stop index, fractional between stops), f32
+    // where it was, f32 a timer and three sound ids, then the stops (data
+    // space). SP_00's lift: two stops, speed 1, enabled, at stop 1 (the
+    // top), sounds 506 507 508.
+    bool lift = false;
+    std::vector<std::array<float, 3>> liftStops;
+    float liftSpeed = 1, liftPosition = 0;
+    std::uint32_t liftFlags = 0, liftTarget = 0;
+    std::array<std::uint32_t, 3> liftSounds{};
+
     // A placed object's event table: (event, stored-message list) pairs.
     // Read after the 40-byte block that holds the model hash: its last word
     // is the count (ours: inferred from the layout, see docs/SCRIPTING.md).
@@ -124,6 +141,7 @@ struct Entity {
 
 inline constexpr std::uint16_t kCutsceneEntity = 3;
 inline constexpr std::uint16_t kMoverEntity = 0x13;
+inline constexpr std::uint16_t kLiftEntity = 0x15;
 inline constexpr std::uint16_t kGlassEntity = 6;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 

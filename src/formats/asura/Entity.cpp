@@ -102,6 +102,32 @@ Entity decodeENTI(std::span<const std::byte> p) {
         }
         e.mover = ok;
     }
+    if (e.type == kLiftEntity && p.size() >= 16 && (u32(p, 12) == 1 || u32(p, 12) == 2)) {
+        // The path follower's block (0x450910); version 1 is 8 words, with
+        // the position doubling as the previous one and no timer.
+        const auto version = u32(p, 12);
+        const std::size_t words = version == 2 ? 10 : 8;
+        std::size_t at = 16;
+        if (at + words * 4 <= p.size()) {
+            const auto count = u32(p, at);
+            e.liftSpeed = f32(p, at + 4);
+            e.liftFlags = u32(p, at + 8);
+            e.liftTarget = u32(p, at + 12);
+            e.liftPosition = f32(p, at + 16);
+            const std::size_t sounds = at + (version == 2 ? 28 : 20);
+            for (std::size_t i = 0; i < 3; ++i) e.liftSounds[i] = u32(p, sounds + i * 4);
+            at += words * 4;
+            bool ok = count >= 1 && count <= 64 && at + count * 12 <= p.size() && std::isfinite(e.liftSpeed) && std::isfinite(e.liftPosition);
+            for (std::uint32_t i = 0; ok && i < count; ++i, at += 12) {
+                std::array<float, 3> s{f32(p, at), f32(p, at + 4), f32(p, at + 8)};
+                for (float v : s) ok &= std::isfinite(v) && std::fabs(v) < 1e5f;
+                e.liftStops.push_back(s);
+            }
+            if (ok && e.liftTarget >= count) e.liftTarget = count - 1;
+            e.lift = ok;
+            if (!ok) e.liftStops.clear();
+        }
+    }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
         e.musicEnabled = (u32(p, 12) & 1) != 0;
         const auto version = u32(p, 16);

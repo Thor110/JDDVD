@@ -77,6 +77,21 @@ constexpr float kFollowDistance = 3.0f;
 void AssetBrowser::stepOrders(float dt) {
     const crash::Step step("stepOrders");
     for (auto& a : actors_) {
+        // A character that stepped off a ledge falls (ours: gravity 10,
+        // the player's, until a floor or a lift's top meets its feet).
+        if (a.falling) {
+            a.fallSpeed += 10.0f * dt;
+            const float drop = a.fallSpeed * dt;
+            float floorY = 0;
+            if (floorUnder(a.position, 0.5f, drop, floorY)) {
+                a.position[1] = floorY;
+                a.falling = false;
+                a.fallSpeed = 0;
+                log::info("character {}: lands at data ({:.2f} {:.2f} {:.2f})", a.entityId, world::fromData(a.position)[0], world::fromData(a.position)[1],
+                          world::fromData(a.position)[2]);
+            } else a.position[1] -= drop;
+            if (a.fallSpeed > 40.0f) { a.falling = false; a.fallSpeed = 0; } // nothing below: stop rather than fall for ever
+        }
         auto* o = game::currentOrder(a);
         if (o && a.alive() && !o->route.empty()) {
             a.sayTime = 0;
@@ -98,12 +113,13 @@ void AssetBrowser::stepOrders(float dt) {
                     bool drop = false;
                     const auto to = followTarget(a, drop);
                     // For the log: where a follower is held up, every 2 s.
-                    o->time = stepTowards(a, to, dt, drop) ? 0.0f : o->time + dt;
+                    const char* why = "";
+                    o->time = stepTowards(a, to, dt, drop, &why) ? 0.0f : o->time + dt;
                     if (o->time >= 2.0f) {
                         o->time = 0;
                         const auto at = world::fromData(a.position), goal = world::fromData(to);
-                        log::info("character {}: following, held up at data ({:.2f} {:.2f} {:.2f}) on its way to ({:.2f} {:.2f} {:.2f}){}", a.entityId, at[0], at[1],
-                                  at[2], goal[0], goal[1], goal[2], drop ? ", a way down" : "");
+                        log::info("character {}: following, held up at data ({:.2f} {:.2f} {:.2f}) on its way to ({:.2f} {:.2f} {:.2f}){} by {}", a.entityId, at[0],
+                                  at[1], at[2], goal[0], goal[1], goal[2], drop ? ", a way down" : "", why);
                     }
                 }
             }
@@ -179,12 +195,7 @@ void AssetBrowser::walkRoute(game::Actor& a, game::Actor::Order& o, float dt) {
         if (t >= 1.0f) ++o.next;
     }
     // Keep the feet on the floor.
-    if (walkWorld_.triangleCount() > 0) {
-        float hit = 0;
-        game::Vec3 n{};
-        const game::Vec3 from{a.position[0], a.position[1] + 0.5f, a.position[2]};
-        if (walkWorld_.raycast(from, {0, -1, 0}, 1.2f, hit, n) && n[1] > 0.45f) a.position[1] = from[1] - hit;
-    }
+    if (float y = 0; floorUnder(a.position, 0.5f, 0.7f, y)) a.position[1] = y;
     if (o.next >= o.route.size()) {
         log::info("character {}: route done", a.entityId);
         a.orders.pop_back();
@@ -213,28 +224,78 @@ game::Vec3 AssetBrowser::followTarget(game::Actor& a, bool& drop) {
     return player_.position;
 }
 
-bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop) {
+// The floor under a body's feet: the level's (walkWorld_) or a lift's top,
+// the higher one, from `above` over the feet to `below` under them.
+bool AssetBrowser::floorUnder(const game::Vec3& feet, float above, float below, float& y) const {
+    bool found = false;
+    if (walkWorld_.triangleCount() > 0) {
+        float hit = 0;
+        game::Vec3 n{};
+        const game::Vec3 from{feet[0], feet[1] + above, feet[2]};
+        if (walkWorld_.raycast(from, {0, -1, 0}, above + below, hit, n) && n[1] > 0.45f) {
+            y = from[1] - hit;
+            found = true;
+        }
+    }
+    float lift = 0;
+    if (liftFloor(feet, above, below, lift) && (!found || lift > y)) {
+        y = lift;
+        found = true;
+    }
+    return found;
+}
+
+// One walking step towards `to` (ours: the original's NPC movement is not
+// in the export). A wall met head on is slid along; a ledge stops the
+// character unless its way leads down (`drop`), when it steps off and falls.
+bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop, const char** why) {
     const float dx = to[0] - a.position[0], dz = to[2] - a.position[2];
     const float d = std::sqrt(dx * dx + dz * dz);
-    if (d < 0.05f) return false;
+    if (d < 0.05f) {
+        if (why) *why = "being there";
+        return false;
+    }
     a.yaw = std::atan2(dx, dz);
     const float stepLen = std::min(d, rules_.tuning.walkSpeed * dt);
-    const game::Vec3 fwd{dx / d, 0, dz / d};
+    game::Vec3 fwd{dx / d, 0, dz / d};
     if (walkWorld_.triangleCount() > 0) {
         float hit = 0;
         game::Vec3 n{};
         const game::Vec3 chest{a.position[0], a.position[1] + 0.8f, a.position[2]};
-        if (walkWorld_.raycast(chest, fwd, a.radius + stepLen, hit, n)) return false; // a wall in the way
-        const game::Vec3 ahead{a.position[0] + fwd[0] * stepLen, a.position[1] + 0.5f, a.position[2] + fwd[2] * stepLen};
-        if (!walkWorld_.raycast(ahead, {0, -1, 0}, 1.2f, hit, n) || n[1] <= 0.45f) {
-            // No floor within a step: a ledge. Only a character whose way
-            // leads down steps off it, onto the floor below (ours).
-            if (!drop || !walkWorld_.raycast(ahead, {0, -1, 0}, 8.0f, hit, n) || n[1] <= 0.45f) return false;
+        if (walkWorld_.raycast(chest, fwd, a.radius + stepLen, hit, n)) {
+            // Along the wall: the way on less its part into the wall.
+            const float nl = std::sqrt(n[0] * n[0] + n[2] * n[2]);
+            if (nl < 1e-4f) {
+                if (why) *why = "a wall";
+                return false;
+            }
+            const float into = (fwd[0] * n[0] + fwd[2] * n[2]) / nl;
+            game::Vec3 along{fwd[0] - n[0] / nl * into, 0, fwd[2] - n[2] / nl * into};
+            const float al = std::sqrt(along[0] * along[0] + along[2] * along[2]);
+            if (al < 0.2f || walkWorld_.raycast(chest, {along[0] / al, 0, along[2] / al}, a.radius + stepLen, hit, n)) {
+                if (why) *why = "a wall";
+                return false;
+            }
+            fwd = {along[0] / al, 0, along[2] / al};
         }
-        a.position[1] = ahead[1] - hit;
     }
-    a.position[0] += fwd[0] * stepLen;
-    a.position[2] += fwd[2] * stepLen;
+    const game::Vec3 ahead{a.position[0] + fwd[0] * stepLen, a.position[1], a.position[2] + fwd[2] * stepLen};
+    if (!a.falling && (walkWorld_.triangleCount() > 0 || !movers_.empty())) {
+        float y = 0;
+        if (floorUnder(ahead, 0.5f, 0.7f, y)) a.position[1] = y;
+        else if (!drop) {
+            if (why) *why = "a ledge";
+            return false;
+        } else {
+            // A ledge where the way leads down: off it (ours).
+            a.falling = true;
+            a.fallSpeed = 0;
+            log::info("character {}: steps off a ledge at data ({:.2f} {:.2f} {:.2f})", a.entityId, world::fromData(a.position)[0],
+                      world::fromData(a.position)[1], world::fromData(a.position)[2]);
+        }
+    }
+    a.position[0] = ahead[0];
+    a.position[2] = ahead[2];
     return true;
 }
 

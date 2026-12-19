@@ -21,6 +21,7 @@
 #include "game/ModelLighting.hpp"
 #include "game/Ambience.hpp"
 #include "game/LevelVisibility.hpp"
+#include "game/Lift.hpp"
 #include "formats/asura/Navigation.hpp"
 #include "game/Particles.hpp"
 #include "formats/asura/SoundBank.hpp"
@@ -51,6 +52,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <span>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -338,8 +340,23 @@ private:
         std::array<std::uint32_t, 9> sounds{};
         std::vector<std::uint32_t> linked;
         std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
+        // Lifts (ENTI 0x15, docs/SCRIPTING.md "Lifts"): the path it runs
+        // on (engine space), where the model was placed on it, how far it
+        // has moved from there, its three sounds and its own triangles
+        // (unmoved) to stand on.
+        bool lift = false;
+        game::LiftPath liftPath;
+        std::array<float, 3> placedAt{}, shift{};
+        std::array<std::uint32_t, 3> liftSounds{};
+        std::shared_ptr<game::CollisionWorld> floor;
+        float liftLoop = 0; // seconds since the running sound last played
     };
     std::unordered_map<std::uint32_t, std::size_t> moverById_;
+    // The floor under `feet` on a lift: true with its height when a lift's
+    // top is within `above` over the feet or `below` under them.
+    bool liftFloor(const std::array<float, 3>& feet, float above, float below, float& y) const;
+    // Stand a body on any lift it is on (the lifts are not in walkWorld_).
+    void standOnLifts(std::array<float, 3>& feet, std::array<float, 3>* velocity, bool* grounded) const;
     // Cutscenes (src/engine/Cutscenes.cpp, docs/SCRIPTING.md "Cutscenes"):
     // the level's CUTS chunks, one player each, the models of their model
     // actors (drawn only while their cutscene plays) and the type 3
@@ -427,7 +444,7 @@ private:
     // MTRL entry through the texture table when it loads).
     std::uint32_t fileMaterialSlot(const asura::ResourceEntry& model, std::uint32_t material);
     std::map<std::pair<std::string, std::uint64_t>, std::uint32_t> fileMaterialSlots_;
-    void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed);
+    void moverMessage(std::uint32_t id, std::uint16_t type, bool relayed, std::span<const std::byte> payload = {});
     void pushOutOfMovers(std::array<float, 3>& feet, float radius, float height) const;
     // The original's use ray (0x4AE100, 0x4AB6F0): 2.0 units from the eye
     // along the view; the first entity it meets.
@@ -454,7 +471,8 @@ private:
     // One step towards `to`; false when a wall or a missing floor stops it.
     // With `drop`, a ledge is no stop: the character steps off onto the
     // floor below (within 8 units).
-    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop = false);
+    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt, bool drop = false, const char** why = nullptr);
+    bool floorUnder(const game::Vec3& feet, float above, float below, float& y) const;
     // A follower's next point towards the player along the NAV1 graph.
     game::Vec3 followTarget(game::Actor& a, bool& drop);
     // Props (type 7) the script destroys (0x8007) or removes (2): the

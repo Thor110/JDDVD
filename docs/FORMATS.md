@@ -752,6 +752,16 @@ for the shortest props is that the word right after the placement value,
 which is where the decoder used to read it, so most doors and other
 objects were missed. The decoder takes the hash only when the tail's 1 and
 0xFFFFFFFF are in place.
+
+**Lifts (type 0x15).** After the id and type word: u32 0 (the lift's own
+word), then the path follower read by 0x450910: u32 version (2), u32 stop
+count, f32 speed (units a second), u32 flags (1 enabled, 2 moving, 4 back
+and forth), u32 target stop, f32 position (a stop index), f32 previous
+position, f32 timer, three u32 sound ids, then count × three f32 stops in
+data space. Version 1 has eight words (no previous position or timer). The
+object block, the placement (at the path's point) and the model tail
+follow. Decoded by `decodeENTI` (`lift`); details in SCRIPTING.md 5a.
+
 **Music cues (type 0x18, 32 bytes).** Built by the executable at
 0x447930. After the id and type word: u32 base version (2), u32 starts
 enabled (1), u32 version (1), u32 track, f32 fade in seconds, u32 loop
