@@ -2,6 +2,7 @@
 // does and where it was found).
 #include "engine/AssetBrowser.hpp"
 #include "core/Log.hpp"
+#include "formats/image/Image.hpp"
 #include "game/CutscenePlayer.hpp"
 #include "game/Weapons.hpp"
 
@@ -33,6 +34,19 @@ void AssetBrowser::loadViewArms() {
         p = {};
         p.name = kArms[i];
         p.mesh = const_cast<ActorMesh*>(modelMesh(p.name, true));
+        // No texture named after the arm or in its file: the one the
+        // executable names, "\hud\arms\arm.tga" (a string in its data with
+        // no reference found in the export: inferred).
+        if (p.mesh && (p.mesh->material >= rasterTextures_.size() || rasterTextures_[p.mesh->material].width == 0))
+            if (auto it = textureByStem_.find("arm"); it != textureByStem_.end())
+                if (auto td = asura::ResourceIndex::readData(*it->second)) {
+                    try {
+                        auto& rt = rasterTextures_[p.mesh->material];
+                        rt = render::makeTexture(image::decodeAuto(*td));
+                        rt.cutout = false;
+                        log::info("view arms: {} uses '{}'", p.name, it->second->name);
+                    } catch (const std::exception&) {}
+                }
     }
     log::info("view arms: right arm {}, left arm {}, HUD clip table {}", viewParts_[0].mesh ? "loaded" : "not found",
               viewParts_[1].mesh ? "loaded" : "not found",

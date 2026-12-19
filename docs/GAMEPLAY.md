@@ -174,11 +174,20 @@ menu's models (game/ModelLighting): the three strongest level lights at
 the character, no ambient, texture x colour x 2. Before this they were
 drawn at full brightness.
 
+The log now names every character a challenge reaches and why each did
+or did not give up (gave up, not in sight, judge or undead), and what
+Action did to a character. Action with nothing under the use ray still
+arrests a character who gave up within reach (ours: the droid's model is
+short enough for the 2 m use ray to pass over it).
+
 Lip movement: no lip-sync code or phoneme data has been found in the
 executable. The data holds separate mouth and jaw clips for cutscenes
 (dredd_jaw, dredd_mouth, icarus_mouth_1, female_mouth), which suggests the
 original animates mouths with ordinary clips; how in-game speech drives
-them is not traced.
+them is not traced. The report now lists each character skeleton's bone
+names (a jaw or mouth bone would show where speech moves the face) and
+the RIFF chunks of the speech files (a lip or cue chunk would hold mouth
+timing).
 
 ## Template names
 

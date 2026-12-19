@@ -425,17 +425,48 @@ void AssetBrowser::updateMovers(float dt) {
     }
 }
 
+// Skinned models and textures by the file that holds them, once.
+void AssetBrowser::indexSkinnedModels() {
+    if (skinnedByContainer_.empty())
+        for (const auto& e : index_.entries()) {
+            if (e.type == 0 && e.id == asura::kMeshIdSkinned) skinnedByContainer_[lowerStem(e.container)].push_back(&e);
+            if (e.isTexture()) texturesByContainer_[lowerStem(e.container)].push_back(&e);
+        }
+}
+
+// The texture of a skinned model: the one named after the model, else one
+// in the same file whose name starts with the model's ("casual_female_new"),
+// else (when firstInFile) the first in that file (ours: the original's lookup is not traced).
+std::uint32_t AssetBrowser::skinnedMaterial(const asura::ResourceEntry& entry, const std::string& key, bool firstInFile) {
+    indexSkinnedModels();
+    const asura::ResourceEntry* tex = nullptr;
+    if (auto it = textureByStem_.find(key); it != textureByStem_.end()) tex = it->second;
+    if (!tex)
+        if (auto it = texturesByContainer_.find(lowerStem(entry.container)); it != texturesByContainer_.end() && !it->second.empty()) {
+            for (const auto* t : it->second)
+                if (lowerName(t->name).starts_with(key)) { tex = t; break; }
+            if (!tex && firstInFile) tex = it->second.front();
+        }
+    const auto made = static_cast<std::uint32_t>(rasterTextures_.size());
+    rasterTextures_.emplace_back();
+    materialTextures_.push_back(nullptr);
+    if (tex)
+        if (auto td = asura::ResourceIndex::readData(*tex)) {
+            try {
+                rasterTextures_.back() = render::makeTexture(image::decodeAuto(*td));
+                rasterTextures_.back().cutout = false;
+            } catch (const std::exception&) {}
+        }
+    return made;
+}
+
 // The skinned mesh of a character model, from PCChars/<model>.asr, turned
 // into engine space with its feet at 0 and its texture as a raster material.
 const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model) {
     const auto key = fs::toLower(model);
     if (auto it = actorMeshes_.find(key); it != actorMeshes_.end()) return it->second ? &*it->second : nullptr;
     auto& slot = actorMeshes_[key];
-    if (skinnedByContainer_.empty())
-        for (const auto& e : index_.entries()) {
-            if (e.type == 0 && e.id == asura::kMeshIdSkinned) skinnedByContainer_[lowerStem(e.container)].push_back(&e);
-            if (e.isTexture()) texturesByContainer_[lowerStem(e.container)].push_back(&e);
-        }
+    indexSkinnedModels();
     const asura::ResourceEntry* entry = nullptr;
     if (auto it = skinnedByContainer_.find(key); it != skinnedByContainer_.end()) {
         for (const auto* e : it->second)
@@ -475,26 +506,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
         m.bind = game::bindPose(*m.skeleton);
         findActorClips(m, entry->container);
     }
-    // Its texture: the one named after the model, else one in the same file
-    // whose name starts with the model's ("casual_female_new"), else the first.
-    const asura::ResourceEntry* tex = nullptr;
-    if (auto it = textureByStem_.find(key); it != textureByStem_.end()) tex = it->second;
-    if (!tex)
-        if (auto it = texturesByContainer_.find(lowerStem(entry->container)); it != texturesByContainer_.end() && !it->second.empty()) {
-            for (const auto* t : it->second)
-                if (lowerName(t->name).starts_with(key)) { tex = t; break; }
-            if (!tex) tex = it->second.front();
-        }
-    m.material = static_cast<std::uint32_t>(rasterTextures_.size());
-    rasterTextures_.emplace_back();
-    materialTextures_.push_back(nullptr);
-    if (tex)
-        if (auto td = asura::ResourceIndex::readData(*tex)) {
-            try {
-                rasterTextures_.back() = render::makeTexture(image::decodeAuto(*td));
-                rasterTextures_.back().cutout = false;
-            } catch (const std::exception&) {}
-        }
+    m.material = skinnedMaterial(*entry, key);
     slot = std::move(m);
     return &*slot;
 }
@@ -938,6 +950,20 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
     game::Events ev;
     if (slot == Bind::Challenge) {
         rules_.challenge(actors_, walkWorld_, player_.eye(), ev); // the original speaks it: no text
+        // Who heard it, and why the others did not (for the log).
+        for (std::size_t i = 0; i < actors_.size(); ++i) {
+            const auto& a = actors_[i];
+            const auto e = a.eye(), p = player_.eye();
+            const float d = std::sqrt((e[0] - p[0]) * (e[0] - p[0]) + (e[1] - p[1]) * (e[1] - p[1]) + (e[2] - p[2]) * (e[2] - p[2]));
+            if (!a.active || !a.alive() || d > rules_.tuning.challengeRange) continue;
+            const bool gaveUp = std::find(ev.surrendered.begin(), ev.surrendered.end(), i) != ev.surrendered.end();
+            log::info("challenge: {} ({}) {:.1f} away: {}", a.entityId, a.templateName, d,
+                      gaveUp ? "gives up"
+                      : a.state == game::Actor::State::Surrender ? "already given up"
+                      : !game::lineOfSight(walkWorld_, a.eye(), player_.eye()) ? "not in sight"
+                      : a.faction == game::Faction::Perp || a.faction == game::Faction::Civilian ? "does not give up"
+                                                                                                 : "not challenged (judge or undead)");
+        }
     } else if (slot == Bind::Action) {
         if (rules_.collect(pickups_, gamePlayer_, player_.position) != game::Rules::Offer::Nothing) {
         } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Mover) {
@@ -950,7 +976,15 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                 moverMessage(d.id, (d.flags & 2) ? 4 : 3, false);
             }
         } else if (hit.kind == UseHit::Kind::Actor) {
-            (void)rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
+            const bool done = rules_.arrest(actors_, gamePlayer_, player_.position, ev); // the original's rap sheet is not drawn yet
+            log::info("action on {} ({}): {}", actors_[hit.index].entityId, actors_[hit.index].templateName,
+                      done ? std::format("arrests {}", actors_[ev.arrested.back()].entityId) : std::string("nothing to arrest (not given up, or out of reach)"));
+        } else {
+            // Nothing in reach: an arrest of whoever gave up nearby still
+            // goes through when they are within reach (ours: covers a use ray
+            // that misses a short model).
+            if (rules_.arrest(actors_, gamePlayer_, player_.position, ev))
+                log::info("action: arrests {} (not under the use ray)", actors_[ev.arrested.back()].entityId);
         }
     } else if (slot == Bind::Reload) {
         const bool was = gamePlayer_.reloadTimer > 0;

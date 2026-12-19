@@ -550,6 +550,7 @@ No direct caller was found. It is drawn while hud+0x164 > 0:
   own state (0 rest, 1 and 2 firing, 3 reload, 4–6, 13). The update `FUN_004e8140` plays rest
   looping, the others once with blends 0.1 (3, 4, 7, 13), 0.2 (9), 0.3 (8) or 0, and goes back to
   rest (blend 0.1) when all three models have finished.
+* The arms are skinned meshes with one strip and no parts; their texture is the one named after the model, else `\\hud\\arms\\arm.tga` (a string in the exe's data, no code reference found: inferred).
 * **Our implementation** (engine/ViewArms.cpp, game/ViewArms): the arms and gun load from
   HudCore.asr and PCChars, play their table clips (rest, melee on a punch, reload, and row 1 for a
   shot: which of 1 and 2 is the plain shot is ours), and are drawn at the offset below with the

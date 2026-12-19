@@ -126,7 +126,6 @@ ActorClips findActorClips(const ClipLibrary& lib, const std::string& file, std::
     out.unarmed.death = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
     out.unarmed.surrender = find({"surrender_fidget", "surrendered", "surrender"}, {"hud", "scared"});
     out.unarmed.arrested = find({"_arrested"}, {"hud"});
-    out.unarmed.talk = find({"_talk", "_chat"}, {"hud"});
     if (out.unarmed.stand >= 0) out.source += out.source.empty() ? "by name" : ", then by name";
     return out;
 }

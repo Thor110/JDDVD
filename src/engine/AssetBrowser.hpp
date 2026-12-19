@@ -367,6 +367,8 @@ private:
     // it in the same file; null when there is none.
     const ActorMesh* multiPartMesh(const std::string& model);
     const ActorMesh* modelMesh(const std::string& model, bool skinned);
+    void indexSkinnedModels();
+    std::uint32_t skinnedMaterial(const asura::ResourceEntry& entry, const std::string& key, bool firstInFile = true);
     const ActorMesh* multiPartActor(const std::string& key, std::optional<ActorMesh>& slot);
     void shadeActor(const game::Actor& a, const ActorDraw& d, const game::Pose* parts);
     static void posePartsInto(const ActorMesh& m, const game::Pose& pose, std::vector<game::Vec3>& out);

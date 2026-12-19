@@ -1085,6 +1085,88 @@ void beamReport(const stdfs::path& root) {
     }
 }
 
+// Speech files' RIFF chunks: does a line carry mouth or lip data next to
+// its samples (a cue, list or unknown chunk) for the original to move
+// mouths with? Lists the chunk tags and sizes of a few scripted lines.
+void speechChunkReport(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::size_t shown = 0;
+    std::map<std::string, std::size_t> tagCount;
+    std::size_t files = 0;
+    for (const auto& e : index.entries()) {
+        if (!e.isSound()) continue;
+        const auto name = fs::toLower(e.name);
+        if (name.find("spch_en") == std::string::npos) continue;
+        auto d = asura::ResourceIndex::readData(e);
+        if (!d || d->size() < 12) continue;
+        const auto* b = reinterpret_cast<const unsigned char*>(d->data());
+        if (std::memcmp(b, "RIFF", 4) != 0) {
+            if (shown < 6) { print(std::format("{}: not RIFF, starts {:02X} {:02X} {:02X} {:02X}, {} bytes\n", e.name, b[0], b[1], b[2], b[3], d->size())); ++shown; }
+            continue;
+        }
+        ++files;
+        std::string line = std::format("{} ({} bytes):", e.name, d->size());
+        std::size_t at = 12;
+        while (at + 8 <= d->size()) {
+            const std::string tag(reinterpret_cast<const char*>(b + at), 4);
+            const std::uint32_t size = b[at + 4] | (b[at + 5] << 8) | (b[at + 6] << 16) | (std::uint32_t{b[at + 7]} << 24);
+            line += std::format(" {}({})", tag, size);
+            ++tagCount[tag];
+            at += 8 + size + (size & 1);
+        }
+        if (at < d->size()) line += std::format(" +{} bytes after the chunks", d->size() - at);
+        if (shown < 12) { print(line + "\n"); ++shown; }
+    }
+    std::string all = std::format("{} speech files; chunk tags:", files);
+    for (const auto& [t, n] : tagCount) all += std::format(" {} x{}", t, n);
+    print(all + "\n");
+}
+
+// The model pixel shader (ps.1.1 in the executable's data) adds a second
+// texture (stage 1) times the base texture's alpha times constant c0 to the
+// lit colour: a gloss term masked by texture alpha. This lists the
+// characters' textures' alpha (a mask would vary) and any texture whose
+// name suggests a gloss, specular or environment map, to find stage 1.
+void glossReport(const stdfs::path& root) {
+    asura::ResourceIndex index;
+    index.build(root);
+    std::size_t shown = 0;
+    for (const auto& e : index.entries()) {
+        if (!e.isTexture()) continue;
+        const auto name = fs::toLower(e.name);
+        const auto file = fs::toLower(e.container.string());
+        const bool character = file.find("pcchars") != std::string::npos || file.find("hudcore") != std::string::npos;
+        bool hint = false;
+        for (const char* w : {"spec", "env", "gloss", "shin", "chrome", "reflect", "light", "highlight", "fresnel", "ramp", "sphere"})
+            hint = hint || name.find(w) != std::string::npos;
+        if (!character && !hint) continue;
+        if (shown >= 120) break;
+        auto d = asura::ResourceIndex::readData(e);
+        if (!d) continue;
+        std::string line = std::format("{} ({}){}", e.name, e.container.filename().string(), hint ? " [name hint]" : "");
+        try {
+            const auto img = image::decodeAuto(*d);
+            std::uint64_t sum = 0;
+            std::size_t below = 0, n = img.rgba.size() / 4;
+            std::uint8_t lo = 255, hi = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto a = img.rgba[i * 4 + 3];
+                sum += a;
+                lo = std::min(lo, a);
+                hi = std::max(hi, a);
+                if (a < 250) ++below;
+            }
+            line += std::format(": {}x{} {}, alpha {}..{} mean {:.0f}, {:.0f}% below 250", img.width, img.height, img.sourceFormat, lo, hi,
+                                n ? static_cast<double>(sum) / static_cast<double>(n) : 0.0, n ? 100.0 * static_cast<double>(below) / static_cast<double>(n) : 0.0);
+        } catch (const std::exception& ex) {
+            line += std::string(": ") + ex.what();
+        }
+        print(line + "\n");
+        ++shown;
+    }
+}
+
 void speechReport(const stdfs::path& root) {
     // Script speech as the engine plays it: each level's tannoys (ENTI
     // 0x8016: speech 22000 + line, "tannoy" string line) and the lines its
@@ -1750,6 +1832,7 @@ void actorAnimationReport(const stdfs::path& root) {
         std::string file, name;
         std::vector<asura::MeshVertex> verts;
         std::vector<asura::Skeleton> skeletons;
+        std::string textures;
     };
     std::vector<Model> models;
     std::vector<std::vector<std::byte>> clipData;
@@ -1759,8 +1842,20 @@ void actorAnimationReport(const stdfs::path& root) {
         const auto stem = fs::toLower(path.stem().string());
         std::vector<asura::Skeleton> skeletons;
         std::vector<std::pair<std::string, std::vector<asura::MeshVertex>>> meshes;
+        std::string fileTextures; // TEXT names and texture resources in the file, in order
         for (const auto& c : a.chunks) {
             const auto tag = c.tagString();
+            if (ext == ".asr" && tag == "TEXT") {
+                try {
+                    const auto names = asura::decodeTEXT(c).names;
+                    fileTextures += std::format(" TEXT[{}]", names.size());
+                    for (std::size_t k = 0; k < names.size() && k < 6; ++k) fileTextures += " " + names[k];
+                } catch (const std::exception&) {}
+            }
+            if (ext == ".asr" && tag == "RSCF") {
+                auto res = asura::parseResource(c);
+                if (res.resource && res.resource->type == 2 && fileTextures.size() < 600) fileTextures += " tex:" + res.resource->name;
+            }
             if (tag == "HCAN") {
                 try {
                     const auto an = asura::decodeHCAN(c.payload);
@@ -1777,7 +1872,7 @@ void actorAnimationReport(const stdfs::path& root) {
                 try { meshes.emplace_back(res.resource->name, asura::decodeMesh(res.resource->unknown, res.resource->data).vertices); } catch (const std::exception&) {}
             }
         }
-        for (auto& [name, verts] : meshes) models.push_back({path.filename().string(), name, std::move(verts), skeletons});
+        for (auto& [name, verts] : meshes) models.push_back({path.filename().string(), name, std::move(verts), skeletons, fileTextures});
     });
     lib.load = [&](std::size_t i) -> std::optional<asura::Animation> {
         try { return asura::decodeHCAN(clipData.at(i)); } catch (const std::exception&) { return std::nullopt; }
@@ -1797,6 +1892,7 @@ void actorAnimationReport(const stdfs::path& root) {
         std::string line = std::format("--- {} \"{}\": {} vertices, bones used up to {} (stored x 3; {} not a multiple of 3); skeletons:", m.file, m.name,
                                        m.verts.size(), maxBone, notWhole);
         for (const auto& sk : m.skeletons) line += std::format(" '{}'({})", sk.name, sk.bones.size());
+        if (!m.textures.empty()) line += "\n    textures in the file:" + m.textures;
         const int k = game::pickSkeleton(m.skeletons, maxBone, modelLower);
         if (k < 0) {
             print(line + "\n    no skeleton with enough bones: drawn rigid\n");
@@ -1805,6 +1901,9 @@ void actorAnimationReport(const stdfs::path& root) {
         const auto& sk = m.skeletons[static_cast<std::size_t>(k)];
         const auto clips = game::findActorClips(lib, stem, sk.bones.size());
         line += std::format("\n    skeleton '{}', clips from {}", sk.name, clips.source.empty() ? "nothing" : clips.source);
+        // Bone names (is there a jaw or mouth bone speech could move?).
+        line += "\n    bones:";
+        for (std::size_t b = 0; b < sk.bones.size(); ++b) line += std::format(" {}:{}", b, sk.bones[b].name.empty() ? "-" : sk.bones[b].name);
         const auto bind = game::bindPose(sk);
         std::vector<game::Vec3> base, rest, moved;
         game::skin(m.verts, bind, bind, rest);
@@ -4195,6 +4294,8 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
 
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
+    guarded("gloss: character textures' alpha, and textures named like gloss or environment maps", [&] { glossReport(root); });
+    guarded("speech files: RIFF chunks (lip or mouth data?)", [&] { speechChunkReport(root); });
     guarded("speech: tannoys (ENTI 0x8016), script lines and HUD text; objectives (objs) and marker points (ENTI 0x800B)", [&] { speechReport(root); });
     guarded("visibility: MLIN lists against the Env objects", [&] { visibilityReport(root); });
     guarded("beams: cutscene events of type 9", [&] { beamReport(root); });

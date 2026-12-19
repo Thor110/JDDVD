@@ -427,7 +427,10 @@ const AssetBrowser::ActorMesh* AssetBrowser::modelMesh(const std::string& model,
     if (!data) return nullptr;
     asura::Mesh mesh;
     try { mesh = asura::decodeMesh(entry->id, *data); } catch (const std::exception&) { return nullptr; }
-    if (mesh.parts.empty() || mesh.vertices.empty()) return nullptr; // nothing to draw (particle_bloke)
+    // Nothing to draw (particle_bloke). A skinned mesh (the first-person
+    // arms) has no parts: one strip with one texture.
+    const bool skinnedMesh = mesh.kind == asura::Mesh::Kind::Skinned;
+    if (mesh.vertices.empty() || (mesh.parts.empty() && !skinnedMesh)) return nullptr;
     ActorMesh m;
     m.multiPart = entry->id == asura::kMeshIdMulti;
     m.verts = mesh.vertices;
@@ -481,6 +484,11 @@ const AssetBrowser::ActorMesh* AssetBrowser::modelMesh(const std::string& model,
             }
         return made;
     };
+    if (skinnedMesh) {
+        m.tris = mesh.triangles();
+        m.material = skinnedMaterial(*entry, key, false);
+        m.triMaterial.assign(m.tris.size(), m.material);
+    }
     for (std::size_t i = 0; i < mesh.parts.size(); ++i) {
         const auto& part = mesh.parts[i];
         for (std::uint32_t k = 0; k < part.vertexCount && part.vertexStart + k < m.partOf.size(); ++k)
@@ -491,7 +499,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::modelMesh(const std::string& model,
             m.triMaterial.push_back(partMaterial);
         }
     }
-    m.material = m.triMaterial.empty() ? 0 : m.triMaterial.front();
+    if (!skinnedMesh) m.material = m.triMaterial.empty() ? 0 : m.triMaterial.front();
     // Its skeleton: the one in the same file named after it, with a bone for
     // every part.
     const auto& skeletons = skeletonsIn(entry->container);
@@ -503,7 +511,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::modelMesh(const std::string& model,
     log::info("  {} model '{}' ({}): {} parts, {} triangles, skeleton {}, materials from {} ({} textures, {} textured)",
               m.multiPart ? "multi-part" : "skinned", entry->name, entry->container.filename().string(), mesh.parts.size(), m.tris.size(),
               m.skeleton ? std::format("'{}' ({} bones)", m.skeleton->name, m.skeleton->bones.size()) : std::string("none"),
-              textures.empty() ? std::string("the level's table") : std::format("the TEXT{} before it", mtrl ? " and MTRL" : ""), textures.size(), textured);
+              skinnedMesh ? std::string("the texture named after it") : textures.empty() ? std::string("the level's table") : std::format("the TEXT{} before it", mtrl ? " and MTRL" : ""), textures.size(), textured);
     slot = std::move(m);
     return &*slot;
 }
