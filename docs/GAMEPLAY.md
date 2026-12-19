@@ -160,3 +160,33 @@ Challenging (ours, until the original's rules are traced): perps and
 civilians other than hostages answer it; unarmed ones always give up.
 SP_00's arrest training needs the droid, a civilian by its template, to
 give up and be arrested.
+
+Once challenged a character plays its surrender loop ("_surrender_fidget",
+the droid's "_Surrendered"); once arrested it stays where it is and plays
+"_arrested" (else the surrender loop). Earlier rounds hid arrested
+characters after a second and squashed ones with no surrender clip, which
+made the droid shrink and vanish. While a character says a line it plays
+its "_talk" clip (the droid's "_Chat"); which clip the original plays for
+speech is not traced (ours).
+
+Characters in levels are lit as the original's model shader lights the
+menu's models (game/ModelLighting): the three strongest level lights at
+the character, no ambient, texture x colour x 2. Before this they were
+drawn at full brightness.
+
+Lip movement: no lip-sync code or phoneme data has been found in the
+executable. The data holds separate mouth and jaw clips for cutscenes
+(dredd_jaw, dredd_mouth, icarus_mouth_1, female_mouth), which suggests the
+original animates mouths with ordinary clips; how in-game speech drives
+them is not traced.
+
+## Template names
+
+A template name is `<character>_<weapon>_<behaviour>`, or with two parts
+`<character>_<behaviour>`: every two-part name in NPCTemps.asr names a
+behaviour (ServingBot_Hangout, UndeadA_Loiter, Judge_Fear), never a
+weapon. Reading the second part as a weapon made SP_00's serving droid
+armed, and so a perp that attacked the player. The Dark Judges
+(Judge_Fear, Judge_Mortis, Judge_Fire, Judge_Death) count as undead.
+Factions read from names stay ours until the template's own fields are
+traced (docs/REMAINING.md).

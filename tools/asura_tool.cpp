@@ -1833,6 +1833,8 @@ void actorAnimationReport(const stdfs::path& root) {
         describe("walk", clips.unarmed.walk);
         describe("death", clips.unarmed.death);
         describe("surrender", clips.unarmed.surrender);
+        describe("arrested", clips.unarmed.arrested);
+        describe("talk", clips.unarmed.talk);
         describe("armed stand", clips.armed.stand);
         describe("armed walk", clips.armed.walk);
         for (std::size_t i = 0; i < clips.misses.size() && i < 6; ++i) line += "\n      missed " + clips.misses[i];
@@ -3863,9 +3865,12 @@ void placedMeshTextureReport(const stdfs::path& root) {
                 asura::Entity e;
                 try { e = asura::decodeENTI(c.payload); } catch (const std::exception&) { continue; }
                 if (!e.placed || e.modelHash == 0 || e.type == 0x8001) continue;
-                if (e.type == 7 && ++props > 6) continue;
-                if (!done.insert(e.modelHash).second) continue;
-                std::string line = std::format("  {} type 0x{:X} id {} mesh 0x{:08X}:", level, e.type, e.id, e.modelHash);
+                const bool sp00 = fs::toLower(level) == "sp_00.pc";
+                if (!sp00 && e.type == 7 && ++props > 6) continue;
+                const bool first = done.insert(e.modelHash).second;
+                if (!first && !sp00) continue;
+                std::string line = std::format("  {} type 0x{:X} id {} mesh 0x{:08X} at ({:.2f} {:.2f} {:.2f}):", level, e.type, e.id, e.modelHash,
+                                               e.position[0], e.position[1], e.position[2]);
                 const auto it = byHash.find(e.modelHash);
                 if (it == byHash.end()) { print(line + " no mesh\n"); continue; }
                 const asura::ResourceEntry* m = it->second.front();
@@ -3878,8 +3883,23 @@ void placedMeshTextureReport(const stdfs::path& root) {
                     const auto tris = mesh.triangles();
                     std::size_t bad = 0;
                     for (const auto& t : tris) bad += (t[0] >= mesh.vertices.size() || t[1] >= mesh.vertices.size() || t[2] >= mesh.vertices.size()) ? 1 : 0;
-                    line += std::format(" {} verts {} tris ({} out of range)", mesh.vertices.size(), tris.size(), bad);
+                    line += std::format(" {} verts {} tris ({} out of range) flags 0x{:X}", mesh.vertices.size(), tris.size(), bad, mesh.flags);
+                    // Bounds and the game view's guess (LevelPlay.cpp spawnProps):
+                    // a mesh whose middle lies near its placement is taken
+                    // as stored in level space.
+                    std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+                    for (const auto& v : mesh.vertices)
+                        for (int i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], v.pos[i]); hi[i] = std::max(hi[i], v.pos[i]); }
+                    float mid2 = 0, gap2 = 0;
+                    for (int i = 0; i < 3; ++i) {
+                        const float mid = (lo[i] + hi[i]) * 0.5f;
+                        mid2 += mid * mid;
+                        gap2 += (mid - e.position[i]) * (mid - e.position[i]);
+                    }
+                    line += std::format(" bounds ({:.2f} {:.2f} {:.2f})..({:.2f} {:.2f} {:.2f}) -> {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2],
+                                        mid2 > 4.0f && gap2 < mid2 * 0.25f ? "level space" : "about its placement");
                 } catch (const std::exception& ex) { line += std::format(" DECODE FAILED {}", ex.what()); }
+                if (!first) { print(line + "\n"); continue; }
                 const asura::ResourceEntry* text = nullptr;
                 for (const auto* t : index.chunksIn(m->container, "TEXT"))
                     if (t->dataOffset < m->dataOffset && (!text || t->dataOffset > text->dataOffset)) text = t;

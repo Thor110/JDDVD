@@ -2589,6 +2589,11 @@ void testActors() {
     const auto n = game::splitTemplateName("HoloHoodF_Pistol_Loiter");
     CHECK(n.character == "HoloHoodF" && n.weapon == "Pistol" && n.behaviour == "Loiter");
     CHECK(game::splitTemplateName("MenialBot").weapon.empty());
+    // Two parts: character and behaviour, no weapon (the serving droid is
+    // no perp).
+    CHECK(game::splitTemplateName("ServingBot_Hangout").behaviour == "Hangout" && game::splitTemplateName("ServingBot_Hangout").weapon.empty());
+    CHECK(!game::armedTemplate("ServingBot_Hangout") && game::factionOf("ServingBot_Hangout") == Faction::Civilian);
+    CHECK(game::factionOf("UndeadA_Loiter") == Faction::Undead && game::factionOf("Judge_Mortis") == Faction::Undead);
     CHECK(game::factionOf("HoloHoodF_Pistol_Loiter") == Faction::Perp);
     CHECK(game::factionOf("JudgeM_LawGiver_MilLoiter") == Faction::Judge);
     CHECK(game::factionOf("Hostage_CasualFemale") == Faction::Civilian);

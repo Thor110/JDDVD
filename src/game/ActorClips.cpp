@@ -91,7 +91,16 @@ ActorClips findActorClips(const ClipLibrary& lib, const std::string& file, std::
         set.walk = clipFor(rowEnding("_walk"));
         set.death = clipFor(rowEnding("_death"));
         if (set.death < 0) set.death = clipFor(rowEnding("_crumple"));
+        if (set.death < 0) set.death = clipFor(rowEnding("_die")); // Serving_Bot_Die
+        // The loop a perp holds once given up: "_surrender_fidget" for
+        // people, "_surrendered" for the serving droid (its "_surrender"
+        // is the move into it).
         set.surrender = clipFor(rowEnding("_surrender_fidget"));
+        if (set.surrender < 0) set.surrender = clipFor(rowEnding("_surrendered"));
+        if (set.surrender < 0) set.surrender = clipFor(rowEnding("_surrender"));
+        set.arrested = clipFor(rowEnding("_arrested"));
+        set.talk = clipFor(rowEnding("_talk"));
+        if (set.talk < 0) set.talk = clipFor(rowEnding("_chat")); // Serving_Bot_Chat
         if (out.source.empty()) out.source = slave ? std::format("{} (slave of {})", slave->set, slave->parent) : master->set;
     };
     resolve("HANDS EMPTY", out.unarmed);
@@ -115,7 +124,9 @@ ActorClips findActorClips(const ClipLibrary& lib, const std::string& file, std::
     out.unarmed.stand = find({"_stand", "idle", "fidget"}, {"hud", "crouch"});
     out.unarmed.walk = find({"_walk", "run"}, {"hud", "crouch", "back"});
     out.unarmed.death = find({"_death", "crumple", "die"}, {"hud", "arrested", "retch"});
-    out.unarmed.surrender = find({"surrender_fidget", "surrender"}, {"hud", "scared"});
+    out.unarmed.surrender = find({"surrender_fidget", "surrendered", "surrender"}, {"hud", "scared"});
+    out.unarmed.arrested = find({"_arrested"}, {"hud"});
+    out.unarmed.talk = find({"_talk", "_chat"}, {"hud"});
     if (out.unarmed.stand >= 0) out.source += out.source.empty() ? "by name" : ", then by name";
     return out;
 }

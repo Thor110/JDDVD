@@ -65,8 +65,15 @@ TemplateName splitTemplateName(std::string_view name) {
     if (a == std::string_view::npos) return out;
     const auto rest = name.substr(a + 1);
     const auto b = rest.find('_');
+    // Two parts name the character and its behaviour, never a weapon
+    // (ServingBot_Hangout, UndeadA_Loiter, Skeleton_LieInWait, the Dark
+    // Judges' Judge_Fear: every two-part name in NPCTemps.asr).
+    if (b == std::string_view::npos) {
+        out.behaviour = std::string(rest);
+        return out;
+    }
     out.weapon = std::string(rest.substr(0, b));
-    if (b != std::string_view::npos) out.behaviour = std::string(rest.substr(b + 1));
+    out.behaviour = std::string(rest.substr(b + 1));
     return out;
 }
 
@@ -81,6 +88,8 @@ Faction factionOf(std::string_view templateName) {
     if (contains(c, "Vampire") || contains(c, "Undead") || contains(c, "Zombie") || contains(c, "Skeleton") || contains(c, "Zombee") ||
         contains(c, "Death") || contains(c, "Necrus"))
         return Faction::Undead;
+    // The Dark Judges (Judge_Fear, Judge_Mortis, ...).
+    if (c == "Judge" && (t.behaviour == "Fear" || t.behaviour == "Mortis" || t.behaviour == "Fire" || t.behaviour == "Death")) return Faction::Undead;
     if (c == "Hostage" || contains(t.behaviour, "Hostage") || contains(t.behaviour, "RabbitHole")) return Faction::Civilian;
     if (contains(c, "Judge") || c == "Cadet") return Faction::Judge;
     if (contains(c, "Hood") || contains(c, "Punk") || contains(c, "Suit") || contains(c, "Cyber") || contains(c, "Inmate") ||

@@ -11,6 +11,7 @@
 #include "formats/asura/Chunks.hpp"
 #include "game/ActorClips.hpp"
 #include "game/CharacterNames.hpp"
+#include "game/ModelLighting.hpp"
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
@@ -117,7 +118,12 @@ void AssetBrowser::spawnProps(bool solid) {
         if (!e.placed || e.modelHash == 0 || e.type == kCharacterEntity) continue;
         if ((e.type == kPropEntity) != solid) continue;
         const PropMesh* m = propMesh(e.modelHash);
-        if (!m) { propsMissing_ += solid ? 1 : 0; continue; }
+        if (!m) {
+            propsMissing_ += solid ? 1 : 0;
+            const auto d = world::fromData(e.position);
+            log::info("placed object {} (type 0x{:X}) at data ({:.2f} {:.2f} {:.2f}): no mesh with hash 0x{:08X}", e.id, e.type, d[0], d[1], d[2], e.modelHash);
+            continue;
+        }
         ++placed;
         const auto first = static_cast<std::uint32_t>(positions_.size());
         float lo = 1e30f, hi = -1e30f;
@@ -198,6 +204,7 @@ void AssetBrowser::spawnProps(bool solid) {
         propInfo_ = std::format("objects: {} props (type 7, solid){}, {} other placed objects with a model ({} movers){}", propsSolid_,
                                 propsMissing_ ? std::format(", {} props without a mesh", propsMissing_) : std::string(), movers_.size(), moverById_.size(),
                                 worldSpaceMeshes_ ? std::format(", {} meshes in level space", worldSpaceMeshes_) : std::string());
+    if (!solid) log::info("{}", propInfo_);
 }
 
 // Glass panes (ENTI type 6, formats/asura/Entity.hpp): a quad from the
@@ -621,6 +628,33 @@ void AssetBrowser::posePartsInto(const ActorMesh& m, const game::Pose& pose, std
     }
 }
 
+// A character lit as the original lights models (game/ModelLighting): the
+// level's model lights strongest at its position, summed over its normals
+// with no ambient term; the pixel stage doubles texture x colour (lighting
+// mode 2). Skinned models keep their bind-pose normals turned to the
+// character's yaw (ours, as for cutscene models); multi-part ones turn each
+// part's normals by its bone.
+void AssetBrowser::shadeActor(const game::Actor& a, const ActorDraw& d, const game::Pose* parts) {
+    const auto& m = *d.mesh;
+    if (modelLights_.empty() || vertexColours_.size() < d.firstVertex + m.verts.size()) return;
+    const auto lights = game::lightsAt(modelLights_, world::fromData(a.position), 3);
+    const float c = std::cos(a.yaw), s = std::sin(a.yaw);
+    for (std::size_t k = 0; k < m.verts.size(); ++k) {
+        auto n = m.verts[k].normal;
+        if (parts) {
+            const auto b = k < m.partOf.size() ? m.partOf[k] : 0u;
+            if (b < parts->rot.size()) n = game::quatRotate(parts->rot[b], n);
+        }
+        const auto e = world::fromData(n);
+        const game::Vec3 turned{e[0] * c + e[2] * s, e[1], -e[0] * s + e[2] * c};
+        auto nd = world::fromData(turned);
+        const float len = std::sqrt(nd[0] * nd[0] + nd[1] * nd[1] + nd[2] * nd[2]);
+        if (len > 1e-6f) for (auto& v : nd) v /= len;
+        const auto col = game::shade(lights, nd);
+        vertexColours_[d.firstVertex + k] = SDL_FColor{col[0], col[1], col[2], 1};
+    }
+}
+
 // The clips a character plays: game/ActorClips, shared with the report.
 void AssetBrowser::findActorClips(ActorMesh& m, const std::filesystem::path& container) {
     ensureClipLibrary();
@@ -662,7 +696,7 @@ void AssetBrowser::ensureClipLibrary() {
 // Writes each actor's vertices: its model turned to its yaw and posed by
 // its clip (skinned, game/Skinning) when it has a skeleton and is near;
 // otherwise rigid, tipped over when dead. Crouched when it has given up,
-// gone once arrested.
+// staying where they are once arrested.
 void AssetBrowser::updateActorGeometry() {
     const Uint64 now = SDL_GetTicks();
     const float dt = actorAnimTicks_ ? std::min(0.1f, static_cast<float>(now - actorAnimTicks_) / 1000.0f) : 0.0f;
@@ -685,7 +719,11 @@ void AssetBrowser::updateActorGeometry() {
         int want = set.stand;
         if (a.state == game::Actor::State::Dead) want = set.death;
         else if (a.state == game::Actor::State::Surrender && set.surrender >= 0) want = set.surrender;
+        else if (a.state == game::Actor::State::Arrested && (set.arrested >= 0 || set.surrender >= 0)) want = set.arrested >= 0 ? set.arrested : set.surrender;
         else if (d.speed > 0.3f && set.walk >= 0) want = set.walk;
+        // While it says a line: its talk clip (ours: the original's choice
+        // of clip for a speaking character is not traced).
+        else if (a.sayTime > 0 && set.talk >= 0) want = set.talk;
         if (want != d.clip) { d.clip = want; d.animTime = 0; }
         d.animTime += dt;
         const float dx = a.position[0] - camPos_[0], dz = a.position[2] - camPos_[2];
@@ -696,36 +734,35 @@ void AssetBrowser::updateActorGeometry() {
             for (std::size_t k = 0; k < m.local.size(); ++k) positions_[d.firstVertex + k] = a.position;
             continue;
         }
-        if (m.skeleton && d.clip >= 0 && near && a.state != game::Actor::State::Arrested) {
+        if (m.skeleton && d.clip >= 0 && near) {
             const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
             const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
             if (m.multiPart) posePartsInto(m, pose, skinned);
             else game::skin(m.verts, m.bind, pose, skinned);
             // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
             const float c = std::cos(a.yaw), s = std::sin(a.yaw);
-            const float squash = a.state == game::Actor::State::Surrender && set.surrender < 0 ? 0.72f : 1.0f;
+            // Ours, only for a model without the clip: a perp who gave up
+            // or was arrested crouches.
+            const bool given = a.state == game::Actor::State::Surrender || a.state == game::Actor::State::Arrested;
+            const float squash = given && d.clip == set.stand ? 0.72f : 1.0f;
             for (std::size_t k = 0; k < skinned.size(); ++k) {
                 const auto l = world::fromData(skinned[k]);
                 const float y = (l[1] - m.feet) * squash;
                 positions_[d.firstVertex + k] = {a.position[0] + l[0] * c + l[2] * s, a.position[1] + y, a.position[2] - l[0] * s + l[2] * c};
             }
+            shadeActor(a, d, m.multiPart ? &pose : nullptr);
             ++skinnedActors_;
             continue;
         }
         // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
         const float c = std::cos(a.yaw), s = std::sin(a.yaw);
         float pitch = 0, squash = 1;
-        bool hidden = false;
         if (a.state == game::Actor::State::Dead) pitch = std::min(1.0f, a.timer / 0.6f) * std::numbers::pi_v<float> * 0.5f;
         if (a.state == game::Actor::State::Surrender) squash = 0.72f;
-        if (a.state == game::Actor::State::Arrested) {
-            hidden = a.timer > 1.0f;
-            squash = 0.72f;
-        }
+        if (a.state == game::Actor::State::Arrested) squash = 0.72f; // arrested characters stay where they are
         const float cp = std::cos(pitch), sp = std::sin(pitch);
         for (std::size_t k = 0; k < d.mesh->local.size(); ++k) {
             auto& out = positions_[d.firstVertex + k];
-            if (hidden) { out = a.position; continue; }
             const auto& l = d.mesh->local[k];
             const float y = l[1] * squash;
             const float y2 = y * cp + l[2] * sp, z2 = l[2] * cp - y * sp; // fall backwards (-z)

@@ -80,5 +80,7 @@ Status: **done**, **partial** (works, not yet matched to the original),
 | Item | Status | Now | Needed |
 |---|---|---|---|
 | Software rasteriser | done | Depth buffer, clipping | GPU renderer for speed |
-| Lighting | partial | LITE decoded; cutscene models (the menu's props and judges) lit as the original's model shader: three strongest lights, no ambient (docs/FORMATS.md "Level lights") | The same for characters and props in levels; spot/box lights (flags bit 5); dynamic lights from effects |
+| Lighting | partial | LITE decoded; cutscene models (the menu's props and judges) lit as the original's model shader: three strongest lights, no ambient (docs/FORMATS.md "Level lights") | Characters in levels now lit the same way (shadeActor); props in levels; spot/box lights (flags bit 5); dynamic lights from effects |
 | Decals, muzzle flash, blood | missing | | |
+| Lip movement | missing | Talk clips play while a line plays (ours) | No lip-sync code found in the exe; mouth/jaw clips exist for cutscenes (dredd_mouth, icarus_mouth_1); trace how speech drives them |
+| Props with an empty texture list | missing | Drawn untextured grey (e.g. SP_00's computer 100150 at the Tek Judge's desk, mesh 0xEC69CD73) | Most SP_00 props have "TEXT of 0 names"; how the original finds their textures is unknown |

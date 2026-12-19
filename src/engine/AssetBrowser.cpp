@@ -1596,7 +1596,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     };
 
     // Environment effect points (X, esfx type 6): small dots in the effect's colour.
-    if (mode_ == Mode::Levels && showEffects_ && !effectPoints_.empty()) {
+    if (mode_ == Mode::Levels && !gameView_ && showEffects_ && !effectPoints_.empty()) {
         const auto& c = effectColour_;
         SDL_SetRenderDrawColor(renderer_, static_cast<Uint8>(std::clamp(c[0], 0.2f, 1.0f) * 255), static_cast<Uint8>(std::clamp(c[1], 0.2f, 1.0f) * 255),
                                static_cast<Uint8>(std::clamp(c[2], 0.2f, 1.0f) * 255), 255);
@@ -1609,7 +1609,8 @@ void AssetBrowser::renderModel(float w, float h, float top) {
     }
 
     // Sound emitters (H): a yellow square at each, brighter when audible.
-    if (mode_ == Mode::Levels && ambience_) {
+    // Browser only: the game view draws no markers.
+    if (mode_ == Mode::Levels && !gameView_ && ambience_) {
         for (std::size_t i = 0; i < emitters_.size(); ++i) {
             SDL_FPoint q;
             if (!toScreen(emitters_[i].position, q)) continue;
@@ -1637,7 +1638,7 @@ void AssetBrowser::renderModel(float w, float h, float top) {
 
     // Entities (N): a cyan square with a line one unit long the way it faces,
     // and its type when few are shown.
-    if (mode_ == Mode::Levels && entityFilter_ != -2) {
+    if (mode_ == Mode::Levels && !gameView_ && entityFilter_ != -2) {
         std::size_t shown = 0;
         for (const auto& e : entities_) shown += entityShown(e) ? 1 : 0;
         for (const auto& e : entities_) {
@@ -1708,8 +1709,6 @@ void AssetBrowser::renderRaster(const std::vector<std::array<float, 3>>& view, f
     // whole (their triangles are contiguous, in actor order).
     std::size_t nextActor = 0;
     auto actorHidden = [&](std::size_t i) {
-        const auto& a = actors_[i];
-        if (a.state == game::Actor::State::Arrested && a.timer > 1.0f) return true;
         const auto& v = view[actorDraws_[i].firstVertex];
         return v[2] < -3.0f || v[0] * v[0] + v[2] * v[2] > 90.0f * 90.0f;
     };

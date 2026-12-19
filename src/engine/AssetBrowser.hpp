@@ -368,6 +368,7 @@ private:
     const ActorMesh* multiPartMesh(const std::string& model);
     const ActorMesh* modelMesh(const std::string& model, bool skinned);
     const ActorMesh* multiPartActor(const std::string& key, std::optional<ActorMesh>& slot);
+    void shadeActor(const game::Actor& a, const ActorDraw& d, const game::Pose* parts);
     static void posePartsInto(const ActorMesh& m, const game::Pose& pose, std::vector<game::Vec3>& out);
     // The first-person arms and gun (engine/ViewArms.cpp, game/ViewArms).
     struct ViewPart {
