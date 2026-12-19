@@ -682,7 +682,11 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
 void AssetBrowser::spawnActors() {
     actors_.clear();
     actorDraws_.clear();
-    actorMeshes_.clear(); // their materials belong to the previous level
+    // actorMeshes_ is not cleared here: loadLevel clears it before anything
+    // is placed, and the placed animated objects (buttons, pickups) made by
+    // spawnProps just before this point hold pointers into it. Clearing it
+    // here left them posing from freed models, writing over the vertices of
+    // the doors placed after them (the user's invisible SP_00 doors).
     resetViewArms();
     actorDropped_.clear();
     gamePlayer_ = startingPlayer();
