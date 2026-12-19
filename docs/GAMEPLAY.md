@@ -147,3 +147,16 @@ start their music through message 0x35, but where that message comes from
 is not found yet, so story and arcade levels are silent for now. (Battle
 levels pick from a table by level number; Battle is not built yet.) In the asset browser, J in
 the Levels tab steps through the 42 tracks.
+
+## Characters with a multi-part model
+
+Most PCChars files hold one skinned mesh; Serving_Bot.asr (SP_00's serving
+droid, 100164) holds a multi-part model instead, whose parts each follow
+one bone of its 38-bone skeleton. The game view poses such a character
+part by part, as the original draws multi-part models (0x4726D0), and
+plays its clips (Serving_Bot_Stand, _Walk, ...) as for any other.
+
+Challenging (ours, until the original's rules are traced): perps and
+civilians other than hostages answer it; unarmed ones always give up.
+SP_00's arrest training needs the droid, a civilian by its template, to
+give up and be arrested.

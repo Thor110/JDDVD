@@ -200,6 +200,76 @@ void AssetBrowser::spawnProps(bool solid) {
                                 worldSpaceMeshes_ ? std::format(", {} meshes in level space", worldSpaceMeshes_) : std::string());
 }
 
+// Glass panes (ENTI type 6, formats/asura/Entity.hpp): a quad from the
+// corner along the matrix's first two columns, textured with the named
+// texture tinted and faded by the pane's colour (SP_00: 0x80AFAFFF), drawn
+// blended after the opaque triangles and solid to walk against. Ours: the
+// pane's draw and its breaking are not traced; it does not break yet.
+void AssetBrowser::spawnGlass() {
+    std::size_t panes = 0, untextured = 0;
+    std::unordered_map<std::string, std::uint32_t> slots; // texture|colour -> raster slot
+    for (const auto& e : entities_) {
+        if (!e.glass) continue;
+        const auto key = std::format("{}|{:08X}", fs::toLower(e.glassTexture), e.glassColour);
+        std::uint32_t slot = 0;
+        if (auto it = slots.find(key); it != slots.end()) slot = it->second;
+        else {
+            slot = static_cast<std::uint32_t>(rasterTextures_.size());
+            rasterTextures_.emplace_back();
+            materialTextures_.push_back(nullptr);
+            slots[key] = slot;
+            render::Texture t;
+            bool loaded = false;
+            if (const auto* te = index_.find(e.glassTexture))
+                if (auto td = asura::ResourceIndex::readData(*te)) {
+                    try { t = render::makeTexture(image::decodeAuto(*td)); loaded = true; } catch (const std::exception&) {}
+                }
+            if (!loaded) {
+                ++untextured;
+                t.width = t.height = 1;
+                t.pixels = {0xFFFFFFFFu};
+                t.levels = {{1, 1, 0}};
+            }
+            // Texel times the colour, channel by channel (0xAARRGGBB both).
+            const std::uint32_t c = e.glassColour;
+            for (auto& px : t.pixels) {
+                std::uint32_t out = 0;
+                for (int sh = 0; sh < 32; sh += 8) {
+                    const std::uint32_t a = (px >> sh) & 0xFF, b = (c >> sh) & 0xFF;
+                    out |= ((a * b + 127) / 255) << sh;
+                }
+                px = out;
+            }
+            t.cutout = false;
+            t.alphaBlend = true;
+            rasterTextures_[slot] = std::move(t);
+        }
+        const auto first = static_cast<std::uint32_t>(positions_.size());
+        const auto& c = e.glassCorner;
+        const float w = e.glassWidth, h = e.glassHeight;
+        const std::array<std::array<float, 3>, 4> corners{{
+            c,
+            {c[0] + w * e.glassAlong[0], c[1] + w * e.glassAlong[1], c[2] + w * e.glassAlong[2]},
+            {c[0] + w * e.glassAlong[0] + h * e.glassUp[0], c[1] + w * e.glassAlong[1] + h * e.glassUp[1], c[2] + w * e.glassAlong[2] + h * e.glassUp[2]},
+            {c[0] + h * e.glassUp[0], c[1] + h * e.glassUp[1], c[2] + h * e.glassUp[2]},
+        }};
+        const float u0 = e.glassUv[0], u1 = e.glassUv[1], v0 = e.glassUv[2], v1 = e.glassUv[3];
+        const std::array<std::array<float, 2>, 4> uv{{{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}}};
+        for (std::size_t k = 0; k < 4; ++k) {
+            positions_.push_back(world::fromData(corners[k]));
+            uvs_.push_back(uv[k]);
+            if (!vertexColours_.empty()) vertexColours_.push_back(SDL_FColor{1, 1, 1, 1});
+        }
+        // Both faces: a pane is seen from either side.
+        for (const auto& t : {std::array<std::uint32_t, 3>{0, 1, 2}, {0, 2, 3}, {0, 2, 1}, {0, 3, 2}}) {
+            triangles_.push_back({first + t[0], first + t[1], first + t[2]});
+            triangleMaterials_.push_back(slot);
+        }
+        ++panes;
+    }
+    if (panes) log::info("glass: {} panes ({} textures{})", panes, slots.size(), untextured ? std::format(", {} not found", untextured) : std::string());
+}
+
 // Movers as the original runs them (0x44FF70 messages, 0x44FB20 motion,
 // docs/SCRIPTING.md "Movers"): no opening on approach and no closing by
 // itself; level scripts, triggers and linked movers send the messages.
@@ -369,7 +439,7 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
         const auto* e = index_.find(model);
         if (e && e->type == 0 && e->id == asura::kMeshIdSkinned) entry = e;
     }
-    if (!entry) return nullptr;
+    if (!entry) return multiPartActor(key, slot);
     auto data = asura::ResourceIndex::readData(*entry);
     if (!data) return nullptr;
     ActorMesh m;
@@ -450,7 +520,11 @@ void AssetBrowser::spawnActors() {
         if (!t) { ++noTemplate; continue; }
         const std::string model(game::characterName(t->character));
         const ActorMesh* mesh = model.empty() ? nullptr : actorMesh(model);
-        if (!mesh) { ++noModel; continue; }
+        if (!mesh) {
+            ++noModel;
+            log::info("character {} ({}): no model '{}' found, not placed", e.id, e.name, model);
+            continue;
+        }
         game::Actor a;
         a.entityId = e.id;
         a.templateName = e.name;
@@ -479,6 +553,7 @@ void AssetBrowser::spawnActors() {
             triangles_.push_back({tri[0] + d.firstVertex, tri[1] + d.firstVertex, tri[2] + d.firstVertex});
             triangleMaterials_.push_back(mesh->material);
         }
+        for (std::size_t k = 0; k < mesh->triMaterial.size() && k < d.triangleCount; ++k) triangleMaterials_[d.firstTriangle + k] = mesh->triMaterial[k];
         actors_.push_back(std::move(a));
         actorDraws_.push_back(d);
     }
@@ -495,6 +570,55 @@ void AssetBrowser::spawnActors() {
                              npcTemplates_.empty() ? ", no NPC templates (Misc/NPCTemps.asr)" : "",
                              noTemplate ? std::format(", {} without a template", noTemplate) : "",
                              noModel ? std::format(", {} without a model", noModel) : "");
+    log::info("{}", actorInfo_);
+}
+
+// A character whose PCChars file holds no skinned mesh but a multi-part
+// one (the serving droid, Serving_Bot.asr: its clips have 38 tracks, one
+// per part): the multi-part model named after the file, else the first in
+// it, posed part by part at its skeleton's bones as the original draws
+// multi-part models (0x4726D0).
+const AssetBrowser::ActorMesh* AssetBrowser::multiPartActor(const std::string& key, std::optional<ActorMesh>& slot) {
+    const asura::ResourceEntry* entry = nullptr;
+    for (const auto& e : index_.entries()) {
+        if (e.type != 0 || e.id != asura::kMeshIdMulti || lowerStem(e.container) != key) continue;
+        if (!entry || lowerName(e.name) == key) entry = &e;
+        if (lowerName(e.name) == key) break;
+    }
+    if (!entry) return nullptr;
+    const auto* base = modelMesh(entry->name, false);
+    if (!base || !base->skeleton) return nullptr;
+    ActorMesh m = *base;
+    std::vector<game::Vec3> posed;
+    posePartsInto(m, m.bind, posed);
+    float lo = 1e30f, hi = -1e30f;
+    m.local.clear();
+    for (const auto& p : posed) {
+        m.local.push_back(world::fromData(p));
+        lo = std::min(lo, m.local.back()[1]);
+        hi = std::max(hi, m.local.back()[1]);
+    }
+    for (auto& p : m.local) p[1] -= lo;
+    m.height = std::max(0.5f, hi - lo);
+    m.feet = lo;
+    findActorClips(m, entry->container);
+    log::info("character model '{}': multi-part '{}' ({}), {} parts posed by '{}', clips from {}", key, entry->name, entry->container.filename().string(),
+              m.skeleton->bones.size(), m.skeleton->name, m.clipSource.empty() ? std::string("names") : m.clipSource);
+    slot = std::move(m);
+    return &*slot;
+}
+
+void AssetBrowser::posePartsInto(const ActorMesh& m, const game::Pose& pose, std::vector<game::Vec3>& out) {
+    out.resize(m.verts.size());
+    for (std::size_t k = 0; k < m.verts.size(); ++k) {
+        const auto b = k < m.partOf.size() ? m.partOf[k] : 0u;
+        if (b < pose.pos.size() && b < pose.rot.size()) {
+            const auto r = game::quatRotate(pose.rot[b], m.verts[k].pos);
+            out[k] = {pose.pos[b][0] + r[0], pose.pos[b][1] + r[1], pose.pos[b][2] + r[2]};
+        } else {
+            out[k] = m.verts[k].pos;
+        }
+    }
 }
 
 // The clips a character plays: game/ActorClips, shared with the report.
@@ -566,10 +690,17 @@ void AssetBrowser::updateActorGeometry() {
         d.animTime += dt;
         const float dx = a.position[0] - camPos_[0], dz = a.position[2] - camPos_[2];
         const bool near = dx * dx + dz * dz < 40.0f * 40.0f;
+        // Not active: not shown (inferred: SP_00 swaps its two Tek Judges,
+        // who stand in one place, with messages 3 and 4).
+        if (!a.active && a.state != game::Actor::State::Dead) {
+            for (std::size_t k = 0; k < m.local.size(); ++k) positions_[d.firstVertex + k] = a.position;
+            continue;
+        }
         if (m.skeleton && d.clip >= 0 && near && a.state != game::Actor::State::Arrested) {
             const auto& clip = m.clips[static_cast<std::size_t>(d.clip)];
             const auto pose = game::animationPose(*m.skeleton, clip, d.animTime, a.state != game::Actor::State::Dead);
-            game::skin(m.verts, m.bind, pose, skinned);
+            if (m.multiPart) posePartsInto(m, pose, skinned);
+            else game::skin(m.verts, m.bind, pose, skinned);
             // The model faces +z; turn it to face (sin yaw, 0, cos yaw).
             const float c = std::cos(a.yaw), s = std::sin(a.yaw);
             const float squash = a.state == game::Actor::State::Surrender && set.surrender < 0 ? 0.72f : 1.0f;

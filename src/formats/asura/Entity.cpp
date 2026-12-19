@@ -47,6 +47,22 @@ Entity decodeENTI(std::span<const std::byte> p) {
         e.placementValue = f32(p, at + 32);
         break;
     }
+    if (e.type == kGlassEntity && p.size() >= 116 && u32(p, 12) == 4) {
+        e.glassWidth = f32(p, 16);
+        e.glassHeight = f32(p, 20);
+        for (std::size_t i = 0; i < 3; ++i) {
+            e.glassAlong[i] = f32(p, 24 + i * 12);     // column 0
+            e.glassUp[i] = f32(p, 24 + i * 12 + 4);    // column 1
+            e.glassCorner[i] = f32(p, 60 + i * 4);
+        }
+        e.glassColour = u32(p, 72);
+        for (std::size_t i = 0; i < 8; ++i) e.glassUv[i] = f32(p, 76 + i * 4);
+        for (std::size_t at = 112; at < p.size() && p[at] != std::byte{0}; ++at) e.glassTexture.push_back(static_cast<char>(p[at]));
+        bool ok = std::isfinite(e.glassWidth) && std::isfinite(e.glassHeight) && e.glassWidth > 0 && e.glassHeight > 0 && e.glassWidth < 1000 && e.glassHeight < 1000;
+        for (std::size_t i = 0; i < 3; ++i) ok &= std::isfinite(e.glassCorner[i]) && std::fabs(e.glassAlong[i]) <= 1.01f && std::fabs(e.glassUp[i]) <= 1.01f;
+        for (float v : e.glassUv) ok &= std::isfinite(v);
+        e.glass = ok && !e.glassTexture.empty();
+    }
     if (e.type == kMoverEntity && p.size() >= 52 && u32(p, 8) == 1) {
         const auto version = u32(p, 16);
         for (std::size_t i = 0; i < 3; ++i) {

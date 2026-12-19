@@ -2130,16 +2130,27 @@ void testCharacterAi() {
     for (int i = 0; i < 19; ++i) w(0); // the placement
     auto ai = asura::decodeCharacterAi(b);
     CHECK(ai && ai->version == 11 && ai->offset == 19 * 4 && ai->words.size() == 1 && ai->words[0] == 77);
+    CHECK(ai && ai->startFlags == 5); // bit 2: starts active
     CHECK(ai && ai->points.size() == 1 && ai->points[0][2] == 3.0f && ai->orderCount == 2 && ai->ordersComplete);
     CHECK(ai && ai->orders.size() == 2 && ai->orders[0].line == 180 && ai->orders[0].a == 150.0f && asura::topOrder(*ai)->line == 181 && ai->orders[1].c == 0.5f);
-    // A third order of a type whose layout is not known stops the reading.
-    const std::uint32_t three = 3;
-    std::memcpy(b.data() + (19 + 2 + 59) * 4, &three, 4);
+    // Then an order with no data (3) and a route (11) with two points.
+    const std::uint32_t four = 4;
+    std::memcpy(b.data() + (19 + 2 + 59) * 4, &four, 4);
     b.resize(b.size() - 19 * 4);
-    w(4); w(1); w(2); w(3);
+    w(3);
+    w(11); w(0); f(0.5f); w(2); w(3); w(0); f(0.25f); f(1); f(0); f(2); f(3); f(0); f(4);
     for (int i = 0; i < 19; ++i) w(0);
     ai = asura::decodeCharacterAi(b);
-    CHECK(ai && ai->orders.size() == 2 && !ai->ordersComplete && ai->stoppedAt == 4);
+    CHECK(ai && ai->orders.size() == 4 && ai->ordersComplete && ai->orders[2].type == 3 && ai->orders[2].words.empty());
+    CHECK(ai && asura::topOrder(*ai)->route.size() == 2 && asura::topOrder(*ai)->route[1][2] == 4.0f);
+    // A say order of a version whose branch is not traced stops the reading.
+    const std::uint32_t five = 5;
+    std::memcpy(b.data() + (19 + 2 + 59) * 4, &five, 4);
+    b.resize(b.size() - 19 * 4);
+    w(5); w(7);
+    for (int i = 0; i < 19; ++i) w(0);
+    ai = asura::decodeCharacterAi(b);
+    CHECK(ai && ai->orders.size() == 4 && !ai->ordersComplete && ai->stoppedAt == 5);
     // Nothing that looks like an AI block.
     std::vector<std::byte> junk(200, std::byte{0});
     CHECK(!asura::decodeCharacterAi(junk));
@@ -2154,6 +2165,40 @@ void testCharacterAi() {
     say.line = 180;
     game::pushOrder(a, say);
     CHECK(game::currentOrder(a)->line == 180 && game::dropOrder(a) && game::currentOrder(a)->type == 3);
+}
+
+void testGlass() {
+    using namespace jddvd;
+    std::vector<std::byte> b;
+    auto w = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::byte>(v >> (8 * i)));
+    };
+    auto f = [&](float v) { w(std::bit_cast<std::uint32_t>(v)); };
+    // A synthetic pane 2 wide and 3 high, turned a quarter about y, then
+    // its texture's path and the usual placement at its middle.
+    w(500); w(6); w(0); w(4); f(2); f(3);
+    f(0); f(0); f(1);
+    f(0); f(1); f(0);
+    f(-1); f(0); f(0);
+    f(10); f(0); f(20);
+    w(0x80AFAFFF);
+    for (float v : {0.f, 1.f, 0.f, 1.f, 0.f, 0.f, 1.f, 1.f}) f(v);
+    w(1);
+    for (char c : std::string("\\environments\\test\\pane.tga")) b.push_back(static_cast<std::byte>(c));
+    while (b.size() % 4) b.push_back(std::byte{0});
+    b.push_back(std::byte{0}); b.push_back(std::byte{0}); b.push_back(std::byte{0}); b.push_back(std::byte{0});
+    w(1); w(0); w(0);
+    w(2); w(1242912); w(6); f(10); f(1.5f); f(21); f(0); f(0.7071f); f(0); f(0.7071f); f(100);
+    for (int i = 0; i < 10; ++i) w(0);
+    const auto e = asura::decodeENTI(b);
+    CHECK(e.type == asura::kGlassEntity && e.glass && e.glassWidth == 2.0f && e.glassHeight == 3.0f);
+    CHECK(e.glassAlong[2] == -1.0f && e.glassUp[1] == 1.0f && e.glassCorner[2] == 20.0f && e.glassColour == 0x80AFAFFFu);
+    CHECK(e.glassTexture == "\\environments\\test\\pane.tga" && e.glassUv[1] == 1.0f);
+    // Its middle: the corner plus half of each side.
+    CHECK(e.glassCorner[0] + 1.0f * e.glassAlong[0] == 10.0f && e.glassCorner[2] + 1.0f * e.glassAlong[2] == 19.0f);
+    // Junk sizes are refused.
+    std::memcpy(b.data() + 16, "\xff\xff\xff\xff", 4);
+    CHECK(!asura::decodeENTI(b).glass);
 }
 
 void testObjectives() {
@@ -2561,6 +2606,7 @@ void testActors() {
     world.addTriangle({-50, 0, 10}, {50, 5, 10}, {-50, 5, 10});
     world.build(4.0f);
     std::vector<game::Actor> actors(2);
+    actors[0].active = true; // shown and taking part (message 3, or the start flags)
     actors[0].templateName = "HoodM_Pistol_Loiter";
     actors[0].faction = Faction::Perp;
     actors[0].armed = true;
@@ -2581,6 +2627,7 @@ void testActors() {
 
     // Not yet activated (message 3), nobody does anything.
     game::Rules rules;
+    actors[0].active = actors[1].active = false;
     {
         game::Player idle;
         for (int i = 0; i < 60; ++i) (void)rules.step(actors, idle, world, feet, eye, 1.0f / 60);
@@ -2647,6 +2694,7 @@ void testActors() {
     CHECK(drops.size() == 1 && drops[0].weapon == game::Weapon::PerpPistol && drops[0].ammo == rules.tuning.dropAmmo);
     // A punch reaches someone at arm's length.
     std::vector<game::Actor> close(1);
+    close[0].active = true;
     close[0].faction = Faction::Perp;
     close[0].position = {0, 0, 1};
     game::Player fists;
@@ -2662,6 +2710,7 @@ void testActors() {
     // Challenge: an unarmed perp in range always gives up and can be arrested
     // up close.
     std::vector<game::Actor> crowd(1);
+    crowd[0].active = true;
     crowd[0].faction = Faction::Perp;
     crowd[0].armed = false;
     crowd[0].position = {0, 0, 2};
@@ -2725,6 +2774,7 @@ int main() {
         {"ViewArms", testViewArms},
         {"Objectives", testObjectives},
         {"CharacterAi", testCharacterAi},
+        {"Glass", testGlass},
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},
         {"Entity", testEntity},

@@ -7,8 +7,11 @@
 // when another lies under it. We run say orders only: the line plays with
 // its subtitle once the order is on top, the NPC faces the player, and the
 // order ends when the line has finished and c more seconds have passed
-// (inferred: the order's update is not in the export). Other order types
-// stay on the stack doing nothing (ours) until their layouts are traced.
+// (inferred: the order's update is not in the export). Route orders (11,
+// 28) walk their points in turn and end at the last one (the walking speed
+// is ours, and the NPC does not wait for the player: the route update is
+// not traced). Other orders keep the NPC where it is until a message drops
+// them (ours: their updates are not traced).
 //
 // Props (ENTI type 7, docs/SCRIPTING.md 7b): their message handler 0x4B8E10
 // kills on 0x8007 while their health is above 0 (the death itself is a
@@ -20,6 +23,7 @@
 
 #include "core/Log.hpp"
 #include "formats/asura/Tannoy.hpp"
+#include "game/WorldSpace.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,9 +39,15 @@ void AssetBrowser::startingOrders(game::Actor& a) {
         return;
     }
     const auto& ai = it->second;
+    a.active = (ai.startFlags & 4) != 0;
     std::string types;
-    for (const auto& o : ai.orders) types += o.type == asura::kSayOrder ? std::format(" say({})", o.line) : std::format(" {}", o.type);
-    log::info("character {} ({}): AI v{} at byte {}, {} orders{}{}", a.entityId, a.templateName, ai.version, ai.offset, ai.orderCount,
+    for (const auto& o : ai.orders) {
+        if (o.type == asura::kSayOrder) types += std::format(" say({})", o.line);
+        else if (!o.route.empty()) types += std::format(" route{}({} points)", o.type, o.route.size());
+        else types += std::format(" {}", o.type);
+    }
+    log::info("character {} ({}): flags {} ({}), AI v{} at byte {}, {} orders{}{}", a.entityId, a.templateName, ai.startFlags,
+              a.active ? "active" : "inactive, hidden", ai.version, ai.offset, ai.orderCount,
               ai.orders.empty() ? std::string() : ", bottom to top:" + types,
               ai.ordersComplete ? std::string() : std::format(" (stopped at order type {}: its layout is not traced yet)", ai.stoppedAt));
     // Only a stack read whole is used: otherwise its top is unknown.
@@ -45,6 +55,8 @@ void AssetBrowser::startingOrders(game::Actor& a) {
     for (const auto& o : ai.orders) {
         game::Actor::Order g;
         g.type = o.type;
+        if (o.type == asura::kRouteOrder || o.type == asura::kRouteOrderB)
+            for (const auto& p : o.route) g.route.push_back(world::fromData(p));
         if (o.type == asura::kSayOrder) {
             g.line = o.line;
             g.a = o.a;
@@ -58,11 +70,31 @@ void AssetBrowser::startingOrders(game::Actor& a) {
 void AssetBrowser::stepOrders(float dt) {
     for (auto& a : actors_) {
         auto* o = game::currentOrder(a);
+        if (o && a.alive() && !o->route.empty()) {
+            a.sayTime = 0;
+            walkRoute(a, *o, dt);
+            continue;
+        }
         if (!o || o->type != asura::kSayOrder || !a.alive()) {
             a.sayTime = 0;
             continue;
         }
         if (!o->started) {
+            // Order 5's update measures the distance to its target and
+            // compares it with a (+0x48), taking one action when farther and
+            // another when nearer (0x36 and 8, not traced further). Ours:
+            // farther than a, the NPC walks up to the player first (SP_00's
+            // first judge has a = 3.5 and comes round the corner to Dredd),
+            // giving up after kApproachLimit seconds.
+            constexpr float kApproachLimit = 8.0f;
+            const float dx = player_.position[0] - a.position[0], dz = player_.position[2] - a.position[2];
+            if (a.active && !a.hostile() && o->a > 0 && dx * dx + dz * dz > o->a * o->a && o->time < kApproachLimit) {
+                if (o->time == 0) log::info("character {}: comes to the player to say line {} (within {:.1f})", a.entityId, o->line, o->a);
+                o->time += dt;
+                a.sayTime = 0;
+                stepTowards(a, player_.position, dt);
+                continue;
+            }
             o->started = true;
             o->time = 0;
             o->voice = playSpeech(asura::kScriptedSpeechBase + o->line, nullptr, 0, 0);
@@ -80,6 +112,59 @@ void AssetBrowser::stepOrders(float dt) {
             a.sayTime = 0;
         }
     }
+}
+
+void AssetBrowser::walkRoute(game::Actor& a, game::Actor::Order& o, float dt) {
+    if (!o.started) {
+        o.started = true;
+        log::info("character {}: walks a route of {} points", a.entityId, o.route.size());
+    }
+    float step = rules_.tuning.walkSpeed * dt;
+    while (o.next < o.route.size() && step > 0) {
+        const auto& to = o.route[o.next];
+        const float dx = to[0] - a.position[0], dz = to[2] - a.position[2];
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d < 0.05f) { ++o.next; continue; }
+        a.yaw = std::atan2(dx, dz); // face the way it walks (the camera's yaw convention)
+        const float t = std::min(1.0f, step / d);
+        a.position[0] += dx * t;
+        a.position[2] += dz * t;
+        a.position[1] += (to[1] - a.position[1]) * t;
+        step -= d * t;
+        if (t >= 1.0f) ++o.next;
+    }
+    // Keep the feet on the floor.
+    if (walkWorld_.triangleCount() > 0) {
+        float hit = 0;
+        game::Vec3 n{};
+        const game::Vec3 from{a.position[0], a.position[1] + 0.5f, a.position[2]};
+        if (walkWorld_.raycast(from, {0, -1, 0}, 1.2f, hit, n) && n[1] > 0.45f) a.position[1] = from[1] - hit;
+    }
+    if (o.next >= o.route.size()) {
+        log::info("character {}: route done", a.entityId);
+        a.orders.pop_back();
+    }
+}
+
+bool AssetBrowser::stepTowards(game::Actor& a, const game::Vec3& to, float dt) {
+    const float dx = to[0] - a.position[0], dz = to[2] - a.position[2];
+    const float d = std::sqrt(dx * dx + dz * dz);
+    if (d < 0.05f) return false;
+    a.yaw = std::atan2(dx, dz);
+    const float stepLen = std::min(d, rules_.tuning.walkSpeed * dt);
+    const game::Vec3 fwd{dx / d, 0, dz / d};
+    if (walkWorld_.triangleCount() > 0) {
+        float hit = 0;
+        game::Vec3 n{};
+        const game::Vec3 chest{a.position[0], a.position[1] + 0.8f, a.position[2]};
+        if (walkWorld_.raycast(chest, fwd, a.radius + stepLen, hit, n)) return false; // a wall in the way
+        const game::Vec3 ahead{a.position[0] + fwd[0] * stepLen, a.position[1] + 0.5f, a.position[2] + fwd[2] * stepLen};
+        if (!walkWorld_.raycast(ahead, {0, -1, 0}, 1.2f, hit, n) || n[1] <= 0.45f) return false; // no floor
+        a.position[1] = ahead[1] - hit;
+    }
+    a.position[0] += fwd[0] * stepLen;
+    a.position[2] += fwd[2] * stepLen;
+    return true;
 }
 
 void AssetBrowser::rebuildCollision() {

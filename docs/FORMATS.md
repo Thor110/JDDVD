@@ -800,7 +800,30 @@ fields, a list of words, a list of points, the starting orders ({u32 type,
 data}, the last one read on top) and more lists; the record ends in the
 usual 76-byte placement. The header comment in CharacterAi.hpp and
 docs/SCRIPTING.md section 6a give the details and what is still unknown
-(the layouts of most order types).
+(each order type's data, from its reader; most carry none, and orders 11
+and 28 hold routes of level points).
+
+### Glass panes (ENTI type 6) — `src/formats/asura/Entity.cpp`
+
+345 records in 16 files (SP_00 has the training course's panes, named
+`\environments\training\traingingglass.tga`). The reader is a virtual
+call not in the export; the layout below is read from the data and
+checked on two samples (SP_00 100204, ar_02 100019):
+
+| Offset | Field |
+|---|---|
+| 0 | id, type word (6 in the low half) |
+| 8 | u32 0, u32 4 |
+| 16 | f32 width, f32 height |
+| 24 | 3x3 matrix, row by row: column 0 runs along the width, column 1 along the height |
+| 60 | f32 corner[3] (data space) |
+| 72 | u32 colour, 0xAARRGGBB (SP_00: 0x80AFAFFF) |
+| 76 | f32[8], 0 1 0 1 0 0 1 1 in every sample (ours: u range, v range) |
+| 108 | u32 1, then the texture path, zero-ended and padded |
+| end | u32 1, 0, 0, the 76-byte placement (its position is the pane's middle: corner + width/2 column 0 + height/2 column 1) |
+
+The engine draws each pane as a two-sided quad with the texture tinted by
+the colour and blended by its alpha, and adds it to the collision.
 
 ### Start points (STPS v3) — `src/formats/asura/Entity.cpp`
 

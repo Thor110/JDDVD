@@ -69,6 +69,8 @@ struct Actor {
         bool started = false;
         int voice = -1;                  // the line's voice while it plays (engine)
         float time = 0;                  // seconds since it started
+        std::vector<Vec3> route;         // route orders (11, 28): points to walk, engine space
+        std::size_t next = 0;            // the route point being walked to
     };
     std::vector<Order> orders;
 

@@ -367,6 +367,8 @@ private:
     // it in the same file; null when there is none.
     const ActorMesh* multiPartMesh(const std::string& model);
     const ActorMesh* modelMesh(const std::string& model, bool skinned);
+    const ActorMesh* multiPartActor(const std::string& key, std::optional<ActorMesh>& slot);
+    static void posePartsInto(const ActorMesh& m, const game::Pose& pose, std::vector<game::Vec3>& out);
     // The first-person arms and gun (engine/ViewArms.cpp, game/ViewArms).
     struct ViewPart {
         ActorMesh* mesh = nullptr;
@@ -415,6 +417,8 @@ private:
     std::unordered_map<std::uint32_t, asura::CharacterAi> characterAi_;
     void startingOrders(game::Actor& a);
     void stepOrders(float dt);
+    void walkRoute(game::Actor& a, game::Actor::Order& o, float dt);
+    bool stepTowards(game::Actor& a, const game::Vec3& to, float dt);
     // Props (type 7) the script destroys (0x8007) or removes (2): the
     // vertices each one added to the level, to take it out of the view and
     // the collision (engine/NpcOrders.cpp, docs/SCRIPTING.md 7b).
@@ -475,6 +479,7 @@ private:
     void playSoundAt(std::uint32_t id, const std::array<float, 3>& at);
     [[nodiscard]] float sfxVolume() const; // placed meshes whose vertices were already in level space
     void spawnProps(bool solid);
+    void spawnGlass();
     const PropMesh* propMesh(std::uint32_t hash);
     void updateMovers(float dt);
     std::unordered_map<std::uint32_t, const asura::ResourceEntry*> rigidByHash_;

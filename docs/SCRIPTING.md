@@ -482,14 +482,60 @@ Implemented in `AssetBrowser::moverMessage` / `updateMovers`.
   record, read by 0x549380 (formats/asura/CharacterAi.hpp has the layout):
   version 11 or 12, a gate word, 62 words of fields, then lists whose
   counts are among those fields, then the orders, each {u32 type, data}.
-  They are pushed as read, so the last one is on top. Only order 5's layout
-  is known (and 0x17's, from its writer 0x5353E0), so the engine uses a
-  starting stack only when every order in it was read; otherwise it logs
-  where reading stopped. The report's speech section dumps every SP_00 and
-  SP_01 character's block and the words after the orders.
+  They are pushed as read, so the last one is on top.
+* Order data, from each class's reader (slot 3; code in the report's order
+  table). Most readers are a bare `ret 4`, so those orders carry no data:
+  0, 2, 3, 4, 6, 7, 8, 9, 12, 13, 15 to 22, 24 to 27, 29, 32, 34 to 39.
+  The rest: 1 six words; 5 version 3 {flags, target, a, b, c, line} or
+  version 2 (five words, a fixed at 4); 10 version 0 + ten words; 11
+  version 0 + {w0, count, w2, w3, w4} + count points; 14 one word; 0x17
+  version 1 + 13 words or version 0 + 9; 28 version 0 + {count, three
+  words} + count points; 30 version 1 + 31 words; 31 version + one word
+  when 0; 33 version 1 + two words or version 0 + one. The points of 11 and
+  28 are level positions (SP_00's first judge stands at data (2.35 -0.01
+  2.02) and her three points lie around her at the same height): a route.
+* SP_00's starting stacks (bottom first, from report cdb46658):
+  * 100184 (the judge by the helmet): 3, say 179, 178, 176, 175, 174, 173,
+    3. 0x8009 pushes "Morning Dredd" (180) on top of the 3; list 68 (after
+    the helmet) drops the 3 and he talks the player through 173..179.
+  * 100183 (the first judge): 15, route 11 (three points), say 162, say
+    161, 15. List 47 (the doorway) drops the top 15: she says 161 ("Morning
+    Dredd, glad you could make it...") and 162 ("Let's head over to the
+    Lecture Hall"), then walks the route round the corner.
+  * 100118 (the arrest training judge): 3, say 185..181, 3; list 44 drops
+    the top 3.
+  So orders 3 and 15 hold the NPC until 0x8005 drops them (inferred from
+  how the script uses them; their updates are not traced).
+* Ours: say orders as above; route orders walk their points in turn at the
+  rules' walking speed and end at the last point; other orders keep the
+  NPC where it is. What w0, w2..w4 of order 11 mean (0.5, 3, 0, 0.25 for
+  SP_00's judge: perhaps a speed or how close to get to each point) is not
+  traced, and the NPC does not wait for the player.
+* The character's starting flags are the word before the u32 4 that
+  precedes the AI block. Bit 2 (4) is the active flag at +0x5D4 that
+  messages 3 and 4 set and clear. SP_00: judges 12 or 13, the serving
+  droid and the first Tek Judge (100225) 5, holograms 0, the second Tek
+  Judge (100017) 9. 100225 and 100017 stand in one place and list 57 sends
+  3 to 100017 and 4 to 100225: ours draws only active characters
+  (inferred from that swap; what the original does with an inactive one's
+  model is not traced), and only active ones can be shot, challenged or
+  used.
+* Order 5's update measures the distance to its target and compares it
+  with a (+0x48): farther, it sets the order's state to 0x36, nearer to 8
+  (what those do is not traced). SP_00's first judge's lines carry a =
+  3.5, the helmet judge's 150, the arrest judge's 30; 0x8008 leaves a at
+  the constructor's 4. Ours: farther than a, an active, friendly NPC walks
+  straight to the player (stopping at walls and ledges) and speaks once
+  within a, or after 8 s.
+* Message 3 to a character fires its event 0 and restarts its current
+  order (0x54ADB0); message 4 fires event 1, takes it out of the list at
+  0x67D67C (0x4D01B0) and clears its active flag (+0x5D4 bit 2). SP_00
+  sends 4 to its first judge (list 0, trigger 100244, by the lecture hall)
+  and never 3, so her orders run without message 3: ours runs every NPC's
+  orders whether or not it is active.
 * SP_00's line loader preloads lines 161..189, but the script sends only
-  163..169, 180, 187, 188 and 189 (174 is a tannoy): the rest are probably
-  in the NPCs' starting stacks (to confirm with the report).
+  163..169, 180, 187, 188 and 189 (174 is a tannoy): 161, 162, 173..179
+  and 181..185 are in the NPCs' starting stacks (above).
 * 0x8005 in SP_00: list 47 (trigger 100152, the doorway by the first judge)
   sends it to 100183, the judge who walks Dredd to the lecture hall (her
   template is FollowRoute); list 68 sends it to 100184 after the helmet is

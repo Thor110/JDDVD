@@ -101,6 +101,7 @@ Hit hitscan(const std::vector<Actor>& actors, const CollisionWorld& world, const
     }
     for (std::size_t i = 0; i < actors.size(); ++i) {
         const auto& a = actors[i];
+        if (!a.active && a.alive()) continue; // not shown
         if (!a.alive()) continue;
         float t = 0;
         if (rayCylinder(from, dir, a.position, a.radius, a.height, t) && t < best) {
@@ -252,7 +253,10 @@ void Rules::reload(Player& player) const {
 void Rules::challenge(std::vector<Actor>& actors, const CollisionWorld& world, const Vec3& eye, Events& events) {
     for (std::size_t i = 0; i < actors.size(); ++i) {
         auto& a = actors[i];
-        if (!a.alive() || a.faction != Faction::Perp || a.state == Actor::State::Surrender) continue;
+        // Perps, and civilians other than hostages (SP_00's serving droid
+        // is to be challenged and arrested: "Arrest that Robot!").
+        const bool civilian = a.faction == Faction::Civilian && !contains(a.templateName, "Hostage");
+        if (!a.alive() || !a.active || (a.faction != Faction::Perp && !civilian) || a.state == Actor::State::Surrender) continue;
         if (distance(a.eye(), eye) > tuning.challengeRange || !lineOfSight(world, a.eye(), eye)) continue;
         // Unarmed perps always give up; armed ones may.
         if (!a.armed || roll() < tuning.surrenderChance) {

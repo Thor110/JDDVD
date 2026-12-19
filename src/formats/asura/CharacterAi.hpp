@@ -30,12 +30,24 @@
 //   u32 tailWords[block[61]]
 //   then two more readers (0x54C700, 0x53A710), not decoded.
 //
-// Order data we know: only the layouts whose writer is in the export.
-//   5 "say a line" (writer 0x533230): u32 3, u32 flags (bit 0), u32 target
-//     (+0x44, 1000 = player 1), f32 a (+0x48), f32 b (+0x4C), f32 c (+0x38),
-//     u32 line (+0x50).
-//   0x17 (writer 0x5353E0): u32 1, then 13 words.
-// Reading stops at the first order whose layout is unknown; the rest of the
+// Order data (each class's reader, vtable slot 3, in the report's order
+// table). Most orders carry none: their reader is a bare `ret 4` (0, 2, 3,
+// 4, 6, 15 and the rest not listed). The others:
+//   1   six words (0x532980).
+//   5   "say a line" (0x5332A0, writer 0x533230): version 3: flags (bit 0),
+//       target (1000 = player 1), a (+0x48), b (+0x4C), c (+0x38), line
+//       (+0x50); version 2: five words, a fixed at 4.
+//   10  version 0: ten words.
+//   11  a route (0x533C50): version 0, then w0, count (+0x44), w2 (+0x48),
+//       w3 (+0x4C, +0x38), w4, then count points of 3 floats in level
+//       data space. SP_00's first judge ("FollowRoute") walks one.
+//   14  one word (+0x40, flags).
+//   0x17 version 1: 13 words; version 0: 9 words.
+//   28  a route (0x5383E0): version 0, count, three words, count points.
+//   30  version 1: 31 words.
+//   31  version, then one word when the version is 0.
+//   33  version 1: two words; version 0: one.
+// Reading stops at a version whose branch is not traced; the rest of the
 // record is kept raw for the report.
 
 #include <array>
@@ -48,6 +60,8 @@
 namespace jddvd::asura {
 
 inline constexpr std::uint32_t kSayOrder = 5;
+inline constexpr std::uint32_t kRouteOrder = 11;
+inline constexpr std::uint32_t kRouteOrderB = 28;
 
 struct AiOrder {
     std::uint32_t type = 0;
@@ -56,11 +70,19 @@ struct AiOrder {
     // Order 5 fields.
     std::uint32_t version = 0, flags = 0, target = 1000, line = 0;
     float a = 0, b = 0, c = 0;
+    // Orders 11 and 28: the route's points, level data space.
+    std::vector<std::array<float, 3>> route;
 };
 
 struct CharacterAi {
     std::size_t offset = 0;              // byte offset of the version word in the record
     std::uint32_t version = 0, hasLinks = 0;
+    // The word two before the version (the one before the u32 4): the
+    // character's starting flags. Bit 2 (4) is the active flag the handler
+    // 0x4D0830 sets on message 3 and clears on 4 (+0x5D4); SP_00's judges
+    // hold 12 or 13, its holograms 0, its second Tek Judge (100017, swapped
+    // in by list 57) 9. Bits 0 and 3 are not traced.
+    std::uint32_t startFlags = 0;
     std::array<std::uint32_t, 62> block{};
     std::vector<std::uint32_t> words;
     std::vector<std::array<float, 3>> points;

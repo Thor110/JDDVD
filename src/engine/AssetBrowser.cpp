@@ -781,6 +781,7 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         propRanges_.clear();
         propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);
+        spawnGlass();
         levelTriangles_ = triangles_.size();
         spawnProps(false);
         spawnActors();

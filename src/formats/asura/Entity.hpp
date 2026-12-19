@@ -77,6 +77,23 @@ struct Entity {
     // Movers fire 5 open started, 6 opened, 7 close started, 8 closed.
     std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
 
+    // Glass panes (type 6, 0x140 bytes in memory; 345 in 16 files). After
+    // the id and type: u32 0, u32 4, f32 width, f32 height, a 3x3 matrix
+    // (row by row) whose first column runs along the pane's width and whose
+    // second along its height, the corner it starts from (data space), a
+    // colour (0xAARRGGBB: SP_00's are 0x80AFAFFF, half see-through and
+    // bluish), eight floats (0 1 0 1 0 0 1 1 in every sample: read here as
+    // the u and v ranges, inferred), u32 1, then the texture's path.
+    // Checked on two samples: corner + width/2 * column 0 + height/2 *
+    // column 1 is the placement position, the pane's middle. Not traced in
+    // the export (the reader is a virtual call): ours, from the data.
+    bool glass = false;
+    float glassWidth = 0, glassHeight = 0;
+    std::array<float, 3> glassCorner{}, glassAlong{}, glassUp{};
+    std::uint32_t glassColour = 0xFFFFFFFF;
+    std::array<float, 8> glassUv{};
+    std::string glassTexture;
+
     // Music cues (type 0x18, 32 bytes, 106 in 37 files; built by 0x447930
     // from the loader 0x435C70). After the id and type the original reads
     // the base entity (0x446AC0): u32 version, then (unless the version is
@@ -107,6 +124,7 @@ struct Entity {
 
 inline constexpr std::uint16_t kCutsceneEntity = 3;
 inline constexpr std::uint16_t kMoverEntity = 0x13;
+inline constexpr std::uint16_t kGlassEntity = 6;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 
 // Throws std::runtime_error when the chunk is shorter than 8 bytes.

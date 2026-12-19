@@ -14,12 +14,39 @@ std::uint32_t wordAt(std::span<const std::byte> p, std::size_t at) {
     return v;
 }
 
-// Bytes an order's data takes after its type word, when known.
+// Bytes an order's data takes after its type word, from its class's reader
+// (vtable slot 3; code in the report's order table). Most readers are a
+// bare `ret 4`: those orders carry no data. nullopt for a version whose
+// branch is not traced.
 std::optional<std::size_t> orderSize(std::uint32_t type, std::span<const std::byte> p, std::size_t at) {
+    const auto v = wordAt(p, at);
+    using S = std::optional<std::size_t>;
     switch (type) {
-    case kSayOrder: return wordAt(p, at) == 3 ? std::optional<std::size_t>(7 * 4) : std::nullopt; // writer 0x533230
-    case 0x17: return wordAt(p, at) == 1 ? std::optional<std::size_t>(14 * 4) : std::nullopt; // writer 0x5353E0
-    default: return std::nullopt;
+    case 1: return 6 * 4;                                      // 0x532980: six words into +0x40
+    case kSayOrder:                                            // 0x5332A0
+        if (v == 3) return 7 * 4;
+        if (v == 2) return 6 * 4;
+        return std::nullopt;
+    case 10: return v == 0 ? S(11 * 4) : std::nullopt;         // version, ten words
+    case kRouteOrder: case kRouteOrderB: {                     // 0x533C50 / 0x5383E0: version, then a header, then points
+        if (v != 0) return 4;                                  // other versions read nothing more
+        const std::size_t header = type == kRouteOrder ? 5 : 4;
+        const auto count = wordAt(p, at + 4 + (type == kRouteOrder ? 4 : 0));
+        if (count > 1024) return std::nullopt;
+        return 4 + header * 4 + count * 12;
+    }
+    case 14: return 4;                                         // 0x536000: one word into +0x40
+    case 0x17:                                                 // writer 0x5353E0, reader slot 3
+        if (v == 1) return 14 * 4;
+        if (v == 0) return 10 * 4;
+        return std::nullopt;
+    case 30: return v == 1 ? S(32 * 4) : std::nullopt;         // version 1: 31 words
+    case 31: return v == 0 ? 8 : 4;                            // 0x537530: version, then one word when 0
+    case 33:                                                   // 0x538C80
+        if (v == 1) return 12;
+        if (v == 0) return 8;
+        return std::nullopt;
+    default: return type <= 0x27 ? S(0) : std::nullopt;        // `ret 4`: no data
     }
 }
 
@@ -38,6 +65,7 @@ std::optional<CharacterAi> decodeCharacterAi(std::span<const std::byte> p) {
     ai.offset = at;
     ai.version = wordAt(p, at);
     ai.hasLinks = wordAt(p, at + 4);
+    ai.startFlags = wordAt(p, at - 8);
     for (std::size_t i = 0; i < ai.block.size(); ++i) ai.block[i] = wordAt(p, at + 8 + i * 4);
     std::size_t cur = at + 64 * 4;
     const auto nWords = ai.block[11], nPoints = ai.block[16];
@@ -68,7 +96,17 @@ std::optional<CharacterAi> decodeCharacterAi(std::span<const std::byte> p) {
             o.b = std::bit_cast<float>(o.words[4]);
             o.c = std::bit_cast<float>(o.words[5]);
             o.line = o.words[6];
-        } else {
+        } else if ((o.type == kRouteOrder || o.type == kRouteOrderB) && o.words.size() > 1 && o.words[0] == 0) {
+            // 11: version 0, w0, count, w2, w3, w4, then count points.
+            // 28: version 0, count, w1, w2, w3, then count points.
+            const std::size_t header = o.type == kRouteOrder ? 5 : 4;
+            const auto count = o.words[o.type == kRouteOrder ? 2 : 1];
+            o.version = 0;
+            for (std::uint32_t k = 0; k < count; ++k) {
+                const std::size_t w = 1 + header + k * 3;
+                o.route.push_back({std::bit_cast<float>(o.words[w]), std::bit_cast<float>(o.words[w + 1]), std::bit_cast<float>(o.words[w + 2])});
+            }
+        } else if (!o.words.empty()) {
             o.version = o.words[0];
         }
         cur += 4 + *size;

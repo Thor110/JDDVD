@@ -164,7 +164,7 @@ what it is, where that is known.
 | Type | Size | What |
 |---|---|---|
 | 3 | 0x24 | named scripted object ("doorstand", "train", "traffic", "Psi_cage_1"): probably what moves doors and vehicles |
-| 6 | 0x140 | placed object with a texture name (glass panes: breakable glass?) |
+| 6 | 0x140 | glass pane: size, a matrix, a corner, a colour, uv ranges and a texture path (docs/FORMATS.md "Glass panes"; layout from the data) |
 | 7 | 0x8C | prop: placement, then the rigid mesh's hash (2,441 placed). Built by 0x5511C0 on the base 0x4B79D0; handler 0x4B8E10: 0x8007 kills (health > 0), 2 removes (docs/SCRIPTING.md 7b) |
 | 8, 9, 0x11, 0x15, 0x17 | 0xEC, –, 0x154, 0xB4, 0xA8 | placed objects with a model |
 | 0x13 | 0xDC | movers (doors, lifts): start, end, speed, six sound ids (FORMATS.md) |
