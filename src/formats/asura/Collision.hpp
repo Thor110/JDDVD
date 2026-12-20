@@ -30,13 +30,14 @@
 // SHAP v0 (one per rigid mesh; 339/811 fit with no optional arrays in report
 // 4; the optional parts below fit the three failing samples):
 //   u32 meshHash             = the rigid mesh resource's hash (RSCF type 0 id 2)
-//   u32 flags                3 or 7; bit 2 adds a u32 before the path (guess: position)
+//   u32 flags                3 or 7; bit 4 adds the FRAG key after the path
 //   u32 3
 //   u32 vertexCount, polyCount
 //   u32 hasMaterials, hasExtra  0/1 each: a u16 per polygon after the polygons
 //   bounds {u16, u16, f32 minX, maxX, minY, maxY, minZ, maxZ, radius}
-//   vertexCount x vec3, polyCount x u16[4], [materials], [extra], [u32]
+//   vertexCount x vec3, polyCount x u16[4], [materials], [extra]
 //   char sourcePath[260]     e.g. "objects/weapons/lawgiver_shell.asr"
+//   [u32 the FRAG key, when flags has bit 4]
 // SHPD v0: u32 meshHash, u32 0.
 
 #include <array>
@@ -97,7 +98,7 @@ struct Shape {
     std::uint32_t meshHash = 0;
     std::array<std::uint32_t, 4> fields{};
     std::string sourcePath;
-    std::uint32_t tail = 0; // present when fields[0] has bit 2 (value 7 seen)
+    std::uint32_t tail = 0; // the FRAG key: after the path when fields[0] has bit 4 (value 7 seen)
     CollisionMesh mesh;
 };
 
@@ -106,8 +107,8 @@ Shape decodeSHAP(std::span<const std::byte> payload);
 
 // What breaking an object needs from its mesh's SHAP, without the hull:
 // the mesh hash, the hull's bounds (minX, maxX, minY, maxY, minZ, maxZ,
-// data space, about the mesh's origin) and the FRAG key, the word before
-// the path when the flags have bit 4 (0x46A4D0 keeps it at +0xC; 0 when
+// data space, about the mesh's origin) and the FRAG key, the payload's
+// last word when the flags have bit 4 (0x46A4D0 keeps it at +0xC; 0 when
 // absent). Throws ParseError on a payload too short to hold them.
 struct ShapeBreak {
     std::uint32_t meshHash = 0, fragKey = 0;

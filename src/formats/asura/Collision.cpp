@@ -158,8 +158,8 @@ Shape decodeSHAP(std::span<const std::byte> payload) {
     s.mesh.extraArrays = extraArrays;
     s.mesh.extra.resize(std::size_t{polyCount} * extraArrays);
     for (auto& v : s.mesh.extra) v = r.u16();
-    if (tail) s.tail = r.u32();
     s.sourcePath = r.fixedString(260);
+    if (tail) s.tail = r.u32(); // after the path: 0x46A4D0 reads it last
     return s;
 }
 
@@ -172,7 +172,7 @@ ShapeBreak shapeBreak(std::span<const std::byte> payload) {
     r.skip(4);  // the bounds' u16 pair
     for (auto& f : b.bounds) f = r.f32();
     if ((flags & 4u) && payload.size() >= 28 + 32 + 4 + 260) {
-        BinaryReader t(payload.subspan(payload.size() - 264, 4));
+        BinaryReader t(payload.subspan(payload.size() - 4, 4)); // the last word
         b.fragKey = t.u32();
     }
     return b;

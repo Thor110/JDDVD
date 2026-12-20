@@ -498,6 +498,7 @@ private:
         std::size_t index = 0;
     };
     [[nodiscard]] UseHit useRay() const;
+    [[nodiscard]] int aimedPickup() const;
     [[nodiscard]] int useKind(const UseHit& h) const;
     asura::NavGraph navGraph_; // the level's NAV1
     int usePrompt_ = 0;      // the prompt index (0x5F10E4 table), 0 = none

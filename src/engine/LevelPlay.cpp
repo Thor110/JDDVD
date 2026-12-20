@@ -612,6 +612,44 @@ AssetBrowser::UseHit AssetBrowser::useRay() const {
     return best;
 }
 
+// The untaken pickup whose model the view ray meets within the use reach
+// before anything solid, or -1 (ours; see the Action key).
+int AssetBrowser::aimedPickup() const {
+    constexpr float kReach = 2.0f; // the use ray's (0x5EFE50)
+    const auto eye = player_.eye();
+    const game::Vec3 dir{std::sin(camYaw_) * std::cos(camPitch_), std::sin(camPitch_), std::cos(camYaw_) * std::cos(camPitch_)};
+    const auto h = game::hitscan(actors_, walkWorld_, eye, dir, kReach);
+    float bestD = (h.actor || h.level) ? h.distance + 0.1f : kReach;
+    int best = -1;
+    for (std::size_t i = 0; i < pickups_.size(); ++i) {
+        const auto& pk = pickups_[i];
+        if (pk.taken || pk.weapon == game::Weapon::None) continue;
+        std::array<float, 3> lo{pk.position[0] - 0.2f, pk.position[1] - 0.05f, pk.position[2] - 0.2f};
+        std::array<float, 3> hi{pk.position[0] + 0.2f, pk.position[1] + 0.3f, pk.position[2] + 0.2f};
+        if (const auto id = pk.entityId ? pk.entityId : pk.spawnerId; id)
+            if (auto it = placedAnimById_.find(id); it != placedAnimById_.end() && placedAnims_[it->second].lo[0] <= placedAnims_[it->second].hi[0])
+                for (std::size_t k = 0; k < 3; ++k) {
+                    lo[k] = std::min(lo[k], placedAnims_[it->second].lo[k] - 0.05f);
+                    hi[k] = std::max(hi[k], placedAnims_[it->second].hi[k] + 0.05f);
+                }
+        float t0 = 0, t1 = bestD;
+        bool ok = true;
+        for (std::size_t k = 0; k < 3 && ok; ++k) {
+            if (std::fabs(dir[k]) < 1e-6f) { ok = eye[k] >= lo[k] && eye[k] <= hi[k]; continue; }
+            float a = (lo[k] - eye[k]) / dir[k], b = (hi[k] - eye[k]) / dir[k];
+            if (a > b) std::swap(a, b);
+            t0 = std::max(t0, a);
+            t1 = std::min(t1, b);
+            ok = t0 <= t1;
+        }
+        if (ok && t0 < bestD) {
+            bestD = t0;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
 // The prompt index an object shows (its "use kind"), as the original's
 // getters decide it (doors 0x4B5250, NPCs 0x4CF560; docs/SCRIPTING.md 8).
 int AssetBrowser::useKind(const UseHit& h) const {
@@ -1372,7 +1410,18 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                                                                                                  : "not challenged (judge or undead)");
         }
     } else if (slot == Bind::Action) {
-        if (const auto took = rules_.collect(pickups_, gamePlayer_, player_.position); took != game::Rules::Offer::Nothing) {
+        // Ours: a gun the player looks at within the use reach is taken as
+        // if stood at (SP_00's table guns lie 1.6 m from where Dredd stands
+        // in front of the table; the original's reach, 1.25 m across the
+        // floor from the player, is kept for everything else).
+        auto feet = player_.position;
+        if (const int aimed = aimedPickup(); aimed >= 0 && rules_.offer(pickups_, gamePlayer_, feet) == game::Rules::Offer::Nothing) {
+            const auto& pk = pickups_[static_cast<std::size_t>(aimed)];
+            feet = {pk.position[0], pk.position[1], pk.position[2]};
+            log::info("pickup: {} looked at, {:.2f} away across the floor", game::weaponName(pk.weapon),
+                      std::hypot(pk.position[0] - player_.position[0], pk.position[2] - player_.position[2]));
+        }
+        if (const auto took = rules_.collect(pickups_, gamePlayer_, feet); took != game::Rules::Offer::Nothing) {
             syncPickupModels();
             log::info("pickup: {}; in hand: {} with {} + {} rounds", took == game::Rules::Offer::Ammo ? "ammo" : took == game::Rules::Offer::Take ? "taken" : "swapped",
                       game::weaponName(gamePlayer_.weapon), gamePlayer_.ammo, gamePlayer_.reserve);
@@ -1413,6 +1462,19 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                 playViewAction(game::HudAction::Arrest, false, 0.1f);
                 showRapSheet(actors_[ev.arrested.back()]);
                 log::info("action: arrests {} (not under the use ray)", actors_[ev.arrested.back()].entityId);
+            } else {
+                // Why nothing happened, when a gun lies near (the reach test's two numbers).
+                float bestD = 1e30f;
+                const game::Pickup* near = nullptr;
+                for (const auto& pk : pickups_) {
+                    if (pk.taken || pk.weapon == game::Weapon::None) continue;
+                    const float d = std::hypot(pk.position[0] - player_.position[0], pk.position[2] - player_.position[2]);
+                    if (d < bestD) { bestD = d; near = &pk; }
+                }
+                if (near && bestD < 4.0f)
+                    log::info("action: nothing; nearest pickup {} is {:.2f} away across the floor (reach {:.2f}) and {:.2f} above the feet (-0.1..{:.2f})",
+                              game::weaponName(near->weapon), bestD, rules_.tuning.pickupRange, near->position[1] - player_.position[1],
+                              rules_.tuning.pickupRange * 2.0f);
             }
         }
     } else if (slot == Bind::Reload) {
@@ -1509,7 +1571,10 @@ void AssetBrowser::stepGame(float dt) {
     }
     // The game's own prompts (string table 0x26A and 0x360).
     gamePrompt_.clear();
-    if (!gamePlayer_.dead()) switch (rules_.offer(pickups_, gamePlayer_, player_.position)) {
+    auto offer = gamePlayer_.dead() ? game::Rules::Offer::Nothing : rules_.offer(pickups_, gamePlayer_, player_.position);
+    if (offer == game::Rules::Offer::Nothing && !gamePlayer_.dead() && !cutsceneView_)
+        if (const int aimed = aimedPickup(); aimed >= 0) offer = rules_.offer(pickups_, gamePlayer_, pickups_[static_cast<std::size_t>(aimed)].position);
+    switch (offer) {
         case game::Rules::Offer::Ammo: gamePrompt_ = "Press action to get ammo"; break;
         case game::Rules::Offer::Take:
         case game::Rules::Offer::Swap: gamePrompt_ = "Press action to swap weapon"; break;

@@ -719,10 +719,18 @@ every 0x8011 read both ways. 0x8014 and 0x803D are not acted on yet.
   player's gun damage; only targets and props whose mesh has a FRAG set
   take shots (a prop without one would vanish); 0x800E n sends a target to
   point n (mode 1) and 0x800F stops it (the target's message handler is not
-  in the export); the pieces' spread is +-0.5, they fall, spin and rest on
-  the floor and stay. A broken solid prop's replacement stays solid. The
-  report prints the spread words (0x5E4448, 0x5E4840, 0x5E483C) and the
-  target's arrival and step words for checking.
+  in the export); the pieces fall, spin and rest on the floor and stay. A
+  broken solid prop's replacement stays solid. From the report: the random
+  scale 1e-5 (rand % 100001), a piece with no bounds starts within +-0.2
+  (0x5E47A0 0.4, 0x5E4758 0.2), the push gets +-0.3 per axis (0x5E4840 0.6,
+  0x5E483C 0.3), a target has arrived within 0.1 squared (0x5E44E4).
+* The first build read the key from before the path and got the path's
+  first letters ("obje"), so the report's counts of props per FRAG set were
+  wrong; the key is the SHAP's last word, read after the path (0x46A4D0
+  reads it last). SP_00's one FRAG set (0xADD1D53E: a replacement and three
+  pieces) is likely the targets'; the next report shows which meshes name it.
+* SHAP and FRAG are in the resource index's tags (they were not, so the
+  first build of this loaded none).
 
 ### Item spawners (ENTI 0x801C)
 

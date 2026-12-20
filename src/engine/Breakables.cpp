@@ -21,8 +21,10 @@
 // gun damage, as for characters), that only props with a FRAG set take
 // shots (a prop without one would vanish), what 0x800E and 0x800F do (0x800E
 // n: go to point n, mode 1; 0x800F: stop; the target's handler is not in
-// the export), the pieces' random spread (+-0.5) and their fall (gravity,
-// a spin, they come to rest on the floor and stay).
+// the export), the pieces' fall (gravity, a spin, they come to rest on
+// the floor and stay). The spreads are the original's (report): a piece
+// with no bounds starts within +-0.2, its push gets +-0.3 per axis; a
+// target has arrived within 0.1 squared.
 #include "engine/Crash.hpp"
 #include "engine/AssetBrowser.hpp"
 
@@ -203,12 +205,12 @@ void AssetBrowser::allocateDebris() {
                 else if (b.hasBounds)
                     for (std::size_t i = 0; i < 3; ++i) off[i] = b.bounds[i * 2] + (b.bounds[i * 2 + 1] - b.bounds[i * 2]) * u(breakRandom_);
                 else
-                    for (auto& o : off) o = u(breakRandom_) * 0.5f - 0.25f;
+                    for (auto& o : off) o = u(breakRandom_) * 0.4f - 0.2f; // 0x5E47A0, 0x5E4758
                 std::array<float, 3> dir = off;
                 const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
                 if (len < 1e-6f) dir = {0, -1, 0}; // data y points down: up
                 else for (auto& v : dir) v /= len;
-                for (auto& v : dir) v = (v + u(breakRandom_) - 0.5f) * 2.0f; // x 2 x scale 1
+                for (auto& v : dir) v = (v + u(breakRandom_) * 0.6f - 0.3f) * 2.0f; // 0x5E4840, 0x5E483C; x 2 x scale 1
                 const auto o = world::fromData(turn(b.rotation, off));
                 d.start = {b.placed[0] + o[0], b.placed[1] + o[1], b.placed[2] + o[2]};
                 d.velocity = world::fromData(turn(b.rotation, dir));
@@ -329,7 +331,7 @@ void AssetBrowser::updateBreakables(float dt) {
             const std::array<float, 3> d{p[0] - b.at[0], p[1] - b.at[1], p[2] - b.at[2]};
             const float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             const float stepLen = std::max(0.0f, p[3]) * dt;
-            if (dist <= std::max(stepLen, 0.01f)) {
+            if (dist * dist < 0.1f || dist <= stepLen) { // arrived: 0x5E44E4
                 b.at = {p[0], p[1], p[2]};
                 if (b.mode == 1) b.mode = 0;
                 else b.point = (b.point + 1) % static_cast<std::uint32_t>(b.points.size());

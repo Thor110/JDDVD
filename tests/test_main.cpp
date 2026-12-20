@@ -854,15 +854,16 @@ void testEmod() {
     CHECK(shape.meshHash == 0x00E9B1B5u && shape.sourcePath == "objects/weapons/lawgiver_shell.asr");
     CHECK(shape.mesh.vertices.size() == 3 && shape.mesh.triangles().size() == 1);
 
-    // SHAP with flags 7 (u32 tail), materials and extra arrays.
+    // SHAP with flags 7 (u32 FRAG key after the path), materials and extra arrays.
     Builder sh2;
     sh2.u32(0x1234u); sh2.u32(7); sh2.u32(3); sh2.u32(3); sh2.u32(1); sh2.u32(1); sh2.u32(1);
     putU16(sh2, 0); putU16(sh2, 0xFFFF);
     for (int k = 0; k < 7; ++k) putF(sh2, 1.0f);
     for (int k = 0; k < 9; ++k) putF(sh2, static_cast<float>(k));
     for (int i : {0, 1, 2, 0xFFFF}) putU16(sh2, static_cast<std::uint16_t>(i));
-    putU16(sh2, 5); putU16(sh2, 6); sh2.u32(42);
+    putU16(sh2, 5); putU16(sh2, 6);
     sh2.raw(path);
+    sh2.u32(42); // the FRAG key comes after the path
     auto shape2 = asura::decodeSHAP(sh2.out);
     CHECK(shape2.mesh.materials.size() == 1 && shape2.mesh.materials[0] == 5 && shape2.mesh.extra[0] == 6);
     CHECK(shape2.tail == 42 && shape2.sourcePath == "objects/weapons/lawgiver_shell.asr");
@@ -1562,13 +1563,14 @@ void testBreakables() {
     bool threw = false;
     try { (void)asura::decodeFRAG(std::span<const std::byte>(p).first(p.size() - 4)); } catch (const std::exception&) { threw = true; }
     CHECK(threw);
-    // SHAP head with flags 7: the word before the 260-byte path is the key.
+    // SHAP head with flags 7: the word after the 260-byte path is the key.
     p.clear();
     u(0xABCD0001); u(7); u(3); u(0); u(0); u(0); u(0);
     u(0); for (float v : {-1.0f, 1.0f, 0.0f, 2.0f, -0.5f, 0.5f}) f(v);
     f(1.5f);
+    for (char ch : std::string("objects/x.asr")) p.push_back(static_cast<std::byte>(ch));
+    for (int i = 13; i < 260; ++i) p.push_back(std::byte{0});
     u(0x0A0B0C0D);
-    for (int i = 0; i < 260; ++i) p.push_back(std::byte{0});
     const auto sb = asura::shapeBreak(p);
     CHECK(sb.meshHash == 0xABCD0001 && sb.fragKey == 0x0A0B0C0D && std::fabs(sb.bounds[3] - 2.0f) < 1e-6f);
     // Without bit 4 there is no key.
