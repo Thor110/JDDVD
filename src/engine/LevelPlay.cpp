@@ -1506,7 +1506,11 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
     } else if (slot == Bind::DropWeapon && gamePlayer_.weapon != game::Weapon::None) {
         gamePlayer_.store();
         auto& s = gamePlayer_.slots[static_cast<std::size_t>(gamePlayer_.current)];
-        pickups_.push_back({player_.position, s.weapon, s.ammo + s.reserve, false});
+        // Ours: it lands just beyond the touch reach ahead, so walking on
+        // does not take it straight back.
+        const float ahead = rules_.tuning.pickupRange + 0.1f;
+        pickups_.push_back({{player_.position[0] + std::sin(camYaw_) * ahead, player_.position[1], player_.position[2] + std::cos(camYaw_) * ahead},
+                            s.weapon, s.ammo + s.reserve, false});
         s = {};
         gamePlayer_.select(gamePlayer_.current);
     } else if (slot == Bind::Melee) {
@@ -1642,6 +1646,26 @@ void AssetBrowser::stepGame(float dt) {
     stepParticles(dt);
     updatePlacedAnims(dt);
     updateBreakables(dt);
+    // Walking onto a gun takes it (0x4C5010, the player's item-touch
+    // handler, which also collects Medi-paks): rounds when that gun is
+    // already carried, the gun when a slot is free; a swap, with both slots
+    // full, still waits for Action. Ours: "touching" is the original's
+    // in-reach test (0x802C: nearer than 1.25 across the floor, -0.1..2.5
+    // above the feet), as the item's touch volume is not traced.
+    if (!gamePlayer_.dead() && !cutsceneView_) {
+        std::size_t which = pickups_.size();
+        const auto touched = rules_.offer(pickups_, gamePlayer_, player_.position, &which);
+        if (touched == game::Rules::Offer::Take || touched == game::Rules::Offer::Ammo) {
+            const auto id = pickups_[which].spawnerId ? pickups_[which].spawnerId : pickups_[which].entityId;
+            const auto weapon = pickups_[which].weapon;
+            if (rules_.collect(pickups_, gamePlayer_, player_.position) != game::Rules::Offer::Nothing) {
+                syncPickupModels();
+                log::info("pickup: walked onto {} {} ({}); in hand: {} with {} + {} rounds", game::weaponName(weapon), id,
+                          touched == game::Rules::Offer::Ammo ? "rounds" : "taken", game::weaponName(gamePlayer_.weapon), gamePlayer_.ammo,
+                          gamePlayer_.reserve);
+            }
+        }
+    }
     updateActorGeometry();
     // Where the player is, in the data's space (as volumes are given), every 2 s.
     if (walkTicks_ % 120 == 0) {
