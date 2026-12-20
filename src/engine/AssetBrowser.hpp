@@ -351,7 +351,7 @@ private:
         std::array<float, 3> placedAt{}, shift{};
         std::array<std::uint32_t, 3> liftSounds{};
         std::shared_ptr<game::CollisionWorld> floor;
-        float liftLoop = 0; // seconds since the running sound last played
+        int liftVoice = -1; // the running sound's looping voice while it moves
     };
     std::unordered_map<std::uint32_t, std::size_t> moverById_;
     // Placed objects drawn by a multi-part model and its clips (the model
@@ -499,6 +499,7 @@ private:
     };
     [[nodiscard]] UseHit useRay() const;
     [[nodiscard]] int aimedPickup() const;
+    bool fireWasHeld_ = false; // fire was down last step (the log's press)
     [[nodiscard]] int useKind(const UseHit& h) const;
     asura::NavGraph navGraph_; // the level's NAV1
     int usePrompt_ = 0;      // the prompt index (0x5F10E4 table), 0 = none
@@ -635,7 +636,8 @@ private:
     [[nodiscard]] bool subtitlesOn() const;
     std::size_t worldSpaceMeshes_ = 0;
     std::unordered_map<std::string, std::shared_ptr<const AudioClip>> oneShotClips_;
-    void playSoundAt(std::uint32_t id, const std::array<float, 3>& at);
+    int playSoundAt(std::uint32_t id, const std::array<float, 3>& at, bool loop = false);
+    [[nodiscard]] float soundGainAt(const std::array<float, 3>& at) const;
     [[nodiscard]] float sfxVolume() const; // placed meshes whose vertices were already in level space
     void spawnProps(bool solid);
     void spawnGlass();

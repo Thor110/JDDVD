@@ -676,8 +676,9 @@ void AssetBrowser::updateMovers(float dt) {
     const crash::Step step("updateMovers");
     for (auto& d : movers_) {
         if (d.lift) {
-            // 0x450BC0 once a step; the sounds are ours (inferred: the
-            // three ids play as it sets off, while it runs, as it stops).
+            // 0x450BC0 once a step. The three sound ids are ours (inferred:
+            // one as it sets off, one looped while it runs, one as it stops;
+            // where the original plays them is not traced).
             const auto before = d.shift;
             const int ev = d.liftPath.step(dt);
             const auto at = d.liftPath.point();
@@ -691,9 +692,12 @@ void AssetBrowser::updateMovers(float dt) {
                 log::info("lift {}: arrives at stop {}", d.id, d.liftPath.target);
             }
             if (d.liftPath.moving()) {
-                d.liftLoop += dt;
-                if (d.liftLoop >= 1.0f) { d.liftLoop = 0; playSoundAt(d.liftSounds[1], centre); }
-            } else d.liftLoop = 0;
+                if (d.liftVoice < 0 || !mixer_ || !mixer_->playing(d.liftVoice)) d.liftVoice = playSoundAt(d.liftSounds[1], centre, true);
+                else mixer_->setGain(d.liftVoice, soundGainAt(centre) * sfxVolume());
+            } else if (d.liftVoice >= 0) {
+                if (mixer_) mixer_->stop(d.liftVoice);
+                d.liftVoice = -1;
+            }
             if (before != d.shift)
                 for (std::size_t k = 0; k < d.base.size(); ++k)
                     for (std::size_t i = 0; i < 3; ++i) positions_[d.firstVertex + k][i] = d.base[k][i] + d.shift[i];
@@ -1415,6 +1419,21 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         // in front of the table; the original's reach, 1.25 m across the
         // floor from the player, is kept for everything else).
         auto feet = player_.position;
+        {
+            // Every press near a gun says what the reach test and the aim saw.
+            const int aimed = aimedPickup();
+            std::size_t which = pickups_.size();
+            const auto offered = rules_.offer(pickups_, gamePlayer_, feet, &which);
+            for (const auto& pk : pickups_) {
+                if (pk.weapon == game::Weapon::None) continue;
+                const float d = std::hypot(pk.position[0] - feet[0], pk.position[2] - feet[2]);
+                if (d < 4.0f)
+                    log::info("action: {} {}{} is {:.2f} away across the floor and {:.2f} above the feet; reach test {}, aimed at {}",
+                              game::weaponName(pk.weapon), pk.spawnerId ? pk.spawnerId : pk.entityId, pk.taken ? " (taken)" : "", d,
+                              pk.position[1] - feet[1], offered == game::Rules::Offer::Nothing ? "no" : "yes",
+                              aimed >= 0 ? std::to_string(pickups_[static_cast<std::size_t>(aimed)].spawnerId) : std::string("none"));
+            }
+        }
         if (const int aimed = aimedPickup(); aimed >= 0 && rules_.offer(pickups_, gamePlayer_, feet) == game::Rules::Offer::Nothing) {
             const auto& pk = pickups_[static_cast<std::size_t>(aimed)];
             feet = {pk.position[0], pk.position[1], pk.position[2]};
@@ -1522,6 +1541,13 @@ void AssetBrowser::stepGame(float dt) {
                                                : (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
     game::Events ev;
     const bool wasDead = gamePlayer_.dead();
+    // Each press of fire that neither shoots nor swings says why (the log).
+    if (fire && !fireWasHeld_) {
+        log::info("fire: in hand {} ({} + {} rounds), slots {} / {}, reload {:.2f}, cooldown {:.2f}{}{}", game::weaponName(gamePlayer_.weapon),
+                  gamePlayer_.ammo, gamePlayer_.reserve, game::weaponName(gamePlayer_.slots[0].weapon), game::weaponName(gamePlayer_.slots[1].weapon),
+                  gamePlayer_.reloadTimer, gamePlayer_.fireCooldown, wasDead ? ", dead" : "", cutsceneView_ ? ", in a cutscene" : "");
+    }
+    fireWasHeld_ = fire;
     if (fire && !wasDead && !cutsceneView_) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
         const int before = gamePlayer_.ammo;

@@ -494,22 +494,29 @@ float AssetBrowser::sfxVolume() const { return gameView_ && controls_ ? controls
 
 // A one-shot level sound (by the level's sound id) at a point, with the same
 // fall-off as the ambience: 1 within 2 units, silent beyond 30 (ours).
-void AssetBrowser::playSoundAt(std::uint32_t id, const std::array<float, 3>& at) {
-    if (id == 0) return;
+// A sound by id at a point (gain by distance: ours). A looping one keeps
+// playing silently out of earshot, for soundGainAt to bring back.
+int AssetBrowser::playSoundAt(std::uint32_t id, const std::array<float, 3>& at, bool loop) {
+    if (id == 0) return -1;
     const auto* entry = bank_.ambience(index_, id);
-    if (!entry) return;
+    if (!entry) return -1;
     if (!mixer_) mixer_ = std::make_unique<AudioMixer>();
-    if (!mixer_->ok()) return;
+    if (!mixer_->ok()) return -1;
     const auto key = std::format("{}|{}", entry->container.generic_string(), entry->dataOffset);
     auto& clip = oneShotClips_[key];
     if (!clip) {
         if (auto data = asura::ResourceIndex::readData(*entry)) clip = AudioMixer::loadWav(*data);
-        if (!clip) return;
+        if (!clip) return -1;
     }
+    const float g = soundGainAt(at);
+    if (g <= 0 && !loop) return -1;
+    return mixer_->play(clip, loop, g * sfxVolume());
+}
+
+float AssetBrowser::soundGainAt(const std::array<float, 3>& at) const {
     const float dx = at[0] - camPos_[0], dy = at[1] - camPos_[1], dz = at[2] - camPos_[2];
     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-    const float g = d <= 2 ? 1.0f : d >= 30 ? 0.0f : 1.0f - (d - 2) / 28;
-    if (g > 0) mixer_->play(clip, false, g * sfxVolume());
+    return d <= 2 ? 1.0f : d >= 30 ? 0.0f : 1.0f - (d - 2) / 28;
 }
 
 bool AssetBrowser::playMusic(std::uint32_t track, bool loop, float fade) {
