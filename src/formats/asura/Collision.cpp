@@ -163,4 +163,42 @@ Shape decodeSHAP(std::span<const std::byte> payload) {
     return s;
 }
 
+ShapeBreak shapeBreak(std::span<const std::byte> payload) {
+    BinaryReader r(payload);
+    ShapeBreak b;
+    b.meshHash = r.u32();
+    const std::uint32_t flags = r.u32();
+    r.skip(20); // u32 3, vertex and polygon counts, the two array flags
+    r.skip(4);  // the bounds' u16 pair
+    for (auto& f : b.bounds) f = r.f32();
+    if ((flags & 4u) && payload.size() >= 28 + 32 + 4 + 260) {
+        BinaryReader t(payload.subspan(payload.size() - 264, 4));
+        b.fragKey = t.u32();
+    }
+    return b;
+}
+
+std::uint32_t FragmentSet::replacement() const {
+    for (const auto& e : entries)
+        if (e.flags & 2u) return e.meshHash;
+    return 0;
+}
+
+FragmentSet decodeFRAG(std::span<const std::byte> payload) {
+    BinaryReader r(payload);
+    FragmentSet s;
+    s.key = r.u32();
+    const std::uint32_t count = r.u32();
+    if (8ull + 24ull * count != payload.size())
+        throw ParseError(std::format("FRAG: {} entries need {} bytes, chunk has {}", count, 8ull + 24ull * count, payload.size()));
+    s.entries.resize(count);
+    for (auto& e : s.entries) {
+        e.meshHash = r.u32();
+        for (auto& f : e.offset) f = r.f32();
+        e.flags = r.u32();
+        e.pieces = r.u32();
+    }
+    return s;
+}
+
 } // namespace jddvd::asura

@@ -120,6 +120,7 @@ if(JDDVD_BUILD_GAME)
         src/engine/ViewArms.cpp
         src/engine/ObjectivesPlay.cpp
         src/engine/NpcOrders.cpp
+        src/engine/Breakables.cpp
         src/engine/Speech.cpp
         src/engine/AudioMixer.cpp
         src/engine/Crash.cpp

@@ -522,6 +522,10 @@ Implemented in `src/engine/PlacedAnims.cpp`.
   decoded, or its track count against the bones), and the first pose's box
   size is logged: the user saw the button drawn as a long spike, and
   SP_00's "door_button_on" (7 tracks in the report) was not found in play.
+  It is found and played now; the user expects a pressed button to light
+  up, which nothing we do yet shows. The log dumps, once per clip, each
+  bone's pose at the start and the end and its triangles' materials, to
+  find what the original changes (a part moved into view, or a material).
 * Pickups (ENTI 8, docs/FORMATS.md) draw their multi-part model the same
   way, without a button part; only these two types do (a looser model-block
   test had turned ar_01's Law Rod pickup into a plain animated object).
@@ -687,6 +691,38 @@ every 0x8011 read both ways. 0x8014 and 0x803D are not acted on yet.
   in the original, so a destroyed prop is taken out of the view and the
   collision (engine/NpcOrders.cpp; inferred). The report dumps 0x5EF59C and
   0x5EF58C for the death's own code.
+
+## 7c. Breakables: moving targets (ENTI 0x8007) and FRAG sets
+
+* **Moving targets** (0x8007, 0xAC bytes; factory 0x4B1C50, class 0x4B1730
+  on the placed-object base). SP_00's firing range has four (100088,
+  100090-92), each with mesh 0xFDD61EAB and health 20 (the float after the
+  rotation). Record, from byte 8, in the order the save writer 0x4B1FF0
+  keeps it: version 1, mode, the point it heads for, the last point
+  reached, the point count, a word, five words (four -999.9, one not
+  identified), then per point x, y, z and a speed; then the placed-object
+  block. Update 0x4B1D20: mode 1 moves towards the current point at that
+  point's speed and stops (mode 0) there; mode 2 goes round the points.
+* **Death** (0x4B1CD0): the event-3 lists (0x451910), health 0, then the
+  replacement model from the mesh's FRAG set (0x4511C0); with none the
+  object removes itself (0x440CC0). SP_00's lists 33-36 are those event-3
+  lists: 0x800E 1 to the dead target, the range gate closes, the marker
+  goes, a counter steps.
+* **FRAG sets.** A mesh's SHAP may end in a FRAG key (SHAP flags bit 4;
+  0x46A4D0 keeps it). The set (docs/FORMATS.md) lists entries: flag 2 marks
+  the model the object turns into (0x41F9A0); every other entry throws
+  `pieces` copies of its mesh (0x41F9E0), from its offset (flag 1) or a
+  random point in the SHAP's bounds, pushed along the offset's direction
+  (straight up when it is 0) plus a random part, x 2 x the scale (1, from
+  the engine's 0x8007 handler 0x4B15B0).
+* **Ours** (engine/Breakables.cpp): shots hit the object's box and take the
+  player's gun damage; only targets and props whose mesh has a FRAG set
+  take shots (a prop without one would vanish); 0x800E n sends a target to
+  point n (mode 1) and 0x800F stops it (the target's message handler is not
+  in the export); the pieces' spread is +-0.5, they fall, spin and rest on
+  the floor and stay. A broken solid prop's replacement stays solid. The
+  report prints the spread words (0x5E4448, 0x5E4840, 0x5E483C) and the
+  target's arrival and step words for checking.
 
 ### Item spawners (ENTI 0x801C)
 

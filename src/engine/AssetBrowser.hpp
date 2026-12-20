@@ -373,6 +373,7 @@ private:
         bool hidden = false;                       // a pickup that was taken
         bool sizeLogged = false;
         bool rest = false;     // on its first pose, move so its lowest point is at restOnY
+        bool layFlat = false;  // before that, turn so its thinnest side is down (a settled pickup)
         float restOnY = 0;
         bool button = false;
         std::uint32_t buttonFlags = 0, buttonSound = 0;
@@ -531,6 +532,55 @@ private:
     };
     std::unordered_map<std::uint32_t, PropRange> propRanges_;
     bool propMessage(std::uint32_t id, std::uint16_t type);
+    // Breakables (engine/Breakables.cpp, docs/SCRIPTING.md 7c): the moving
+    // targets (ENTI 0x8007) and props whose mesh names a FRAG set. Shots
+    // take their health; at 0 they die as 0x4B1CD0 does: their event-3
+    // lists, then the set's replacement model in their place or, without
+    // one, gone; the set's other pieces fly out (0x41F9E0).
+    struct DebrisPiece {
+        std::uint32_t firstVertex = 0;
+        std::vector<std::array<float, 3>> local; // engine space, about the piece's start
+        std::array<float, 3> start{}, position{}, velocity{}, axis{0, 1, 0};
+        float angle = 0, spin = 0;
+        bool flying = false;
+    };
+    struct Breakable {
+        std::uint32_t id = 0;
+        std::uint16_t type = 0;
+        bool solid = false, dead = false, removed = false;
+        float health = 0;
+        std::uint32_t meshHash = 0, firstVertex = 0;
+        std::vector<std::array<float, 3>> base; // engine space at the placement
+        std::uint32_t replacementFirst = 0;
+        std::vector<std::array<float, 3>> replacementBase;
+        std::array<float, 3> placed{}, at{}, lo{}, hi{}; // lo/hi: the box at the placement
+        std::array<float, 4> rotation{0, 0, 0, 1};
+        std::array<float, 6> bounds{};
+        bool hasBounds = false;
+        const asura::FragmentSet* frag = nullptr;
+        std::vector<DebrisPiece> debris;
+        std::vector<std::pair<std::uint16_t, std::uint16_t>> events;
+        std::vector<std::array<float, 4>> points; // targets: x, y, z (as `placed`), speed
+        std::uint32_t mode = 0, point = 0;
+    };
+    std::vector<Breakable> breakables_;
+    std::unordered_map<std::uint32_t, std::size_t> breakableById_;
+    std::unordered_map<std::string, asura::ShapeBreak> shapeBreaks_;       // "<level stem>|<mesh hash>"
+    std::unordered_map<std::string, asura::FragmentSet> fragmentSets_;     // "<level stem>|<key>"
+    bool breakDataLoaded_ = false;
+    std::mt19937 breakRandom_{0x46524147u};
+    void loadBreakData();
+    const asura::ShapeBreak* shapeBreakFor(std::uint32_t meshHash) const;
+    const asura::FragmentSet* fragmentSetFor(std::uint32_t key) const;
+    std::uint32_t appendRigid(const PropMesh& m, const std::array<float, 3>& position, const std::array<float, 4>& rotation,
+                              std::vector<std::array<float, 3>>* placedOut);
+    bool registerBreakable(const asura::Entity& e, std::uint32_t firstVertex, std::uint32_t vertexCount, bool solid);
+    void allocateDebris();
+    void shootBreakables(const std::array<float, 3>& from, const std::array<float, 3>& dir, float reach, float damage);
+    bool breakableMessage(std::uint32_t id, std::uint16_t type, std::span<const std::byte> payload);
+    void killBreakable(Breakable& b, const char* why);
+    void showBreakable(Breakable& b);
+    void updateBreakables(float dt);
     void rebuildCollision();
     void playerMessage(const asura::StoredMessage& m);
     // Script speech and text (engine/Speech.cpp, docs/SCRIPTING.md 6-7):

@@ -32,6 +32,7 @@
 #include "game/WorldSpace.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -174,6 +175,23 @@ void AssetBrowser::updatePlacedAnims(float dt) {
                 p.hi[i] = std::max(p.hi[i], at[i]);
             }
         }
+        if (p.layFlat) {
+            // The original's pickup (0x4B5F80) is a physics body given a
+            // random spin as it is made, so it tumbles and settles on its
+            // widest side. Ours: turned at once so the box's thinnest axis
+            // is up (about data z for x, about data x for z), and posed
+            // again on the next update before it rests.
+            p.layFlat = false;
+            const float ex = p.hi[0] - p.lo[0], ey = p.hi[1] - p.lo[1], ez = p.hi[2] - p.lo[2];
+            constexpr float h = 0.70710678f;
+            if (ex < ey && ex <= ez) p.rotation = {0, 0, h, h};
+            else if (ez < ey && ez < ex) p.rotation = {h, 0, 0, h};
+            if (ex < ey || ez < ey) {
+                log::info("placed object {}: laid flat (box {:.2f} x {:.2f} x {:.2f})", p.id, ex, ey, ez);
+                p.dirty = true;
+                continue;
+            }
+        }
         if (p.rest) {
             p.rest = false;
             const float lift = p.restOnY - p.lo[1];
@@ -236,6 +254,36 @@ bool AssetBrowser::placedAnimMessage(std::uint32_t id, std::uint16_t type, std::
         std::memcpy(&blend, payload.data() + 12, 4);
         const int c = placedAnimClip(p, hash);
         log::info("placed object {}: message 8 plays clip 0x{:08X} ({}), blend {:.2f}", id, hash, c >= 0 ? "found" : "not found", blend);
+        // What the clip changes, part by part (the user expects a pressed
+        // button to light up; nothing here does that yet): each bone's
+        // pose at the start and the end, its triangles and their materials.
+        static std::unordered_set<std::string> dumped; // once per clip
+        if (c >= 0 && dumped.insert(p.mesh->clips[static_cast<std::size_t>(c)].name).second) {
+            const auto& clip = p.mesh->clips[static_cast<std::size_t>(c)];
+            log::info("  clip '{}': {:.2f} s, keys {} rotation / {} position / {} extra, {} trailing bytes", clip.name, clip.duration, clip.rotKeys,
+                      clip.posKeys, clip.extraCount, clip.trailingBytes);
+            const auto& bones = p.mesh->skeleton->bones;
+            for (std::size_t b = 0; b < bones.size() && b < clip.tracks.size(); ++b) {
+                asura::Quat r0{}, r1{};
+                asura::Vec3 t0{}, t1{};
+                bool h0 = false, h1 = false;
+                const bool k0 = clip.sample(b, 0, r0, t0, h0), k1 = clip.sample(b, clip.duration, r1, t1, h1);
+                std::size_t tris = 0;
+                std::string mats;
+                for (std::size_t t = 0; t < p.mesh->tris.size(); ++t)
+                    if (p.mesh->partOf.size() > p.mesh->tris[t][0] && p.mesh->partOf[p.mesh->tris[t][0]] == b) {
+                        ++tris;
+                        const auto m = t < p.mesh->triMaterial.size() ? p.mesh->triMaterial[t] : p.mesh->material;
+                        if (mats.find(std::format(" {}", m)) == std::string::npos) mats += std::format(" {}", m);
+                    }
+                log::info("    bone {} '{}': {}; start {}, end {}; {} triangles, materials{}", b, bones[b].name, k0 || k1 ? "keyed" : "no keys",
+                          h0 ? std::format("({:.3f} {:.3f} {:.3f})", t0[0], t0[1], t0[2]) : std::string("rotation only"),
+                          h1 ? std::format("({:.3f} {:.3f} {:.3f}) turn {:.3f}", t1[0], t1[1], t1[2],
+                                           std::fabs(r0[0] * r1[0] + r0[1] * r1[1] + r0[2] * r1[2] + r0[3] * r1[3]))
+                             : std::format("turn {:.3f}", std::fabs(r0[0] * r1[0] + r0[1] * r1[1] + r0[2] * r1[2] + r0[3] * r1[3])),
+                          tris, mats.empty() ? std::string(" none") : mats);
+            }
+        }
         if (c >= 0) {
             p.prevClip = p.clip;
             p.prevTime = p.time;

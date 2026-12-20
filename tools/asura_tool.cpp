@@ -2603,6 +2603,19 @@ void executableReport(const stdfs::path& root) {
         print(std::format("letterbox word 0x{:X} = {:g} (0x{:08X}){}\n", va, std::bit_cast<float>(v), v,
                           va == 0x613E9Cu ? " (cinematic aspect; ours guesses 16/9)" : " (screen aspect at startup)"));
     }
+    // Breaking (0x41F9E0, 0x4B1D20): the random spread's factors and the
+    // target's arrival distance and time step (not in the export).
+    {
+        static constexpr std::pair<std::uint32_t, const char*> kBreak[]{
+            {0x5E4448, "rand % 100001 scale"}, {0x5E47A0, "start spread (no bounds) x"}, {0x5E4758, "start spread (no bounds) -"},
+            {0x5E4840, "push spread x"}, {0x5E483C, "push spread -"}, {0x5E44E4, "target arrival (distance squared)"}, {0x61F884, "target step (dt?)"}};
+        for (const auto& [va, what] : kBreak) {
+            const auto off = fileOffset(va);
+            if (off == std::size_t(-1) || off + 4 > b.size()) continue;
+            const auto v = pe::u32(b, off);
+            print(std::format("break word 0x{:X} = {:g} (0x{:08X}) {}\n", va, std::bit_cast<float>(v), v, what));
+        }
+    }
     // HUD int tables: 0x5F10E4, 0x5F1124 and the scope ticks at 0x5F1170.
     print("ints 0x5F10E0..0x5F11C0 (HUD tables):");
     for (std::uint32_t va = 0x5F10E0; va < 0x5F11C0; va += 4) {
@@ -3391,6 +3404,76 @@ void animationTableReport(const stdfs::path& root) {
 // Lifts (ENTI 0x15): the path follower's fields and stops as decoded, and
 // whether the placement sits on the path's point at its position (the
 // engine places the model there and moves it by the difference).
+// Breakables: which meshes name a FRAG set (their SHAP's last word), the
+// sets themselves, and per level how many props (ENTI 7) and targets
+// (0x8007) stand on such a mesh, with health (the float after the rotation).
+void breakablesReport(const stdfs::path& root) {
+    std::map<std::string, std::map<std::uint32_t, std::uint32_t>> keyOf;     // level -> mesh -> FRAG key
+    std::map<std::string, std::map<std::uint32_t, asura::FragmentSet>> sets; // level -> key -> set
+    std::size_t shapes = 0, keyed = 0, bad = 0;
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        for (const auto& c : a.chunks) {
+            try {
+                if (c.tagString() == "SHAP") {
+                    const auto sb = asura::shapeBreak(c.payload);
+                    ++shapes;
+                    if (sb.fragKey) {
+                        ++keyed;
+                        keyOf[file][sb.meshHash] = sb.fragKey;
+                    }
+                } else if (c.tagString() == "FRAG") {
+                    auto f = asura::decodeFRAG(c.payload);
+                    sets[file][f.key] = std::move(f);
+                }
+            } catch (const std::exception&) {
+                ++bad;
+            }
+        }
+    });
+    print(std::format("{} SHAP, {} name a FRAG set; {} chunks not decoded\n", shapes, keyed, bad));
+    for (const auto& [file, byKey] : sets)
+        for (const auto& [key, f] : byKey) {
+            std::string list;
+            for (const auto& e : f.entries)
+                list += std::format(" [0x{:08X} at ({:.2f} {:.2f} {:.2f}) flags {} x{}]", e.meshHash, e.offset[0], e.offset[1], e.offset[2], e.flags, e.pieces);
+            print(std::format("  {:<12} FRAG 0x{:08X}: {} entries, replacement 0x{:08X}:{}\n", file, key, f.entries.size(), f.replacement(), list));
+        }
+    forEachContainer(root, [&](const stdfs::path& path, const asura::Archive& a) {
+        const auto file = path.filename().string();
+        if (!file.starts_with("SP_") && !file.starts_with("sp_")) return;
+        std::size_t props = 0, breakable = 0;
+        std::map<float, std::size_t> healths;
+        for (const auto& c : a.chunks) {
+            if (c.tagString() != "ENTI" || c.payload.size() < 8) continue;
+            try {
+                const auto e = asura::decodeENTI(c.payload);
+                if (e.type != 7 && e.type != asura::kTargetEntity) continue;
+                const auto lk = keyOf.find(file);
+                const auto it = lk == keyOf.end() ? decltype(lk->second.end()){} : lk->second.find(e.modelHash);
+                const bool has = lk != keyOf.end() && it != lk->second.end();
+                if (e.type == asura::kTargetEntity) {
+                    std::string pts;
+                    for (const auto& q : e.targetPoints) pts += std::format(" ({:.2f} {:.2f} {:.2f} speed {:g})", q[0], q[1], q[2], q[3]);
+                    print(std::format("  {:<12} target {} {}: mode {} point {}, health {:g}, mesh 0x{:08X} {}, events {}, points{}\n", file, e.id,
+                                      e.target ? "decoded" : "NOT decoded", e.targetMode, e.targetPoint, e.placementValue, e.modelHash,
+                                      has ? std::format("FRAG 0x{:08X}", it->second) : std::string("no FRAG set"), e.events.size(), pts));
+                    continue;
+                }
+                ++props;
+                if (has) {
+                    ++breakable;
+                    ++healths[e.placementValue];
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        std::string hs;
+        for (const auto& [h, n] : healths) hs += std::format(" {:g}x{}", h, n);
+        print(std::format("  {:<12} props {}, on a mesh with a FRAG set {} (health:{})\n", file, props, breakable, hs));
+    });
+}
+
 void liftReport(const stdfs::path& root) {
     std::size_t total = 0, decoded = 0, onPath = 0, buttons = 0, pickups = 0, pickupsDecoded = 0, spawners = 0, spawnersDecoded = 0;
     std::map<std::uint32_t, std::size_t> spawnerKinds;
@@ -4712,6 +4795,7 @@ int cmdReport(const stdfs::path& root, const stdfs::path& outPath, bool everythi
     // The small sections about current questions come first, so a report
     // cut short in an upload still holds them.
     guarded("lifts, buttons and pickups: ENTI 0x15 path followers, ENTI 0x17 switches, ENTI 8 pickups", [&] { liftReport(root); });
+    guarded("breakables: SHAP FRAG keys, FRAG sets, breakable props and targets (ENTI 0x8007) per story level", [&] { breakablesReport(root); });
     guarded("table guns: SP_00 chunks near the weapon table's markers", [&] { tableGunReport(root); });
     guarded("gun models: the meshes in each gun's file", [&] { gunModelReport(root); });
     guarded("navigation: NAV1 decoded (nodes, links, SP_00 in full)", [&] { navigationReport(root); });

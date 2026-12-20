@@ -61,7 +61,7 @@ Guesses are labelled. `asura-tool tags <dir> <TAG>` shows samples for one tag.
 | `CUTS`, `CTAC`, `CTAT`, `CTEV`, `CTTR` | | 28–30 | Cutscenes: actors, attachments, events, tracks ([CUTSCENES.md](CUTSCENES.md)) |
 | `CRNA` | | 31 | Coronas (light flares), not cutscene data ([CUTSCENES.md](CUTSCENES.md) section 8) |
 | `ATBL` | 274 | 54 | Animation tables (see *Animation tables* below) |
-| `FRAG` | 62 | 16 | Fragments (breakables?) |
+| `FRAG` | 62 | 16 | **Confirmed** by exact size: what an object breaks into. u32 key (a SHAP's last word before its path names it, when the SHAP's flags have bit 4), u32 count, count x {u32 mesh hash, f32 offset[3], u32 flags (1: start at the offset; 2: the replacement model), u32 pieces}. Reader 0x4369B0; docs/SCRIPTING.md 7c |
 | `STPS` | 290 | 36 | Footsteps (?) |
 | `SMSG` | 74 | 37 | Stored messages (see *Stored messages* below) |
 | `objs` | 24 | 4 | Player 1's objectives (`decodeObjectives`, docs/OBJECTIVES.md): owner, node list (kind, id, data), editor names |
@@ -214,7 +214,7 @@ range").
 SHAP v0: u32 meshHash, u32 flags (3 or 7), u32 3, u32 vertexCount, u32
 polyCount, u32 hasMaterials, u32 hasExtra, bounds (as above), vertices,
 polygons, [u16 per polygon if hasMaterials], [u16 per polygon if hasExtra],
-[u32 if flags has bit 2], char path[260]. Confirmed 811/811 in report 5. The
+[u32 if flags has bit 4: the FRAG key, docs/SCRIPTING.md 7c], char path[260]. Confirmed 811/811 in report 5. The
 hash matches a rigid mesh's hash.
 
 ### Level mesh (RSCF type 0 id 0, "Env") — `src/formats/asura/LevelMesh.cpp`

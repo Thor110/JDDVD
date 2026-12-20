@@ -166,6 +166,18 @@ Entity decodeENTI(std::span<const std::byte> p) {
             e.position = pos;
         }
     }
+    if (e.type == kTargetEntity && p.size() >= 52 && u32(p, 8) == 1) {
+        const auto count = u32(p, 24);
+        if (count > 0 && count <= 64 && 52 + 16ull * count <= p.size()) {
+            e.target = true;
+            e.targetMode = u32(p, 12);
+            e.targetPoint = u32(p, 16);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::size_t at = 52 + 16ull * i;
+                e.targetPoints.push_back({f32(p, at), f32(p, at + 4), f32(p, at + 8), f32(p, at + 12)});
+            }
+        }
+    }
     if (e.type == kMusicEntity && p.size() >= 28 && u32(p, 8) != 1) {
         e.musicEnabled = (u32(p, 12) & 1) != 0;
         const auto version = u32(p, 16);

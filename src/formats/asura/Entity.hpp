@@ -131,6 +131,19 @@ struct Entity {
     bool spawner = false;
     std::uint32_t spawnerKind = 0;
 
+    // Moving targets (type 0x8007, 0xAC bytes; built by 0x4B1C50, class
+    // 0x4B1730 on the placed-object base; four in SP_00's firing range).
+    // From byte 8, in the order its save writer 0x4B1FF0 keeps them: u32
+    // version 1, u32 mode (0 still, 1 to a point then still, 2 round the
+    // points: its update 0x4B1D20), u32 the point it heads for, u32 the
+    // last point reached, u32 the point count, a word, five words (four
+    // -999.9 and one not identified), then per point x, y, z (data space)
+    // and a speed (units a second); the placed-object block follows, whose
+    // float after the rotation is its health (20 in SP_00).
+    bool target = false;
+    std::uint32_t targetMode = 0, targetPoint = 0;
+    std::vector<std::array<float, 4>> targetPoints;
+
     // A placed object's event table: (event, stored-message list) pairs.
     // Read after the 40-byte block that holds the model hash: its last word
     // is the count (ours: inferred from the layout, see docs/SCRIPTING.md).
@@ -188,6 +201,7 @@ inline constexpr std::uint16_t kLiftEntity = 0x15;
 inline constexpr std::uint16_t kButtonEntity = 0x17;
 inline constexpr std::uint16_t kPickupEntity = 8;
 inline constexpr std::uint16_t kSpawnerEntity = 0x801C;
+inline constexpr std::uint16_t kTargetEntity = 0x8007;
 inline constexpr std::uint16_t kGlassEntity = 6;
 inline constexpr std::uint16_t kMusicEntity = 0x18;
 

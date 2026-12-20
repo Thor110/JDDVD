@@ -144,6 +144,8 @@ void AssetBrowser::clearLoaded() {
     moverById_.clear();
     placedAnims_.clear();
     placedAnimById_.clear();
+    breakables_.clear();
+    breakableById_.clear();
     propMeshes_.clear();
     propInfo_.clear();
     levelTriangles_ = 0;
@@ -566,6 +568,7 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
         return;
     }
     if (markerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
+    if (breakableMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
     if (propMessage(m.target, static_cast<std::uint16_t>(m.id))) return;
     if (placedAnimMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
     if (spawnerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
@@ -837,6 +840,8 @@ void AssetBrowser::loadLevel(const asura::ResourceEntry& emodEntry) {
         placedAnimById_.clear();
         pickups_.clear(); // the level's own pickups are added by spawnProps
         propRanges_.clear();
+        breakables_.clear();
+        breakableById_.clear();
         propsSolid_ = propsMissing_ = worldSpaceMeshes_ = 0;
         spawnProps(true);
         spawnGlass();

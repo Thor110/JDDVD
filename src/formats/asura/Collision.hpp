@@ -104,4 +104,38 @@ struct Shape {
 // SHAP v0 payload; must be consumed exactly.
 Shape decodeSHAP(std::span<const std::byte> payload);
 
+// What breaking an object needs from its mesh's SHAP, without the hull:
+// the mesh hash, the hull's bounds (minX, maxX, minY, maxY, minZ, maxZ,
+// data space, about the mesh's origin) and the FRAG key, the word before
+// the path when the flags have bit 4 (0x46A4D0 keeps it at +0xC; 0 when
+// absent). Throws ParseError on a payload too short to hold them.
+struct ShapeBreak {
+    std::uint32_t meshHash = 0, fragKey = 0;
+    std::array<float, 6> bounds{};
+};
+ShapeBreak shapeBreak(std::span<const std::byte> payload);
+
+// FRAG v0 (62 chunks in 16 files; read by 0x4369B0, kept by key in the
+// table 0x633330): a set of pieces an object breaks into.
+//   u32 key, u32 count
+//   count x { u32 meshHash, f32 offset[3] (data space, about the object),
+//             u32 flags, u32 pieces }
+// Flags bit 1: the piece starts at its offset (else at a random point in
+// the object's SHAP bounds). Bit 2: not a piece but the model the object
+// turns into when it dies (0x41F9A0 picks the first; 0x4511C0 swaps it in).
+// Each other entry throws `pieces` copies of its mesh (0x41F9E0).
+struct FragmentPiece {
+    std::uint32_t meshHash = 0;
+    std::array<float, 3> offset{};
+    std::uint32_t flags = 0, pieces = 0;
+};
+struct FragmentSet {
+    std::uint32_t key = 0;
+    std::vector<FragmentPiece> entries;
+    // The model it turns into (bit 2), or 0.
+    [[nodiscard]] std::uint32_t replacement() const;
+};
+// Must be consumed exactly.
+FragmentSet decodeFRAG(std::span<const std::byte> payload);
+
 } // namespace jddvd::asura

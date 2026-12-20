@@ -1548,6 +1548,48 @@ void testSoundBank() {
     CHECK(bank.ambience(empty, 4) && bank.ambience(empty, 4)->dataOffset == 100 && bank.ambience(empty, 6149) == nullptr);
 }
 
+void testBreakables() {
+    std::vector<std::byte> p;
+    auto u = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) p.push_back(static_cast<std::byte>((v >> (8 * i)) & 0xFF)); };
+    auto f = [&](float v) { std::uint32_t x; std::memcpy(&x, &v, 4); u(x); };
+    // FRAG: key, 2 entries (a replacement flagged 3, then 4 pieces flagged 1).
+    u(0xD1D88764); u(2);
+    u(0x11111111); f(1.0f); f(0.0f); f(0.0f); u(3); u(1);
+    u(0x22222222); f(0.0f); f(0.5f); f(0.25f); u(1); u(4);
+    const auto set = asura::decodeFRAG(p);
+    CHECK(set.key == 0xD1D88764 && set.entries.size() == 2 && set.replacement() == 0x11111111);
+    CHECK(set.entries[1].pieces == 4 && std::fabs(set.entries[1].offset[1] - 0.5f) < 1e-6f);
+    bool threw = false;
+    try { (void)asura::decodeFRAG(std::span<const std::byte>(p).first(p.size() - 4)); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+    // SHAP head with flags 7: the word before the 260-byte path is the key.
+    p.clear();
+    u(0xABCD0001); u(7); u(3); u(0); u(0); u(0); u(0);
+    u(0); for (float v : {-1.0f, 1.0f, 0.0f, 2.0f, -0.5f, 0.5f}) f(v);
+    f(1.5f);
+    u(0x0A0B0C0D);
+    for (int i = 0; i < 260; ++i) p.push_back(std::byte{0});
+    const auto sb = asura::shapeBreak(p);
+    CHECK(sb.meshHash == 0xABCD0001 && sb.fragKey == 0x0A0B0C0D && std::fabs(sb.bounds[3] - 2.0f) < 1e-6f);
+    // Without bit 4 there is no key.
+    p[4] = std::byte{3};
+    CHECK(asura::shapeBreak(p).fragKey == 0);
+    // A moving target (0x8007) as SP_00 stores one: version 1, mode, point,
+    // last, count 2, a word, five words, two points, the placement block.
+    p.clear();
+    u(100088); u(0x8007); u(1); u(0); u(0); u(0); u(2); u(0);
+    for (int i = 0; i < 4; ++i) f(-999.9f);
+    u(2031646);
+    f(-17.4f); f(12.65f); f(-27.86f); f(1.0f);
+    f(-17.4f); f(12.65f); f(-12.57f); f(1.0f);
+    u(2); u(0x0012F720); u(6); f(-17.4f); f(12.65f); f(-27.86f); f(0); f(0); f(0); f(1); f(20.0f);
+    u(0xFDD61EAB); u(0); u(0); u(0); u(1); u(0xFFFFFFFF); u(1); u(0); u(0); u(0);
+    const auto t = asura::decodeENTI(p);
+    CHECK(t.type == asura::kTargetEntity && t.target && t.targetPoints.size() == 2 && t.targetMode == 0);
+    CHECK(std::fabs(t.targetPoints[1][2] + 12.57f) < 1e-4f && std::fabs(t.targetPoints[1][3] - 1.0f) < 1e-6f);
+    CHECK(t.placed && std::fabs(t.placementValue - 20.0f) < 1e-6f);
+}
+
 void testEntity() {
     // Synthetic entity shaped like report 23's type 7: id, type, three
     // words, then the placement block (2, junk, 6, position, rotation, 5.0).
@@ -3259,6 +3301,7 @@ int main() {
         {"IndexedTags", testIndexedTags},
         {"Skinning", testSkinning},
         {"Entity", testEntity},
+        {"Breakables", testBreakables},
         {"MusicCue", testMusicCue},
         {"Script", testScript},
         {"LogicRecords", testLogicRecords},

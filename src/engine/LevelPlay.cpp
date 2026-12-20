@@ -210,8 +210,11 @@ void AssetBrowser::spawnProps(bool solid) {
         }
         if (solid) {
             propRanges_[e.id] = {first, static_cast<std::uint32_t>(m->pos.size()), e.events, false};
+            (void)registerBreakable(e, first, static_cast<std::uint32_t>(m->pos.size()), true);
             continue;
         }
+        // SP_00's moving targets: breakables, not movers.
+        if (e.type == asura::kTargetEntity && registerBreakable(e, first, static_cast<std::uint32_t>(m->pos.size()), false)) continue;
         if (!vertexColours_.empty() && !modelLights_.empty()) {
             // How bright it came out (the user saw one door of a pair too
             // bright): the lights picked and the mean vertex colour.
@@ -289,6 +292,7 @@ void AssetBrowser::spawnProps(bool solid) {
         movers_.push_back(std::move(d));
     }
     if (!solid) {
+        allocateDebris();
         syncPickupModels(); // spawners that wait for their message are hidden
         updatePlacedAnims(0); // posed before the first step
     }
@@ -362,6 +366,7 @@ void AssetBrowser::restSpawnedItems() {
             auto& a = placedAnims_[it->second];
             a.restOnY = pk.position[1];
             a.rest = true;
+            a.layFlat = true;
             a.dirty = true;
         }
     }
@@ -1460,7 +1465,14 @@ void AssetBrowser::stepGame(float dt) {
         const int before = gamePlayer_.ammo;
         const float cooldown = gamePlayer_.fireCooldown;
         const bool punch = gamePlayer_.punching();
-        (void)rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
+        const auto hit = rules_.fire(actors_, gamePlayer_, walkWorld_, player_.eye(), {fx, fy, fz}, ev);
+        // The same shot against the breakables, up to what it hit.
+        const bool shot = gamePlayer_.ammo < before, swung = punch && gamePlayer_.fireCooldown > cooldown;
+        if (shot || swung) {
+            const float range = shot ? rules_.tuning.lawgiverRange : rules_.tuning.punchRange;
+            const float reach = (hit.actor || hit.level) ? hit.distance + 0.05f : range;
+            shootBreakables(player_.eye(), {fx, fy, fz}, reach, shot ? rules_.tuning.lawgiverDamage : rules_.tuning.punchDamage);
+        }
         if (gamePlayer_.ammo < before) {
             weaponKick_ = 1;
             muzzleFlash_ = 0.05f;
@@ -1538,6 +1550,7 @@ void AssetBrowser::stepGame(float dt) {
     stepCutscenes(dt);
     stepParticles(dt);
     updatePlacedAnims(dt);
+    updateBreakables(dt);
     updateActorGeometry();
     // Where the player is, in the data's space (as volumes are given), every 2 s.
     if (walkTicks_ % 120 == 0) {

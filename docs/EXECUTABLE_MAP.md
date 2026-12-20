@@ -365,3 +365,20 @@ the export. Everything is in docs/OBJECTIVES.md.
 | 0x565270 | envs\sp_02end.pc after story level 2 when 0x6147C4 is set |
 | 0x4E22A0 | HUD queue A for chat and named lines: "%ls: %ls" (speaker) or "%ls <%ls>: %ls" (0x8070, team), drawn at 0.75 (0x5F7098); duration max((len + 1) x 0.1, 7) |
 
+
+## Round 63 additions
+
+| Address | What |
+|---|---|
+| 0x4B1C50 / 0x4B1730 | ENTI 0x8007 moving target (0xAC bytes): factory and constructor on the placed-object base (docs/SCRIPTING.md 7c) |
+| 0x4B1D20 | Target update: mode 1 to the current point then still, mode 2 round the points; per point x, y, z, speed |
+| 0x4B1CD0 | Target death: event-3 lists (0x451910), health 0, swap to the FRAG replacement (0x4511C0) or remove (0x440CC0) |
+| 0x4B1FF0 | Target save writer: version, mode, point, last point, count, a word, five words, the points |
+| 0x46A4D0 | SHAP's registered record (table 0x642F28, up to 300; 0x46A3A0 finds one by mesh hash): flags bit 1 a 0x3C part, bit 2 a 0x10C part, bit 4 the FRAG key at +0xC |
+| 0x4369B0 | FRAG reader: key, count, 24-byte entries; kept by key in 0x633330 (0x41F670 finds, 0x41F700 adds) |
+| 0x41F9A0 | A FRAG set's replacement model: the first entry with flag 2 |
+| 0x41F9E0 | Throws a FRAG set's pieces: each non-replacement entry, `pieces` copies, from its offset (flag 1) or a random point in the SHAP bounds, pushed outwards with a random part (0x4A5F20 makes each piece, 0x10C bytes) |
+| 0x41FEF0 | Breaks an object's mesh at a scale: finds its SHAP record and FRAG set, calls 0x41F9E0 |
+| 0x4B15B0 / 0x4B1650 | The engine's 0x8007 (object destroyed) builds a 0x108-byte breaker that calls 0x41FEF0 at scale 1 |
+| 0x4B3BF0 | Another breaker: scale 4 for one object kind (0x1A051C00), else 1 and an effect (0x4FD470) |
+| 0x551530 | Game entity factory: 0x8007 is case 6 of the 0x8001 range (0x4B1C50) |
