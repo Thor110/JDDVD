@@ -137,7 +137,10 @@ Piercing", 0x36E..0x369). It also has the rules the player sees:
 - "Weapon slot A" / "Weapon slot B": two guns can be carried; the controls
   have Weapon 1, Weapon 2, Prev/Next ammo type, Melee and Drop weapon.
 - "Press action to swap weapon" (0x26A) and "Press action to get ammo"
-  (0x360): guns are picked up with the action key, not by walking over them.
+  (0x360): a swap and rounds for a gun already carried wait for the action
+  key. A new gun with a slot free is taken on touch: the item-touch handler
+  0x4C5010 (which also collects Medi-paks) hands it over; the play-test
+  showed the original's SP_00 script expects no key there.
   The 0x26A in `FUN_00535ce0` is an NPC speech id, not this string; the
   prompt comes through index 11 of the use-prompt table (docs/SCRIPTING.md section 8).
 - "Grab the Lawgiver in front of the range" (training, 0x260): the Lawgiver
@@ -382,3 +385,14 @@ the export. Everything is in docs/OBJECTIVES.md.
 | 0x4B15B0 / 0x4B1650 | The engine's 0x8007 (object destroyed) builds a 0x108-byte breaker that calls 0x41FEF0 at scale 1 |
 | 0x4B3BF0 | Another breaker: scale 4 for one object kind (0x1A051C00), else 1 and an effect (0x4FD470) |
 | 0x551530 | Game entity factory: 0x8007 is case 6 of the 0x8001 range (0x4B1C50) |
+
+## Round 66 additions
+
+| Address | What |
+|---|---|
+| 0x4C5010 | The player's item-touch handler: by item kind, rounds for a carried gun, the gun into a free slot, Medi-paks counted |
+| 0x4AE5E0 | Reads the weapon keys: slot 5 calls 0x4F0660 (prev ammo), slot 6 0x4F0600 (next), slots 8, 9 the weapon slots |
+| 0x4F0600 / 0x4F0660 | Set the gun manager's next (+0x61) / previous (+0x62) ammo request |
+| 0x4F6390 | The Lawgiver turns its ammo type: (type + step + 6) mod 6, id 4 + type, four per-type words |
+| 0x4F6B40 | The Lawgiver's update: a pending request turns the type (+1 for next, -1 for previous) and enters state 4 |
+| 0x4EAAA0 | A weapon's stats by id (4..9 the Lawgiver's types from per-id tables) |

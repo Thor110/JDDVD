@@ -1500,6 +1500,13 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
         const bool was = gamePlayer_.reloadTimer > 0;
         rules_.reload(gamePlayer_);
         if (!was && gamePlayer_.reloadTimer > 0) playViewAction(game::HudAction::Reload, false, 0.1f);
+    } else if (slot == Bind::PrevAmmo || slot == Bind::NextAmmo) {
+        // The Lawgiver's ammunition type (0x4F0660 / 0x4F0600 set the
+        // request, 0x4F6390 turns it: Next +1, Prev -1, mod 6). Ours: the
+        // turn is immediate (the original's gun goes through a switching
+        // state with its own clip, not traced).
+        if (gamePlayer_.cycleAmmo(slot == Bind::NextAmmo ? 1 : -1))
+            log::info("ammo type: {} (weapon id {})", game::kLawgiverAmmo[static_cast<std::size_t>(gamePlayer_.lawgiverAmmo)], gamePlayer_.hudId());
     } else if (slot == Bind::Weapon1 || slot == Bind::Weapon2) {
         gamePlayer_.switchTo(slot == Bind::Weapon1 ? 0 : 1);
         gamePlayer_.reloadTimer = 0;
@@ -1564,6 +1571,26 @@ void AssetBrowser::stepGame(float dt) {
             const float range = shot ? rules_.tuning.lawgiverRange : rules_.tuning.punchRange;
             const float reach = (hit.actor || hit.level) ? hit.distance + 0.05f : range;
             shootBreakables(player_.eye(), {fx, fy, fz}, reach, shot ? rules_.tuning.lawgiverDamage : rules_.tuning.punchDamage);
+            // Ricochet rounds (type 1) glance off the level and fly on.
+            // Ours: a mirror bounce, up to 3, over what is left of the
+            // range (the original's ricochet round is not traced).
+            if (shot && gamePlayer_.weapon == game::Weapon::Lawgiver && gamePlayer_.lawgiverAmmo == 1 && hit.level && !hit.actor) {
+                game::Hit leg = hit;
+                game::Vec3 dir{fx, fy, fz};
+                float left = rules_.tuning.lawgiverRange - hit.distance;
+                for (int bounce = 1; bounce <= 3 && leg.level && !leg.actor && left > 0.1f; ++bounce) {
+                    const auto& n = leg.normal;
+                    const float dn = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2];
+                    dir = {dir[0] - 2 * dn * n[0], dir[1] - 2 * dn * n[1], dir[2] - 2 * dn * n[2]};
+                    const game::Vec3 from{leg.point[0] + n[0] * 0.02f, leg.point[1] + n[1] * 0.02f, leg.point[2] + n[2] * 0.02f};
+                    leg = game::hitscan(actors_, walkWorld_, from, dir, left);
+                    rules_.applyHit(actors_, gamePlayer_, leg, rules_.tuning.lawgiverDamage, ev);
+                    const float legReach = (leg.actor || leg.level) ? leg.distance + 0.05f : left;
+                    shootBreakables(from, dir, legReach, rules_.tuning.lawgiverDamage);
+                    log::info("ricochet {}: {} after {:.2f}", bounce, leg.actor ? "an actor" : leg.level ? "the level" : "nothing", legReach);
+                    left -= legReach;
+                }
+            }
         }
         if (gamePlayer_.ammo < before) {
             weaponKick_ = 1;
@@ -1646,22 +1673,22 @@ void AssetBrowser::stepGame(float dt) {
     stepParticles(dt);
     updatePlacedAnims(dt);
     updateBreakables(dt);
-    // Walking onto a gun takes it (0x4C5010, the player's item-touch
-    // handler, which also collects Medi-paks): rounds when that gun is
-    // already carried, the gun when a slot is free; a swap, with both slots
-    // full, still waits for Action. Ours: "touching" is the original's
+    // Walking onto a gun takes it when a slot is free (0x4C5010, the
+    // player's item-touch handler, which also collects Medi-paks). Rounds
+    // for a gun already carried wait for Action, as the game's own prompt
+    // says ("Press action to get ammo", 0x360), and so does a swap. Ours: "touching" is the original's
     // in-reach test (0x802C: nearer than 1.25 across the floor, -0.1..2.5
     // above the feet), as the item's touch volume is not traced.
     if (!gamePlayer_.dead() && !cutsceneView_) {
         std::size_t which = pickups_.size();
         const auto touched = rules_.offer(pickups_, gamePlayer_, player_.position, &which);
-        if (touched == game::Rules::Offer::Take || touched == game::Rules::Offer::Ammo) {
+        if (touched == game::Rules::Offer::Take) {
             const auto id = pickups_[which].spawnerId ? pickups_[which].spawnerId : pickups_[which].entityId;
             const auto weapon = pickups_[which].weapon;
             if (rules_.collect(pickups_, gamePlayer_, player_.position) != game::Rules::Offer::Nothing) {
                 syncPickupModels();
                 log::info("pickup: walked onto {} {} ({}); in hand: {} with {} + {} rounds", game::weaponName(weapon), id,
-                          touched == game::Rules::Offer::Ammo ? "rounds" : "taken", game::weaponName(gamePlayer_.weapon), gamePlayer_.ammo,
+                          "taken", game::weaponName(gamePlayer_.weapon), gamePlayer_.ammo,
                           gamePlayer_.reserve);
             }
         }
@@ -1708,8 +1735,10 @@ void AssetBrowser::drawGameHud(float w, float h) {
         HudState s;
         s.elements = hudElements_;
         s.health = gamePlayer_.maxHealth > 0 ? gamePlayer_.health / gamePlayer_.maxHealth * 100 : 0;
-        auto hudId = [](game::Weapon wpn) { return static_cast<int>(game::hudWeaponId(wpn)); };
-        s.weaponId = hudId(gamePlayer_.weapon);
+        auto hudId = [&](game::Weapon wpn) {
+            return wpn == game::Weapon::Lawgiver ? 4 + gamePlayer_.lawgiverAmmo : static_cast<int>(game::hudWeaponId(wpn));
+        };
+        s.weaponId = static_cast<int>(gamePlayer_.hudId());
         s.clip = gamePlayer_.ammo;
         s.clipSize = game::clipSize(gamePlayer_.weapon);
         s.reserve = gamePlayer_.reserve;

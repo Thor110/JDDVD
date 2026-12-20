@@ -118,6 +118,7 @@ struct Hit {
     std::size_t index = 0;  // which actor
     float distance = 0;
     Vec3 point{};
+    Vec3 normal{};          // the level surface's, when the level was hit
 };
 
 // A ray against standing actors (upright cylinders) and the level's
@@ -146,6 +147,10 @@ struct Player {
     // The slot in hand, as the code used to keep it.
     Weapon weapon = Weapon::None;
     int ammo = 0, magazine = 0, reserve = 0;
+    // The Lawgiver's ammunition type, 0..5 (Standard, Ricochet, Incendiary,
+    // High Ex, Heat Seeker, Armour Piercing): its weapon id is 4 + this
+    // (0x4F6390). One magazine serves every type.
+    int lawgiverAmmo = 0;
     float fireCooldown = 0, reloadTimer = 0;
     float hurtFlash = 0;     // seconds of red screen left
     int kills = 0, arrests = 0, civiliansHurt = 0;
@@ -157,6 +162,12 @@ struct Player {
     void select(int slot);
     void store();
     void switchTo(int slot) { store(); select(slot); }
+    // Prev / Next ammo type (0x4F0660 / 0x4F0600 ask, 0x4F6390 turns):
+    // (type + step + 6) mod 6, Lawgiver only. False when not held.
+    bool cycleAmmo(int step);
+    // The weapon id the HUD shows for what is in hand (4 + type for the
+    // Lawgiver).
+    [[nodiscard]] std::uint32_t hudId() const;
 };
 
 // A gun on the floor: dropped by a perp who died or was arrested, or
@@ -244,6 +255,9 @@ public:
     Offer collect(std::vector<Pickup>& pickups, Player& player, const Vec3& feet) const;
 
     void seed(std::uint32_t s) { rng_.seed(s); }
+
+    // Damage to the actor a hit names (a shot's, or a ricochet's later leg).
+    void applyHit(std::vector<Actor>& actors, Player& player, const Hit& hit, float damage, Events& events) const;
 
 private:
     Hit strike(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events,

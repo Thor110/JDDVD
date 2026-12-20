@@ -2574,6 +2574,28 @@ void executableReport(const stdfs::path& root) {
             print(std::format("  0x{:X} {}: {} ({:g})\n", va, what, static_cast<std::int32_t>(w), std::bit_cast<float>(w)));
         }
     }
+    // The Lawgiver's ammunition types (0x4F6390 cycles type = (type +- 1) mod 6,
+    // id 4 + type, and copies four per-type words into the gun: +0x30 from
+    // 0x5F2924, +0x34 from 0x615D0C, +0x28 from 0x5F2954, +0x2C from
+    // 0x5F296C; 0x5F293C is compared with the rounds, 0x5F299C names a sound
+    // per type; 0x5F2988 is the shared word at +0x24).
+    {
+        static constexpr std::pair<std::uint32_t, const char*> kTables[]{{0x5F2924, "+0x30"}, {0x615D0C, "+0x34"}, {0x5F2954, "+0x28"},
+                                                                         {0x5F296C, "+0x2C"}, {0x5F293C, "rounds test"}, {0x5F299C, "sound"}};
+        print("\n=== Lawgiver ammunition types (0x4F6390): table, field, then types 0..5 as int / float ===\n");
+        for (const auto& [va, what] : kTables) {
+            std::string line = std::format("  0x{:X} {}:", va, what);
+            for (std::uint32_t t = 0; t < 6; ++t) {
+                const auto at = fileOffset(va + t * 4);
+                if (at == std::size_t(-1) || at + 4 > b.size()) { line += " -"; continue; }
+                const auto w = pe::u32(b, at);
+                line += std::format(" {}/{:g}", static_cast<std::int32_t>(w), std::bit_cast<float>(w));
+            }
+            print(line + "\n");
+        }
+        if (const auto at = fileOffset(0x5F2988); at != std::size_t(-1) && at + 4 <= b.size())
+            print(std::format("  0x5F2988 +0x24: {} ({:g})\n", static_cast<std::int32_t>(pe::u32(b, at)), std::bit_cast<float>(pe::u32(b, at))));
+    }
     print("\n=== HUD sprite slots at 0x006158D0 (entry: VA of its index word, name) ===\n");
     for (std::uint32_t va = 0x6158D0; va < 0x615B64; va += 12) {
         const auto off = fileOffset(va);

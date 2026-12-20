@@ -3240,9 +3240,21 @@ void testRapSheet() {
     CHECK(speech.next(18) == 0);
 }
 
+// The Lawgiver's ammunition types (0x4F6390): mod 6 both ways, HUD id 4 + type.
+static void testLawgiverAmmo() {
+    game::Player p;
+    CHECK(!p.cycleAmmo(1)); // nothing in hand
+    p.weapon = game::Weapon::Lawgiver;
+    CHECK(p.hudId() == 4);
+    CHECK(p.cycleAmmo(1) && p.lawgiverAmmo == 1 && p.hudId() == 5);
+    CHECK(p.cycleAmmo(-1) && p.cycleAmmo(-1) && p.lawgiverAmmo == 5 && p.hudId() == 9);
+    CHECK(p.cycleAmmo(1) && p.lawgiverAmmo == 0);
+}
+
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"BinaryReader", testBinaryReader},
+        {"LawgiverAmmo", testLawgiverAmmo},
         {"PlainArchive", testPlainArchive},
         {"ZlbArchive", testZlbArchive},
         {"TruncatedChunk", testTruncatedChunk},

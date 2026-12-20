@@ -107,6 +107,7 @@ Hit hitscan(const std::vector<Actor>& actors, const CollisionWorld& world, const
         best = d;
         hit.level = true;
         hit.distance = d;
+        hit.normal = n;
     }
     for (std::size_t i = 0; i < actors.size(); ++i) {
         const auto& a = actors[i];
@@ -242,9 +243,14 @@ Hit Rules::strike(std::vector<Actor>& actors, Player& player, const CollisionWor
         player.fireCooldown = tuning.lawgiverInterval;
     }
     Hit hit = hitscan(actors, world, eye, dir, punch ? tuning.punchRange : tuning.lawgiverRange);
-    if (!hit.actor) return hit;
+    applyHit(actors, player, hit, punch ? tuning.punchDamage : tuning.lawgiverDamage, events);
+    return hit;
+}
+
+void Rules::applyHit(std::vector<Actor>& actors, Player& player, const Hit& hit, float damage, Events& events) const {
+    if (!hit.actor) return;
     auto& a = actors[hit.index];
-    a.health -= punch ? tuning.punchDamage : tuning.lawgiverDamage;
+    a.health -= damage;
     if (a.faction == Faction::Civilian || a.faction == Faction::Judge) ++player.civiliansHurt;
     // Being shot at makes anyone hostile notice at once.
     if (a.state == Actor::State::Idle || a.state == Actor::State::Surrender) { a.state = Actor::State::Alert; a.timer = 0.6f; }
@@ -255,7 +261,6 @@ Hit Rules::strike(std::vector<Actor>& actors, Player& player, const CollisionWor
         if (a.hostile()) ++player.kills;
         events.died.push_back(hit.index);
     }
-    return hit;
 }
 
 void Rules::reload(Player& player) const {
@@ -369,6 +374,16 @@ void Player::select(int slot) {
     ammo = s.ammo;
     reserve = s.reserve;
     magazine = clipSize(weapon);
+}
+
+bool Player::cycleAmmo(int step) {
+    if (weapon != Weapon::Lawgiver) return false;
+    lawgiverAmmo = (lawgiverAmmo + step + 6) % 6;
+    return true;
+}
+
+std::uint32_t Player::hudId() const {
+    return weapon == Weapon::Lawgiver ? 4u + static_cast<std::uint32_t>(lawgiverAmmo) : hudWeaponId(weapon);
 }
 
 void Player::store() {
