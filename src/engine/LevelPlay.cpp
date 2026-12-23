@@ -384,7 +384,8 @@ void AssetBrowser::restPickup(game::Pickup& pk, std::uint32_t modelId) {
 // traced; a gun without a model keeps the box).
 void AssetBrowser::modelLooseGuns() {
     for (auto& pk : pickups_) {
-        if (pk.taken || pk.entityId != 0) continue;
+        if (pk.taken || pk.entityId != 0 || pk.modelTried) continue;
+        pk.modelTried = true;
         const std::uint32_t id = nextLooseGunId_++;
         const auto model = spawnGunModel(pk.weapon, id, pk.position); // entities are in engine space once loaded
         if (model.empty()) continue;
@@ -1693,6 +1694,7 @@ void AssetBrowser::stepGame(float dt) {
     weaponKick_ = std::max(0.0f, weaponKick_ - dt * 8);
     muzzleFlash_ = std::max(0.0f, muzzleFlash_ - dt);
     gameMessageTime_ = std::max(0.0f, gameMessageTime_ - dt);
+    modelLooseGuns(); // guns the characters dropped
     objectives_.start();
     script_.step(dt);
     objectives_.step();

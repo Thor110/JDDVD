@@ -180,6 +180,7 @@ struct Pickup {
     bool taken = false;
     std::uint32_t entityId = 0;
     std::uint32_t spawnerId = 0; // the item spawner (ENTI 0x801C) that made it
+    bool modelTried = false;     // the engine looked for its world model
 };
 
 struct Tuning {

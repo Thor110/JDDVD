@@ -370,7 +370,7 @@ Progress is shown as "%d/%d" in yellow, or green when progress == target (sectio
 | 4 | none | 1× | probably resets/fails the kind-4 node of that sender (sets +0xE4 state?) [U] |
 | 0x8001 | u32 id | 39× (SP_01 sends 9, 7, 8 at start; SP_02 0) | **activate objective id** (set active, which posts "Objectives Updated" + title) [I]: the same effect as the slot action 1 |
 | 0x8002 | u32 id, u32 state | 17× (ar_06 {0,0}, ar_08 {2,0}, ar_11 {10,0}, SP_04 {9,0}) | **set objective id's state** (FUN_00561330), e.g. fail it on a timer [I]. Every sample sets state 0 |
-| 0x800A | none | mostly to target 0 (the controller), twice to 1000 | controller: if any player's health > 0 → level complete (`FUN_00486b60` in single player, then re-post route 10; route 8 in network games), then fill the results (`FUN_00488d80`) [C]. It is not an objectives check |
+| 0x800A | none | mostly to target 0 (the controller), twice to 1000 | controller: if any player's health > 0 → level complete (`FUN_00486b60` in single player, then re-post route 10; route 8 in network games), then fill the results (`FUN_00488d80`) [C]. It is not an objectives check. Ours: the level ends at once and the next story level loads (the results page is not done); SP_00 sends it from list 66 after "you've completed the training course" |
 
 ### 3.2 Messages the objective nodes post (server → clients) [C]
 

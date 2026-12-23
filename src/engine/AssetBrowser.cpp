@@ -568,6 +568,15 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
         moverMessage(m.target, m.id, false, m.payload);
         return;
     }
+    if (m.id == 0x800A && (m.target == 0 || m.target == 1000)) {
+        // The controller's "level complete" (docs/OBJECTIVES.md): if a
+        // player lives, the level ends (0x486B60), then the results. Ours:
+        // straight on to the next level (the results page is not done).
+        log::info("message 0x800A to {}: level complete{}", m.target, gamePlayer_.dead() ? " (not: the player is dead)" : "");
+        if (!gamePlayer_.dead()) finishLevel("message 0x800A");
+        if (m.target == 1000) objectives_.message(m.id, sender, m.payload);
+        return;
+    }
     if (m.target == 1000) {
         // The objectives see every message to player 1 first (0x4C7910).
         objectives_.message(m.id, sender, m.payload);

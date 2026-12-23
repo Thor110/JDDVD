@@ -24,6 +24,11 @@ drawn as the original draws every model whose name holds "ethereal"
 the texture's alpha (blend mode 5), so only their nearest surface glows
 and the room shows through. Their lighting in that pass (a vertex shader)
 is not traced; ours uses the usual vertex light.
+The test reads the model's own name (the model at +0x28 of the drawn
+object), and a global flag byte (0x6847C0, copied from the cheat settings)
+can turn it on for every model. SP_00's hostage, Hostage_CasualFemale, uses
+model 20, `casual_female`, by the template table and her placement, so the
+test does not pick her (unless that flag does).
 
 How we use it:
 
