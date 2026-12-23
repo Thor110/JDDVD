@@ -577,8 +577,9 @@ void AssetBrowser::deliverMessage(const asura::StoredMessage& m, std::uint32_t s
     if (markerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
     if (breakableMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
     if (propMessage(m.target, static_cast<std::uint16_t>(m.id))) return;
-    if (placedAnimMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
+    // An item spawner's gun is also a placed model: the spawner hears first.
     if (spawnerMessage(m.target, static_cast<std::uint16_t>(m.id & 0x7FFF))) return;
+    if (placedAnimMessage(m.target, static_cast<std::uint16_t>(m.id), m.payload)) return;
     for (const auto& a : actors_)
         if (a.entityId == m.target) {
             actorMessage(m.target, m);

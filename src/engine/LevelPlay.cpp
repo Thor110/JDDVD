@@ -320,22 +320,8 @@ void AssetBrowser::spawnItemSpawner(const asura::Entity& e) {
         log::info("item spawner {}: item kind {} is not a gun (its effect is not traced)", e.id, e.spawnerKind);
         return;
     }
-    bool modelled = false;
-    std::string model;
-    if (const auto* info = game::weaponInfo(weapon)) {
-        const auto file = fs::toLower(std::string(info->file));
-        for (const auto& r : index_.entries()) {
-            if (r.type != 0 || r.id != asura::kMeshIdMulti || lowerStem(r.container) != file) continue;
-            if (fs::toLower(r.name).starts_with("hud")) continue;
-            asura::Entity shown = e;
-            shown.modelHier = asura::textHash(r.name);
-            shown.modelAnim = 0;
-            shown.rotation = {0, 0, 0, 1};
-            modelled = spawnPlacedAnim(shown);
-            model = r.name;
-            break;
-        }
-    }
+    const std::string model = spawnGunModel(weapon, e.id, e.position);
+    const bool modelled = !model.empty();
     const bool waits = scriptEnables_.contains(e.id);
     game::Pickup pk;
     pk.position = e.position;
@@ -354,22 +340,59 @@ void AssetBrowser::spawnItemSpawner(const asura::Entity& e) {
 // spawned item rests on the first surface below its point, within 3 m,
 // its model moved so that its lowest point is there.
 void AssetBrowser::restSpawnedItems() {
-    for (auto& pk : pickups_) {
-        if (!pk.spawnerId) continue;
-        float hit = 0;
-        game::Vec3 n{};
-        const game::Vec3 from{pk.position[0], pk.position[1] + 0.05f, pk.position[2]};
-        if (!walkWorld_.raycast(from, {0, -1, 0}, 3.0f, hit, n)) continue;
-        pk.position[1] = from[1] - hit;
-        log::info("item spawner {}: rests {:.2f} lower, at y {:.2f}", pk.spawnerId, hit - 0.05f, pk.position[1]);
-        if (auto it = placedAnimById_.find(pk.spawnerId); pk.entityId && it != placedAnimById_.end()) {
-            auto& a = placedAnims_[it->second];
-            a.restOnY = pk.position[1];
-            a.rest = true;
-            a.layFlat = true;
-            a.dirty = true;
-        }
+    for (auto& pk : pickups_)
+        if (pk.spawnerId) restPickup(pk, pk.entityId);
+}
+
+std::string AssetBrowser::spawnGunModel(game::Weapon weapon, std::uint32_t id, const std::array<float, 3>& position) {
+    const auto* info = game::weaponInfo(weapon);
+    if (!info) return {};
+    const auto file = fs::toLower(std::string(info->file));
+    for (const auto& r : index_.entries()) {
+        if (r.type != 0 || r.id != asura::kMeshIdMulti || lowerStem(r.container) != file) continue;
+        if (fs::toLower(r.name).starts_with("hud")) continue;
+        asura::Entity shown;
+        shown.id = id;
+        shown.type = asura::kSpawnerEntity;
+        shown.position = position;
+        shown.modelHier = asura::textHash(r.name);
+        shown.modelAnim = 0;
+        shown.rotation = {0, 0, 0, 1};
+        return spawnPlacedAnim(shown) ? r.name : std::string();
     }
+    return {};
+}
+
+void AssetBrowser::restPickup(game::Pickup& pk, std::uint32_t modelId) {
+    float hit = 0;
+    game::Vec3 n{};
+    const game::Vec3 from{pk.position[0], pk.position[1] + 0.05f, pk.position[2]};
+    if (!walkWorld_.raycast(from, {0, -1, 0}, 3.0f, hit, n)) return;
+    pk.position[1] = from[1] - hit;
+    log::info("item {}: rests {:.2f} lower, at y {:.2f}", pk.spawnerId ? pk.spawnerId : modelId, hit - 0.05f, pk.position[1]);
+    if (auto it = placedAnimById_.find(modelId); modelId && it != placedAnimById_.end()) {
+        auto& a = placedAnims_[it->second];
+        a.restOnY = pk.position[1];
+        a.rest = true;
+        a.layFlat = true;
+        a.dirty = true;
+    }
+}
+
+// A dropped gun, or the one a swap leaves, is drawn by its world model as
+// the table guns are (ours: the original's dropped-item object is not
+// traced; a gun without a model keeps the box).
+void AssetBrowser::modelLooseGuns() {
+    for (auto& pk : pickups_) {
+        if (pk.taken || pk.entityId != 0) continue;
+        const std::uint32_t id = nextLooseGunId_++;
+        const auto model = spawnGunModel(pk.weapon, id, pk.position); // entities are in engine space once loaded
+        if (model.empty()) continue;
+        pk.entityId = id;
+        restPickup(pk, id);
+        log::info("loose {}: drawn by '{}'", game::weaponName(pk.weapon), model);
+    }
+    syncPickupModels();
 }
 
 // Message 3 to an item spawner: its item appears, unless it is there
@@ -812,6 +835,15 @@ const AssetBrowser::ActorMesh* AssetBrowser::actorMesh(const std::string& model)
         findActorClips(m, entry->container);
     }
     m.material = skinnedMaterial(*entry, key);
+    // A model whose name holds "ethereal" (the training holograms, the
+    // Dark Judges' spirits) is drawn by 0x56A220 instead of the normal
+    // pass (the test at 0x55B875): a depth-only pass, then added to what is
+    // behind by its texture's alpha (0x569D90, blend modes 7 then 5).
+    if (key.find("ethereal") != std::string::npos && m.material < rasterTextures_.size()) {
+        rasterTextures_[m.material].additive = true;
+        rasterTextures_[m.material].depthPrepass = true;
+        log::info("model '{}': drawn ethereal (added by alpha, nearest surface only)", key);
+    }
     slot = std::move(m);
     return &*slot;
 }
@@ -1290,8 +1322,8 @@ void AssetBrowser::queueViewWeapon() {
     }
 }
 
-// Dropped guns: a small gold box each, turning, until picked up (ours: the
-// original's pickup models are not mapped yet).
+// A loose gun without a world model (modelLooseGuns found none): a small
+// gold box, turning, until picked up (ours).
 void AssetBrowser::queuePickups() {
     const float cy = std::cos(camYaw_), sy = std::sin(camYaw_), cp = std::cos(camPitch_), sp = std::sin(camPitch_);
     const float spin = static_cast<float>(gameTicks()) * 0.002f;
@@ -1441,7 +1473,7 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                       std::hypot(pk.position[0] - player_.position[0], pk.position[2] - player_.position[2]));
         }
         if (const auto took = rules_.collect(pickups_, gamePlayer_, feet); took != game::Rules::Offer::Nothing) {
-            syncPickupModels();
+            modelLooseGuns(); // the gun a swap leaves
             log::info("pickup: {}; in hand: {} with {} + {} rounds", took == game::Rules::Offer::Ammo ? "ammo" : took == game::Rules::Offer::Take ? "taken" : "swapped",
                       game::weaponName(gamePlayer_.weapon), gamePlayer_.ammo, gamePlayer_.reserve);
         } else if (const auto hit = useRay(); hit.kind == UseHit::Kind::Object) {
@@ -1520,6 +1552,7 @@ void AssetBrowser::gameAction(frontend::Bind slot) {
                             s.weapon, s.ammo + s.reserve, false});
         s = {};
         gamePlayer_.select(gamePlayer_.current);
+        modelLooseGuns();
     } else if (slot == Bind::Melee) {
         const float fx = std::sin(camYaw_) * std::cos(camPitch_), fy = std::sin(camPitch_), fz = std::cos(camYaw_) * std::cos(camPitch_);
         const float before = gamePlayer_.fireCooldown;

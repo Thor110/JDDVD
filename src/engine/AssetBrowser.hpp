@@ -673,6 +673,14 @@ private:
     std::vector<game::Pickup> pickups_;
     void spawnItemSpawner(const asura::Entity& e);
     void restSpawnedItems();
+    // The gun's world model (the multi-part model in its own file that is
+    // not the first-person one) placed as object `id`; its name, or empty.
+    std::string spawnGunModel(game::Weapon weapon, std::uint32_t id, const std::array<float, 3>& position);
+    // Rests a loose gun on the first surface below it (and its model).
+    void restPickup(game::Pickup& pk, std::uint32_t modelId);
+    // Gives every loose gun without one its world model (dropped, swapped).
+    void modelLooseGuns();
+    std::uint32_t nextLooseGunId_ = 0xFFF00000u; // ours: ids for dropped guns' models
     bool spawnerMessage(std::uint32_t id, std::uint16_t type);
     std::unordered_set<std::uint32_t> scriptEnables_; // targets some stored list sends message 3
     std::vector<bool> actorDropped_; // whether an actor's gun has been dropped

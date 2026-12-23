@@ -644,6 +644,15 @@ void testRasterizer() {
         quad(1, 1, &t);
         r.flush(1);
         CHECK((r.pixels()[32 * 64 + 32] & 0xFF) == 122);
+        // With the depth prepass (ethereal models): two surfaces of one
+        // model overlap, only the nearer adds; it still hides nothing nearer.
+        t.depthPrepass = true;
+        r.clear(0xFF000000);
+        quad(2, 0.4f, nullptr);
+        quad(1.5f, 1, &t);
+        quad(1, 1, &t);
+        r.flush(1);
+        CHECK((r.pixels()[32 * 64 + 32] & 0xFF) == 122);
     }
     {   // Mip levels per pixel: a tiled floor from beside the eye to far
         // away stays sharp up close (not one level for the whole triangle).
@@ -3249,6 +3258,20 @@ static void testLawgiverAmmo() {
     CHECK(p.cycleAmmo(1) && p.lawgiverAmmo == 1 && p.hudId() == 5);
     CHECK(p.cycleAmmo(-1) && p.cycleAmmo(-1) && p.lawgiverAmmo == 5 && p.hudId() == 9);
     CHECK(p.cycleAmmo(1) && p.lawgiverAmmo == 0);
+    // A High Ex shot takes 8 rounds (0x5F293C); fewer left and it does not fire.
+    game::Rules rules;
+    game::CollisionWorld world;
+    std::vector<game::Actor> actors;
+    game::Events ev;
+    p.lawgiverAmmo = 3;
+    p.ammo = 10;
+    p.magazine = 64;
+    (void)rules.fire(actors, p, world, {0, 0, 0}, {0, 0, 1}, ev);
+    CHECK(p.ammo == 2);
+    CHECK(p.fireCooldown == game::kLawgiverInterval[3]);
+    p.fireCooldown = 0;
+    (void)rules.fire(actors, p, world, {0, 0, 0}, {0, 0, 1}, ev);
+    CHECK(p.ammo == 2);
 }
 
 int main() {

@@ -745,6 +745,10 @@ is not the first-person one, else as a box (ours). Respawning after the
 item is taken (the 30.0 the constructor sets, likely seconds, used in the
 deathmatch levels) is not done.
 
+A spawner's item is also a placed model, so the spawner's handler hears a
+message before the placed-model handler (which otherwise took message 3
+and ignored it: the play-test's shotgun and Law Rod never appeared).
+
 The point is above the table (SP_00's Lawgiver 0.8 above the marker on the
 table top), and the user's play-test of the original shows the gun lying on
 it: ours drops each spawned item onto the first surface below its point,

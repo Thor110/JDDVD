@@ -191,6 +191,11 @@ void Rasterizer::draw(const Vertex& a, const Vertex& b, const Vertex& c, const T
         t.maxY = std::max({t.p[0].y, t.p[1].y, t.p[2].y});
         const float minX = std::min({t.p[0].x, t.p[1].x, t.p[2].x}), maxX = std::max({t.p[0].x, t.p[1].x, t.p[2].x});
         if (t.maxY < 0 || t.minY >= static_cast<float>(height_) || maxX < 0 || minX >= static_cast<float>(width_)) continue;
+        if (texture && texture->additive && texture->depthPrepass) {
+            Tri d = t;
+            d.depthOnly = true;
+            tris_.push_back(d);
+        }
         (texture && (texture->alphaBlend || texture->additive) ? blendTris_ : tris_).push_back(t);
     }
 }
@@ -262,7 +267,13 @@ void Rasterizer::rasterize(const Tri& t, int rowBegin, int rowEnd) {
             if (e0 < -kEdgeSlack || e1 < -kEdgeSlack || e2 < -kEdgeSlack) continue;
             const float k = static_cast<float>(x - xs);
             const float w = W0 + k * dWdx;
-            if (w <= drow[x]) continue;
+            // An additive surface after its prepass passes at equal depth
+            // (the same triangle at the same pixel gives the same w).
+            if (additive ? w < drow[x] : w <= drow[x]) continue;
+            if (t.depthOnly) {
+                drow[x] = w;
+                continue;
+            }
             const float z = 1.0f / w;
             float r = (R0 + k * dRdx) * z;
             float g = (G0 + k * dGdx) * z;

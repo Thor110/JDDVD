@@ -396,3 +396,12 @@ the export. Everything is in docs/OBJECTIVES.md.
 | 0x4F6390 | The Lawgiver turns its ammo type: (type + step + 6) mod 6, id 4 + type, four per-type words |
 | 0x4F6B40 | The Lawgiver's update: a pending request turns the type (+1 for next, -1 for previous) and enters state 4 |
 | 0x4EAAA0 | A weapon's stats by id (4..9 the Lawgiver's types from per-id tables) |
+
+## Round 67 additions
+
+| Address | What |
+|---|---|
+| 0x4F68A0 | A Lawgiver shot: takes the type's rounds (0x5F293C), fewer left means reload; type 0 also charges the shot timer by 0x5F2924 |
+| 0x55B1A0 | A character's draw: a model whose name holds "ethereal" (the test at 0x55B875) goes to 0x56A220 instead of the normal pass 0x483150 |
+| 0x56A220 / 0x569D90 | The ethereal draw: bone matrices, then per shader pass the mesh with blend mode 7 (zero, one: depth only), then mode 5 (source alpha, one) |
+| 0x478940 | Blend modes by number: the source and destination factors it sets (render states 0x13, 0x14) and blending on (0x1B) for modes 1..9 |

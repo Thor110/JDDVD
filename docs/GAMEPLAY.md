@@ -18,6 +18,12 @@ From the data:
 - The template (`Misc/NPCTemps.asr`, see FORMATS.md) gives a character
   index. The executable's table of names turns that into a model, and the
   model is `PCChars/<name>.asr`: a skinned mesh with its texture.
+The holograms' models (`ethereal_hood_male`, `ethereal_hood_female`) are
+drawn as the original draws every model whose name holds "ethereal"
+(0x55B875, 0x569D90): a depth-only pass, then added to what is behind by
+the texture's alpha (blend mode 5), so only their nearest surface glows
+and the room shows through. Their lighting in that pass (a vertex shader)
+is not traced; ours uses the usual vertex light.
 
 How we use it:
 

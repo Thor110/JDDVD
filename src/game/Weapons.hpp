@@ -58,6 +58,13 @@ inline constexpr std::array<WeaponInfo, 9> kWeapons{{
 inline constexpr std::array<std::string_view, 6> kLawgiverAmmo{"Standard", "Ricochet", "Incendiary", "High Ex", "Heat Seeker",
                                                                  "Armour Piercing"};
 
+// Per type, from the original's tables (read by the report tool): the
+// rounds one shot takes (0x5F293C; 0x4F68A0 takes them, and fewer left
+// than that means a reload) and the seconds between shots (0x5F2924, the
+// gun's +0x30, which its fire timer must pass).
+inline constexpr std::array<int, 6> kLawgiverRoundsPerShot{1, 2, 2, 8, 8, 8};
+inline constexpr std::array<float, 6> kLawgiverInterval{0.105f, 0.2f, 0.15f, 0.6f, 0.8f, 0.3f};
+
 [[nodiscard]] constexpr const WeaponInfo* weaponInfo(Weapon w) {
     for (const auto& i : kWeapons)
         if (i.id == w) return &i;

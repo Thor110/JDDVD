@@ -35,6 +35,11 @@ struct Texture {
     // (source alpha, one), used by beams (docs/CUTSCENES.md, event 9) and
     // particles (docs/EFFECTS.md).
     bool additive = false;
+    // With additive: a depth-only pass first (queued with the opaque
+    // triangles), so only the nearest surface of the model glows, as the
+    // original draws its "ethereal" models (0x569D90: blend mode 7, zero
+    // and one, then mode 5, source alpha and one).
+    bool depthPrepass = false;
     // Clamp at the edges instead of tiling (sky box faces: wrapping
     // bilinear filtering bleeds the opposite edge into every seam).
     bool clampEdges = false;
@@ -92,6 +97,7 @@ private:
         const Texture* texture;
         float minY, maxY;
         bool gloss = false;
+        bool depthOnly = false; // writes depth, no colour (the prepass)
     };
     void project(const Vertex& v, Screen& out) const;
     void rasterize(const Tri& t, int rowBegin, int rowEnd);

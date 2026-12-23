@@ -233,14 +233,19 @@ Hit Rules::fire(std::vector<Actor>& actors, Player& player, const CollisionWorld
 
 Hit Rules::strike(std::vector<Actor>& actors, Player& player, const CollisionWorld& world, const Vec3& eye, const Vec3& dir, Events& events,
                   bool punch) {
-    if (!punch && player.ammo <= 0) {
+    // A Lawgiver shot takes its type's rounds at its type's pace; other
+    // guns one round at the tuning's pace (ours).
+    const bool lawgiver = player.weapon == Weapon::Lawgiver;
+    const auto type = static_cast<std::size_t>(std::clamp(player.lawgiverAmmo, 0, 5));
+    const int cost = lawgiver ? kLawgiverRoundsPerShot[type] : 1;
+    if (!punch && player.ammo < cost) {
         reload(player);
         return {};
     }
     if (punch) player.fireCooldown = tuning.punchInterval;
     else {
-        --player.ammo;
-        player.fireCooldown = tuning.lawgiverInterval;
+        player.ammo -= cost;
+        player.fireCooldown = lawgiver ? kLawgiverInterval[type] : tuning.lawgiverInterval;
     }
     Hit hit = hitscan(actors, world, eye, dir, punch ? tuning.punchRange : tuning.lawgiverRange);
     applyHit(actors, player, hit, punch ? tuning.punchDamage : tuning.lawgiverDamage, events);
